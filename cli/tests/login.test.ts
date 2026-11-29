@@ -136,13 +136,20 @@ function spawnLogin(home: string, args: string[] = []): LoginRun {
   child.stdin?.end('');
 
   let out = '';
+  let errOut = '';
+  // stderr 也收着：子进程在打印授权地址之前出错退出时，原因只在 stderr 里（只带 stdout 看不出是哪一步）
+  child.stderr?.on('data', (d: Buffer) => {
+    errOut += d.toString();
+  });
   const url = new Promise<string>((resolve, reject) => {
     child.stdout?.on('data', (d: Buffer) => {
       out += d.toString();
       const m = out.match(/open this URL in your browser:\s*(\S+)/);
       if (m) resolve(m[1]);
     });
-    child.on('exit', () => reject(new Error(`login exited before printing the authorize URL\n--- stdout ---\n${out}`)));
+    child.on('exit', () =>
+      reject(new Error(`login exited before printing the authorize URL\n--- stdout ---\n${out}\n--- stderr ---\n${errOut}`))
+    );
   });
   return { child, done, url };
 }
