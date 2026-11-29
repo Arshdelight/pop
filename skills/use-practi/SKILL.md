@@ -330,6 +330,14 @@ practi log <owner>/<name>[@branch] [--limit N] [--json]
 practi set <owner>/<name> [--name <n>] [--description <text>] [--refines <hash>]
                                            # update instance metadata (--description ""
                                            # clears it) — no local folder needed
+practi fork <owner>/<name> [--name <n>] [--private] [--mirror] [--clone [--dir <path>]]
+                                           # your copy of a public practice (public like
+                                           # its upstream unless --private); --clone also
+                                           # brings it down as a local folder
+practi set <owner>/<name> --mirror on|off | --issues on|off
+                                           # a fork with no versions of its own can
+                                           # mirror its upstream; any practice's
+                                           # discussions can be switched off or on
 practi commit <owner>/<name>[@branch] --file <path|-> [-m <msg>] [--base <hash|vN>] [--amend] [--force]
                                            # commit a document file straight to the hub, no
                                            # local folder: appended on top of the branch
@@ -372,10 +380,30 @@ practi history reword <seq> -m <msg> | squash <seq> | drop <seq> | reset <seq>
                                            # divergence needs --force
 ```
 
+```bash
+practi collection ls [--json]              # your collections on the hub
+practi collection new <name> [--description <text>] [--public]
+                                           # create a collection (private unless --public;
+                                           # names may be Chinese)
+practi collection show <[owner/]name> [--json]
+                                           # a collection and its items, in order
+practi collection set <[owner/]name> [--name <n>] [--description <text>] [--public|--private]
+practi collection delete <[owner/]name> --yes   # the practices in it stay
+practi collection add <[owner/]collection> <[owner/]practice> [--fork|--mirror]
+                                           # collect a practice as it is, or --fork /
+                                           # --mirror to collect a fork (a mirror) of it
+                                           # into your account
+practi collection remove <[owner/]collection> <[owner/]practice|#N>
+practi collection move <[owner/]collection> <[owner/]practice|#N> --to <N>
+                                           # #N = the item's number in `collection show`
+```
+
 - **The commit is repository state, the document is a snapshot.** History lives in `chain.json` (local) and the hub instance's commit chain (remote) — never in the document.
 - **The read-edit-write loop, straight on the hub** — no local folder needed: `practi show <owner>/<name> --doc > x.json` (it hints the `--base` for that revision), edit `x.json`, then `practi commit <owner>/<name> --file x.json -m "…" --base vN`. `--base` is verified against the branch head before anything is sent: a mismatch refuses with zero requests — re-read with `show --doc` and redo the edit on the latest output (if someone else moved the head first, the hub says so with `E_HEAD_MOVED`, same advice). `--amend` replaces the head revision in place — older revisions stay readable, and without `-m` the original message is kept; other branches pointing at the old head move back to its parent. `--force` replaces the whole chain with the one document: **every earlier version becomes unreachable** (the hub reports how many it dropped) — only to discard history on purpose. Attachment bytes must reach the hub first (`practi blob add <owner>/<name> <file>`); a commit naming missing bytes is refused with the hashes to upload.
 - **The hub never changes the content.** Pushes are re-hashed server-side with the same SDK; visibility follows the instance (a PUBLIC instance's chain is readable by anyone, PRIVATE only by its owner); `practi visibility` switches it.
 - Deleting a practice folder removes the local copy only — the hub instance stays until `practi delete` removes it (permanent).
+- **A fork is your copy; a mirror follows.** `practi fork <owner>/<name>` puts a copy of a public practice's versions under your account — edit it like any practice of yours. A fork that has no versions of its own can instead **mirror** its upstream (`fork --mirror`, or `set <owner>/<name> --mirror on|off`): it shows the upstream's public versions as they change and stores nothing of its own. The first version you commit into it turns mirroring off — the command says so. When the upstream turns private or is deleted a mirror stays, on the last public content; it resumes when the upstream is public again. Forks and mirrors start with discussions off — `set <owner>/<name> --issues on` opens them.
+- **A collection is a curated, ordered list of practices** — yours or other people's. `collection add` collects a practice as it is (the item points at the original and goes unavailable if that one turns private or is deleted), or with `--fork` / `--mirror` collects a fork (a mirror) of it into your account, so the content stays. Items are numbered in `collection show`; `remove` and `move` take the practice's address or its `#N` — an unavailable item only by number. `collection delete` removes the list only; the practices it held stay, including forks it created.
 
 ## Finding things again
 
@@ -435,6 +463,8 @@ practi skill import <dir>                # replay a `practi skill export` direct
 - **Turn a session into a practice** — extract the *practices* the conversation produced → for each, follow “From a session to a practice” above (promise → the reader's steps → per step `inputs` / `content` / `outputs` / `notice` → wire the products → shape → check the derived lists; match the nearest exemplar) → `practi new <name> --base doc.json -m "first"` → resolve every `W_*` and re-read it as a newcomer (edit the working file, `commit` again) → `practi push` when it should live on the hub.
 - **Find prior art** — `cd` into the practice → `practi search <query>` (add `--notes`; `field:` when you know the field) → `practi show <hash>`. No wording recall? `practi similar <hash>` from a node you do have.
 - **Learn from a practice** — reproduce it, then pin what you learned: `practi note add <node-hash> -m "…"`. Fold it back by editing the working file and committing.
-- **Improve a practice** — edit `<name>.json` → `practi commit -m "what changed"` → `practi push`. Oops: `commit --amend`, `history reset <seq>` (working file kept — keep or discard), or `export <head>` and re-edit. Improving someone else's practice is a new instance on the hub declaring `refines` → the original's root hash (§9.1): `practi new <name> --file doc.json`, then `practi set <owner>/<name> --refines <hash>`.
+- **Improve a practice** — edit `<name>.json` → `practi commit -m "what changed"` → `practi push`. Oops: `commit --amend`, `history reset <seq>` (working file kept — keep or discard), or `export <head>` and re-edit. Improving someone else's practice starts from a fork: `practi fork <owner>/<name>` (it records the upstream), then edit and push; when the fork is a deliberate refinement, also declare what it improves with `practi set <owner>/<name> --refines <hash>` (§9.1).
 - **Improve a practice straight on the hub, no folder** — `practi show <owner>/<name> --doc > x.json` (it prints the `--base` hint) → edit `x.json` → `practi commit <owner>/<name> --file x.json -m "what changed" --base vN`. Landed a mistake? `--amend` replaces that version.
 - **Reproduce someone's practice** — `practi clone <owner>/<name>` → follow the working file (or `practi web`) → pin notes as you learn.
+- **Follow someone's practice** — `practi fork <owner>/<name> --mirror` (add `--clone` to keep a local copy). It tracks the upstream's public versions on its own; commit your own version only when you want to diverge — that stops the mirroring.
+- **Curate a collection** — `practi collection new <name>` → `practi collection add <name> <owner>/<name>` for each practice (`--fork` / `--mirror` when the collection must keep working if an original disappears) → `practi collection show <name>` to check the order → `practi collection move <name> <practice> --to <N>` to fix it.
