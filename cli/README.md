@@ -59,7 +59,10 @@ straight from the hub (an address — <owner>/<name>[@branch] — needs no local
   practi log <owner>/<name>[@branch] [--limit N] [--json]
                                    the hub revision history, tip first (dated)
   practi set <owner>/<name> [--name <n>] [--description <text>] [--refines <hash>]
-                                   update instance metadata (--description "" clears)
+                                   [--mirror on|off] [--issues on|off]
+                                   update instance metadata (--description "" clears);
+                                   a fork can mirror its upstream, any instance's
+                                   discussions can be switched off or on
   practi commit <owner>/<name>[@branch] --file <path|-> [-m <msg>]
                                    [--base <hash|vN>] [--amend] [--force]
                                    commit a document file straight to the hub, no local
@@ -75,6 +78,12 @@ straight from the hub (an address — <owner>/<name>[@branch] — needs no local
   practi blob add <owner>/<name> <file-or-url> [--name <name>]
                                    upload attachment bytes straight to the hub and print
                                    the ready-to-paste entry (no local pool touched)
+  practi fork <owner>/<name> [--name <n>] [--private] [--mirror] [--clone [--dir <path>]]
+                                   fork a public practice into your account (a copy of
+                                   its public versions you can edit); --private keeps the
+                                   copy private, --mirror makes it follow the upstream's
+                                   public versions instead, --clone also brings it down
+                                   as a local folder
 
 inside a practice folder
   practi show <hash> [--json] [--doc]   inspect one revision node (hash prefix OK)
@@ -104,11 +113,29 @@ anywhere
   practi me                     show the signed-in account, config home and remote
   practi ls [--remote] [--json]  cross-practice overview from the practices home
                                 (branch / head / revisions / unpushed per practice);
-                                --remote lists your practices on the hub instead
+                                --remote lists your practices on the hub instead, marking
+                                forks and mirrors
   practi search --remote [query...] [--limit N] [--json]
                                 practices on the hub — public ones (hub ranking) plus
                                 yours by name/description; no query = browse the newest
                                 public. The public part works without a login
+  practi collection ls [--json]  your collections on the hub
+  practi collection new <name> [--description <text>] [--public]
+                                create a collection (private unless --public; names
+                                may be Chinese)
+  practi collection show <[owner/]name> [--json]
+                                a collection and its items, in order
+  practi collection set <[owner/]name> [--name <n>] [--description <text>] [--public|--private]
+                                rename, re-describe, switch visibility
+  practi collection delete <[owner/]name> --yes
+                                delete the collection — its practices stay
+  practi collection add <[owner/]collection> <[owner/]practice> [--fork|--mirror]
+                                collect a practice; --fork / --mirror collect a fork
+                                (a mirror) of it into your account
+  practi collection remove <[owner/]collection> <[owner/]practice|#N>
+  practi collection move <[owner/]collection> <[owner/]practice|#N> --to <N>
+                                remove an item / move it to position N (#N = the item's
+                                number in `collection show`)
   practi notifications [-n N] [--since D] [--until D] [--json]
                                 mailbox from the hub (recent N, or a since/until range;
                                 YYYY-MM-DD or ISO datetime)
@@ -141,7 +168,7 @@ Editing is replacing: content addressing means a commit produces a **new root ha
 
 ### Hub (practihub, optional)
 
-A practice folder maps one-to-one onto a hub **instance** — a single-owner, GitHub-like home for one POP's revision chain with branches. `practi push` births the hub copy on first push; `practi clone <owner>/<name>` brings a full chain down as a folder. To find what to clone: `practi ls --remote` lists your practices on the hub, `practi search --remote [query]` browses or searches the public ones (plus your own), and `practi clone <name>` takes one of your own without the owner. Content addressing is untouched: the hub re-derives hashes server-side with the same SDK, and visibility follows the instance (PUBLIC chains readable by anyone, PRIVATE only by the owner). Hub commands default to practihub.com — `practi remote set` is only for pointing at another hub; whatever touches your account — and every clone — also needs `practi login` (browsing and searching public practices is the one thing that works anonymously). Reading a revision, its history, or editing instance metadata (`show` / `log` / `set` with an `<owner>/<name>` address) works straight against the hub, no local folder involved.
+A practice folder maps one-to-one onto a hub **instance** — a single-owner, GitHub-like home for one POP's revision chain with branches. `practi push` births the hub copy on first push; `practi clone <owner>/<name>` brings a full chain down as a folder. To find what to clone: `practi ls --remote` lists your practices on the hub, `practi search --remote [query]` browses or searches the public ones (plus your own), and `practi clone <name>` takes one of your own without the owner. Content addressing is untouched: the hub re-derives hashes server-side with the same SDK, and visibility follows the instance (PUBLIC chains readable by anyone, PRIVATE only by the owner). Hub commands default to practihub.com — `practi remote set` is only for pointing at another hub; whatever touches your account — and every clone — also needs `practi login` (browsing and searching public practices is the one thing that works anonymously). Reading a revision, its history, or editing instance metadata (`show` / `log` / `set` with an `<owner>/<name>` address) works straight against the hub, no local folder involved. A **fork** is your copy of someone's public practice: `practi fork <owner>/<name>` puts it under your account (public like its upstream unless `--private`; `--clone` also brings it down as a folder). A fork with no versions of its own can **mirror** its upstream instead (`fork --mirror`, or `practi set <owner>/<name> --mirror on|off`): it then shows the upstream's public versions as they change and stores nothing of its own — the first version you commit into it turns mirroring off, and the command says so. Forks and mirrors start with discussions off; `practi set <owner>/<name> --issues on|off` switches them on any practice. A **collection** is an ordered list of practices you curate: `practi collection new <name>`, then `practi collection add <collection> <owner>/<name>` collects a practice as it is, or with `--fork` / `--mirror` collects a fork (a mirror) of it into your account so the content stays even if the original disappears. `practi collection show <collection>` lists the items with their numbers; `remove` and `move` take a practice's address or its `#N`. Reading a collection's items needs practihub v0.2.33 or later.
 
 ## License
 

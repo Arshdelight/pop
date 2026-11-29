@@ -116,7 +116,9 @@ npm install -g @arshdelight/practi
   practi log <owner>/<name>[@branch] [--limit N] [--json]
                                    hub 上的版本历史，新的在前（带日期）
   practi set <owner>/<name> [--name <n>] [--description <text>] [--refines <hash>]
-                                   改实例元数据（--description "" 表示清空）
+                                   [--mirror on|off] [--issues on|off]
+                                   改实例元数据（--description "" 表示清空）；
+                                   fork 可以镜像上游，任何实例的讨论都能开关
   practi commit <owner>/<name>[@branch] --file <path|-> [-m <msg>]
                                    [--base <hash|vN>] [--amend] [--force]
                                    把一份文档文件直接提交到 hub，不需要本地文件夹：
@@ -130,6 +132,11 @@ npm install -g @arshdelight/practi
   practi blob add <owner>/<name> <file-or-url> [--name <name>]
                                    把附件字节直接传到 hub 并打印可粘贴的条目
                                    （不落本地池）
+  practi fork <owner>/<name> [--name <n>] [--private] [--mirror] [--clone [--dir <path>]]
+                                   把一个公开实践 fork 到自己名下（它的公开版本的
+                                   副本，可以改）；--private 让副本保持私密，
+                                   --mirror 改为跟随上游的公开版本，--clone 顺手
+                                   克隆成本地文件夹
 
 实践文件夹内
   practi show <hash> [--json] [--doc]   查看一个版本节点（hash 前缀即可）
@@ -157,11 +164,28 @@ npm install -g @arshdelight/practi
   practi me                     查看当前登录账号、配置家与远端
   practi ls [--remote] [--json]  practices 家目录的跨实践概览
                                 （每个实践的分支 / 头 / 版本数 / 未推送数）；
-                                --remote 改为列出你在 hub 上的实践
+                                --remote 改为列出你在 hub 上的实践，并标出
+                                fork 与镜像
   practi search --remote [query...] [--limit N] [--json]
                                 hub 上的实践——公开的（hub 排名）加你自己的
                                 （按名字／描述）；不带词 = 浏览最新的公开实践。
                                 公开部分不登录也能用
+  practi collection ls [--json]  你在 hub 上的实践集
+  practi collection new <name> [--description <text>] [--public]
+                                新建实践集（默认私密；名字可以是中文）
+  practi collection show <[owner/]name> [--json]
+                                一个实践集与它的条目（按顺序）
+  practi collection set <[owner/]name> [--name <n>] [--description <text>] [--public|--private]
+                                改名、改描述、切换可见性
+  practi collection delete <[owner/]name> --yes
+                                删除实践集——里面的实践保留
+  practi collection add <[owner/]collection> <[owner/]practice> [--fork|--mirror]
+                                收藏一个实践；--fork / --mirror 收藏的是它的一份
+                                fork（镜像），建在你自己名下
+  practi collection remove <[owner/]collection> <[owner/]practice|#N>
+  practi collection move <[owner/]collection> <[owner/]practice|#N> --to <N>
+                                移除条目 / 把条目移到第 N 位（#N = 条目在
+                                `collection show` 里的序号）
   practi notifications [-n N] [--since D] [--until D] [--json]
                                 hub 信箱（最近 N 条，或 since/until 时间段；
                                 YYYY-MM-DD 或 ISO 日期时间）
@@ -184,7 +208,7 @@ npm install -g @arshdelight/practi
 
 随 pops 登记簿退役的命令（2026-10-20）：`edit` `list` `remove` `claim` `unclaim` `publish` `fetch` `repair` `migrate` `instance` `practice`——各自会打印去向（`ls` 于 2026-11-18 以文件夹模型语义回归：跨实践概览）。`init` / `config` 于 2026-11-27 并入 `practi me`：hub 命令默认连 practihub.com，登录时配置家按需自建。
 
-一个实践文件夹对应 hub 上的一个**实例**——单 owner、GitHub 式的仓库，容纳一份 POP 的演进链与分支。`practi push` 在首次推送时在 hub 上创建它，`practi clone` 把整条链拉下来成为文件夹，`ls --remote` / `search --remote` 负责找到要克隆什么。内容寻址不受影响：hub 用同一份 SDK 在服务端重新推导哈希。
+一个实践文件夹对应 hub 上的一个**实例**——单 owner、GitHub 式的仓库，容纳一份 POP 的演进链与分支。`practi push` 在首次推送时在 hub 上创建它，`practi clone` 把整条链拉下来成为文件夹，`ls --remote` / `search --remote` 负责找到要克隆什么。内容寻址不受影响：hub 用同一份 SDK 在服务端重新推导哈希。`practi fork <owner>/<name>` 把别人的公开实践复制到自己名下——可以改的副本，或用 `--mirror` 做成跟随上游公开版本的镜像（`practi set <owner>/<name> --mirror on|off` 切换；往里提交自己的第一个版本后镜像就停了）。`practi collection new|add|show|remove|move` 用来打理有序的实践清单：每个实践按原样收藏，或收藏成一份 fork／镜像。
 
 从源码运行：
 

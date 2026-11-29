@@ -143,6 +143,12 @@ export interface RemoteInstance {
   /** PRIVATE | PUBLIC_REVIEWING | PUBLIC */
   visibility: string;
   revisions: number;
+  /** 是不是 fork（上游不可见时 forkedFrom 为 null，靠这个区分） */
+  isFork: boolean;
+  /** fork 自谁；null = 不是 fork，或上游此刻不可见 */
+  forkedFrom: { owner: string; name: string } | null;
+  /** 镜像开着（跟随上游，不存自己的版本） */
+  mirror: boolean;
   /** ISO 时间；hub 没给=null */
   updatedAt: string | null;
 }
@@ -160,6 +166,10 @@ function hubError(status: number, body: Record<string, unknown>): string {
 function toInstance(row: Record<string, unknown>, owner: string | null): RemoteInstance | null {
   const name = text(row.name);
   if (name === null || owner === null) return null;
+  // forked_from 只在是对象且 owner/name 都非空字符串时取值；上游此刻不可见时 hub 给 null
+  const ff = typeof row.forked_from === 'object' && row.forked_from !== null ? (row.forked_from as Record<string, unknown>) : null;
+  const ffOwner = ff !== null ? text(ff.owner) : null;
+  const ffName = ff !== null ? text(ff.name) : null;
   return {
     owner,
     name,
@@ -167,6 +177,9 @@ function toInstance(row: Record<string, unknown>, owner: string | null): RemoteI
     excerpt: text(row.description) ?? text(row.head_content),
     visibility: text(row.visibility) ?? 'PUBLIC',
     revisions: typeof row.revision_count === 'number' ? row.revision_count : 0,
+    isFork: row.is_fork === true,
+    forkedFrom: ffOwner !== null && ffName !== null ? { owner: ffOwner, name: ffName } : null,
+    mirror: row.mirror_on === true,
     updatedAt: text(row.updated_at),
   };
 }
@@ -279,6 +292,16 @@ export async function fetchRemoteDoc(
  *  多带元数据与修订详情（message/created_at/status），供 show/log/set 直连 hub 用。
  *  text() 复用下方发现面的同名工具 */
 
+/** 实例视图里的 fork 信息（非 fork 时 hub 给 null，CLI 侧也 null）；旧版 hub 不给
+ *  fork 字段时同样按 null。upstream=上游地址（对观察者不可见时 null） */
+export interface DirectForkInfo {
+  upstream_available: boolean;
+  upstream: { owner: string; name: string } | null;
+  mirror_on: boolean;
+  upstream_lost: boolean;
+  can_mirror: boolean;
+}
+
 export interface DirectInstanceView {
   name: string;
   description: string | null;
@@ -292,6 +315,10 @@ export interface DirectInstanceView {
   branch_head_hash: string | null;
   /** 当前支历史，新的在先 */
   revisions: { seq: number; root_hash: string; parent_hash: string | null; message: string; created_at: string; status: string }[];
+  /** fork 信息（非 fork 为 null）；旧版 hub 不给这个字段时也按 null */
+  fork: DirectForkInfo | null;
+  /** 讨论开关 */
+  issues_enabled: boolean;
 }
 
 /** hub 应答的非 2xx：带 status 与 E_ 码，写路径按码给可执行的下一步
@@ -331,6 +358,21 @@ export async function fetchDirectInstance(
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body));
   const revisions = Array.isArray(body.revisions) ? (body.revisions as Record<string, unknown>[]) : [];
+  // fork 字段：不是对象就给 null；upstream 不是带两个非空字符串的对象就给 null；四个布尔缺省 false
+  const forkRaw = typeof body.fork === 'object' && body.fork !== null ? (body.fork as Record<string, unknown>) : null;
+  const upRaw = forkRaw !== null && typeof forkRaw.upstream === 'object' && forkRaw.upstream !== null ? (forkRaw.upstream as Record<string, unknown>) : null;
+  const upOwner = upRaw !== null ? text(upRaw.owner) : null;
+  const upName = upRaw !== null ? text(upRaw.name) : null;
+  const fork: DirectForkInfo | null =
+    forkRaw === null
+      ? null
+      : {
+          upstream_available: forkRaw.upstream_available === true,
+          upstream: upOwner !== null && upName !== null ? { owner: upOwner, name: upName } : null,
+          mirror_on: forkRaw.mirror_on === true,
+          upstream_lost: forkRaw.upstream_lost === true,
+          can_mirror: forkRaw.can_mirror === true,
+        };
   return {
     name: text(body.name) ?? name,
     description: text(body.description),
@@ -356,6 +398,8 @@ export async function fetchDirectInstance(
         created_at: text(r.created_at) ?? '',
         status: text(r.status) ?? 'PRIVATE',
       })),
+    fork,
+    issues_enabled: typeof body.issues_enabled === 'boolean' ? body.issues_enabled : true,
   };
 }
 
@@ -406,6 +450,167 @@ export async function patchInstanceMetadata(
   const body = (await res.json().catch(() => ({})) as Record<string, unknown>);
   if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body));
   return body;
+}
+
+/** POST fork：把上游的公开版本复制成自己名下的实例（hub 的 ForkResult 原样返回） */
+export interface ForkResult {
+  id: string;
+  name: string;
+  visibility: string;
+  owner: string;
+  forked_from: { owner: string; name: string };
+  mirror: boolean;
+}
+
+/** POST /api/v1/instances/{owner}/{name}/forks：fork 一个实践到自己名下。
+ *  body 只带调用方给的字段（name/visibility/mirror 都可省——缺省由 hub 决定：
+ *  名字沿用上游、可见性跟随上游、mirror=false）。 */
+export async function forkInstanceOnHub(
+  dataDir: string,
+  remote: string,
+  owner: string,
+  name: string,
+  body: { name?: string; visibility?: 'PRIVATE' | 'PUBLIC'; mirror?: boolean }
+): Promise<ForkResult> {
+  const payload: Record<string, unknown> = {};
+  if (body.name !== undefined) payload.name = body.name;
+  if (body.visibility !== undefined) payload.visibility = body.visibility;
+  if (body.mirror !== undefined) payload.mirror = body.mirror;
+  const res = await authedFetch(
+    dataDir,
+    remote,
+    `/api/v1/instances/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/forks`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    }
+  );
+  const resBody = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) throw new HubApiError(res.status, text(resBody.code), hubErrorMessage(res.status, resBody));
+  return resBody as unknown as ForkResult;
+}
+
+// ── 实践集（collection，hub v0.2.32 起）读取面：清单视图的 CLI 侧投影 ──
+
+/** 实践集（hub v0.2.32 起）：用户自己建的有序清单，把自己的或他人的实践收藏进去 */
+export interface CollectionListItem {
+  name: string;
+  description: string | null;
+  visibility: string;
+  items: number;
+  /** ISO 时间；hub 没给=null */
+  updated: string | null;
+}
+
+/** 条目指向的实践（对当前观察者可见时才有）；null=已不可用 */
+export interface CollectionItemInstance {
+  owner: string;
+  name: string;
+  visibility: string;
+  isFork: boolean;
+  mirror: boolean;
+  /** 当前观察者在这个实践上能看到的最新版本；null=看不到任何版本 */
+  head: string | null;
+}
+
+export interface CollectionItem {
+  id: string;
+  position: number;
+  instance: CollectionItemInstance | null;
+  added: string | null;
+}
+
+export interface CollectionView {
+  name: string;
+  description: string | null;
+  visibility: string;
+  owner: string;
+  mine: boolean;
+  items: CollectionItem[];
+  created: string | null;
+  updated: string | null;
+}
+
+/** 旧版 hub：还没有读单个实践集的接口（v0.2.32 及更早） */
+export class CollectionUnsupportedError extends Error {}
+
+/** GET /api/v1/collections：登录者自己的全部实践集（含私密）。非 2xx 抛 HubApiError */
+export async function fetchMyCollections(dataDir: string, remote: string): Promise<CollectionListItem[]> {
+  const res = await authedFetch(dataDir, remote, '/api/v1/collections');
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body));
+  const results = Array.isArray(body.results) ? (body.results as Record<string, unknown>[]) : [];
+  return results.flatMap((r) => {
+    const name = text(r.name);
+    if (name === null) return [];
+    return [
+      {
+        name,
+        description: text(r.description),
+        visibility: text(r.visibility) ?? 'PRIVATE',
+        items: typeof r.item_count === 'number' ? r.item_count : 0,
+        updated: text(r.updated_at),
+      },
+    ];
+  });
+}
+
+/** GET /api/v1/collections/{owner}/{name}：单个实践集视图（公开任何人可读，私密仅 owner）。
+ *  405、或 404 但应答体不是带 E_COLLECTION_NOT_FOUND 码的 JSON → 旧版 hub 没有这个端点，
+ *  抛 CollectionUnsupportedError；其余非 2xx 抛 HubApiError（同 fetchDirectInstance 的写法）。 */
+export async function fetchCollection(dataDir: string, remote: string, owner: string, name: string): Promise<CollectionView> {
+  const res = await authedFetch(
+    dataDir,
+    remote,
+    `/api/v1/collections/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`
+  );
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  const code = text(body.code);
+  if (res.status === 405 || (res.status === 404 && code !== 'E_COLLECTION_NOT_FOUND')) {
+    throw new CollectionUnsupportedError(hubErrorMessage(res.status, body));
+  }
+  if (!res.ok) throw new HubApiError(res.status, code, hubErrorMessage(res.status, body));
+  // 条目按 position 升序；instance 是对象且 owner/name 都非空才映射，否则按「已不可用」null；
+  // 文本字段缺失给 null、布尔缺省 false
+  const rawItems = Array.isArray(body.items) ? (body.items as Record<string, unknown>[]) : [];
+  const items: CollectionItem[] = rawItems.flatMap((r) => {
+    const id = text(r.id);
+    if (id === null || typeof r.position !== 'number') return [];
+    const raw = typeof r.instance === 'object' && r.instance !== null ? (r.instance as Record<string, unknown>) : null;
+    const instOwner = raw !== null ? text(raw.owner) : null;
+    const instName = raw !== null ? text(raw.name) : null;
+    const instance: CollectionItemInstance | null =
+      raw !== null && instOwner !== null && instName !== null
+        ? {
+            owner: instOwner,
+            name: instName,
+            visibility: text(raw.visibility) ?? 'PRIVATE',
+            isFork: raw.is_fork === true,
+            mirror: raw.mirror_on === true,
+            head: text(raw.head_hash),
+          }
+        : null;
+    return [{ id, position: r.position, instance, added: text(r.added_at) }];
+  });
+  items.sort((a, b) => a.position - b.position);
+  // 对外序号按列表顺序编成 1..n：hub 删条目后原始 position 不重排（会留 1、3、4 这样的空档），
+  // 而 `#N`、`--to N`、show 打出来的序号说的都是「列表里的第几个」，不是 hub 的原始 position
+  items.forEach((it, i) => {
+    it.position = i + 1;
+  });
+  const ownerAccount =
+    typeof body.owner === 'object' && body.owner !== null ? text((body.owner as Record<string, unknown>).account) : null;
+  return {
+    name: text(body.name) ?? name,
+    description: text(body.description),
+    visibility: text(body.visibility) ?? 'PRIVATE',
+    owner: ownerAccount ?? owner,
+    mine: body.mine === true,
+    items,
+    created: text(body.created_at),
+    updated: text(body.updated_at),
+  };
 }
 
 // ── blob 通道（hub 扩展端点 /api/v1/blobs/{hash}，spec §5/§8；hub 2026-11-18 正门） ──

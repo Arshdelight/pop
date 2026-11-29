@@ -1,0 +1,1043 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { freePort, init, pop, tempDataDir } from './helpers.js';
+import { COLLECTION_USAGE } from '../src/cmd/collection.js';
+
+/**
+ * collection 命令组（mock hub 集成，2026-11-29）：
+ * - ls/new/show/set/delete/add/remove/move 九种 action 的请求体、输出文案与报错文案
+ * - mock 照 hub 侧事实实现全部校验：Bearer 401、实践集名正则、50 个上限、同人撞名、
+ *   读单个的可见性（别人的私密与不存在同一个 404 带码）、改与删仅 owner、
+ *   practice:delete scope（mock-limited token → 403 无 code）、收藏四错（找不到/他人私密
+ *   同 404、fork 自己 422、重复 409、200 上限 403）、调序排列校验、移除 404 E_NOT_FOUND
+ * - 开关：unsupported（GET 单个回 405 空体）、bad- 前缀名 → E_NAME_REJECTED、
+ *   描述 rude → E_CONTENT_REJECTED
+ * 全部走 127.0.0.1，不碰真实网络。
+ */
+
+const ME = 'tester';
+const TS = '2026-11-29T00:00:00.000Z';
+const DAY = TS.slice(0, 10);
+const NAME_RE = /^[\p{Script=Han}a-z0-9](?:[\p{Script=Han}a-z0-9-]{0,38}[\p{Script=Han}a-z0-9])?$/u;
+const H1 = `sha256:${'a'.repeat(64)}`;
+const H2 = `sha256:${'b'.repeat(64)}`;
+const H3 = `sha256:${'c'.repeat(64)}`;
+const H4 = `sha256:${'d'.repeat(64)}`;
+
+interface MockItemInstance {
+  owner: string;
+  name: string;
+  visibility: string;
+  is_fork: boolean;
+  mirror_on: boolean;
+  head_hash: string | null;
+}
+
+interface MockItem {
+  id: string;
+  /** hub 的原始 position：加入时取最大值加一、调序后重排成 1..n、删除后不重排（留空档） */
+  position: number;
+  instance: MockItemInstance | null;
+  added_at: string;
+}
+
+interface MockCollection {
+  id: string;
+  name: string;
+  owner: string;
+  description: string | null;
+  visibility: string;
+  items: MockItem[];
+  created_at: string;
+  updated_at: string;
+}
+
+interface MockPractice {
+  owner: string;
+  name: string;
+  visibility: string;
+}
+
+function inst(
+  owner: string,
+  name: string,
+  opts: Partial<{ visibility: string; is_fork: boolean; mirror_on: boolean; head_hash: string | null }> = {}
+): MockItemInstance {
+  return {
+    owner,
+    name,
+    visibility: opts.visibility ?? 'PUBLIC',
+    is_fork: opts.is_fork ?? false,
+    mirror_on: opts.mirror_on ?? false,
+    head_hash: opts.head_hash === undefined ? H1 : opts.head_hash,
+  };
+}
+
+function item(id: string, instance: MockItemInstance | null): MockItem {
+  return { id, position: 0, instance, added_at: TS };
+}
+
+/** 照 hub：新条目排在末尾（最大 position 加一） */
+function appendItem(c: MockCollection, it: MockItem): void {
+  it.position = Math.max(0, ...c.items.map((x) => x.position)) + 1;
+  c.items.push(it);
+}
+
+let server: http.Server;
+let baseUrl: string;
+
+/* ── mock 状态（每个测试 fresh() 重置） ── */
+let practices: MockPractice[];
+let collections: MockCollection[];
+/** 收到的全部请求（方法、路径、body）——「零请求」断言用 */
+let requests: { method: string; path: string; body?: Record<string, unknown> }[];
+let unsupported: boolean;
+/** 一次性失败：下一次 PUT items 回 E_COLLECTION_ITEMS_CHANGED（尽管排列本身合法） */
+let failNextPutItems: boolean;
+let colSeq: number;
+let itemSeq: number;
+
+function resetHub(): void {
+  practices = [];
+  collections = [];
+  requests = [];
+  unsupported = false;
+  failNextPutItems = false;
+  colSeq = 0;
+  itemSeq = 0;
+}
+
+function col(
+  name: string,
+  opts: { owner?: string; description?: string | null; visibility?: string; items?: MockItem[] } = {}
+): MockCollection {
+  const made: MockCollection = {
+    id: `col-${++colSeq}`,
+    name,
+    owner: opts.owner ?? ME,
+    description: opts.description ?? null,
+    visibility: opts.visibility ?? 'PRIVATE',
+    items: opts.items ?? [],
+    created_at: TS,
+    updated_at: TS,
+  };
+  made.items.forEach((it, i) => {
+    it.position = i + 1;
+  });
+  return made;
+}
+
+/** 标准舞台：alice 公开实践×3 + 私密×1、tester 自己×2；tester 实践集×4
+ *  （「周末计划」5 条目含 mirror/fork/private/unavailable 各形态）+ alice 公开/私密各一 */
+function seedStandard(): void {
+  practices.push(
+    { owner: 'alice', name: 'pan-seared-steak', visibility: 'PUBLIC' },
+    { owner: 'alice', name: 'daily-backup', visibility: 'PUBLIC' },
+    { owner: 'alice', name: 'sourdough', visibility: 'PUBLIC' },
+    { owner: 'alice', name: 'hidden-draft', visibility: 'PRIVATE' },
+    { owner: ME, name: 'my-notes', visibility: 'PUBLIC' },
+    { owner: ME, name: 'weekend-log', visibility: 'PRIVATE' },
+  );
+  collections.push(
+    col('周末计划', {
+      description: '收藏别人的好实践',
+      items: [
+        item(`item-${++itemSeq}`, inst('liz', 'pan-seared-steak', { head_hash: H1 })),
+        item(`item-${++itemSeq}`, inst('alice', 'daily-backup', { mirror_on: true, head_hash: H2 })),
+        item(`item-${++itemSeq}`, null),
+        item(`item-${++itemSeq}`, inst('bob', 'quiet-notes', { visibility: 'PRIVATE', mirror_on: true, head_hash: H3 })),
+        item(`item-${++itemSeq}`, inst(ME, 'deploy-fork', { is_fork: true, head_hash: H4 })),
+      ],
+    }),
+    col('empty'),
+    col('reading-list', { description: 'to read later', visibility: 'PUBLIC' }),
+    col('c1', { visibility: 'PUBLIC' }),
+    col('reads', { owner: 'alice', visibility: 'PUBLIC' }),
+    col('secret', { owner: 'alice' }),
+  );
+}
+
+function fresh(): void {
+  resetHub();
+  seedStandard();
+}
+
+function findCollection(owner: string, name: string): MockCollection | undefined {
+  return collections.find((c) => c.owner === owner && c.name === name);
+}
+
+function respond(res: http.ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { 'content-type': 'application/json' });
+  res.end(JSON.stringify(body));
+}
+
+async function readBody(req: http.IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+function listRow(c: MockCollection): Record<string, unknown> {
+  return {
+    id: c.id,
+    name: c.name,
+    description: c.description,
+    visibility: c.visibility,
+    item_count: c.items.length,
+    updated_at: c.updated_at,
+  };
+}
+
+function viewBody(c: MockCollection): Record<string, unknown> {
+  return {
+    id: c.id,
+    name: c.name,
+    description: c.description,
+    visibility: c.visibility,
+    owner: { account: c.owner, displayName: null, avatar_url: null },
+    mine: c.owner === ME,
+    items: c.items.map((it) => ({ id: it.id, position: it.position, instance: it.instance, added_at: it.added_at })),
+    created_at: c.created_at,
+    updated_at: c.updated_at,
+  };
+}
+
+beforeAll(async () => {
+  fresh();
+  const port = await freePort();
+  server = http.createServer(async (req, res) => {
+    const auth = req.headers.authorization ?? '';
+    const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
+    const p = url.pathname;
+    let body: Record<string, unknown> = {};
+    if (req.method === 'POST' || req.method === 'PATCH' || req.method === 'PUT') {
+      try {
+        body = JSON.parse(await readBody(req)) as Record<string, unknown>;
+      } catch {
+        body = {};
+      }
+    }
+    requests.push({ method: req.method ?? '', path: p, ...(req.method === 'GET' || req.method === 'DELETE' ? {} : { body }) });
+    if (!auth.startsWith('Bearer mock-')) {
+      respond(res, 401, { error: 'unauthorized' });
+      return;
+    }
+    if (p === '/api/auth/me' && req.method === 'GET') {
+      respond(res, 200, { username: ME });
+      return;
+    }
+    if (p === '/api/v1/collections' && req.method === 'GET') {
+      respond(res, 200, { results: collections.filter((c) => c.owner === ME).map(listRow) });
+      return;
+    }
+    if (p === '/api/v1/collections' && req.method === 'POST') {
+      const name = typeof body.name === 'string' ? body.name : '';
+      if (!NAME_RE.test(name)) {
+        respond(res, 422, { error: 'invalid collection name', code: 'E_COLLECTION_NAME' });
+        return;
+      }
+      if (name.startsWith('bad-')) {
+        respond(res, 422, { error: 'name rejected by content review', code: 'E_NAME_REJECTED' });
+        return;
+      }
+      if (body.description === 'rude') {
+        respond(res, 422, { error: 'description rejected by content review', code: 'E_CONTENT_REJECTED' });
+        return;
+      }
+      if (findCollection(ME, name) !== undefined) {
+        respond(res, 409, { error: 'duplicate collection name', code: 'E_COLLECTION_DUPLICATE' });
+        return;
+      }
+      if (collections.filter((c) => c.owner === ME).length >= 50) {
+        respond(res, 403, { error: 'collection quota reached', code: 'E_COLLECTION_QUOTA' });
+        return;
+      }
+      const created = col(name, {
+        description: typeof body.description === 'string' ? body.description : null,
+        visibility: body.visibility === 'PUBLIC' ? 'PUBLIC' : 'PRIVATE',
+      });
+      collections.push(created);
+      respond(res, 201, { id: created.id, name: created.name, visibility: created.visibility, owner: ME });
+      return;
+    }
+    const colMatch = /^\/api\/v1\/collections\/([^/]+)\/([^/]+)$/.exec(p);
+    if (colMatch) {
+      const owner = decodeURIComponent(colMatch[1]!);
+      const name = decodeURIComponent(colMatch[2]!);
+      const c = findCollection(owner, name);
+      if (req.method === 'GET') {
+        // 旧版 hub：没有这个端点——405 空应答体（CLI 连同无码 404 一起识别为 unsupported）
+        if (unsupported) {
+          res.writeHead(405, { 'content-length': 0 });
+          res.end();
+          return;
+        }
+        if (!c || (c.visibility === 'PRIVATE' && c.owner !== ME)) {
+          respond(res, 404, { error: 'collection not found', code: 'E_COLLECTION_NOT_FOUND' });
+          return;
+        }
+        respond(res, 200, viewBody(c));
+        return;
+      }
+      if (req.method === 'PATCH') {
+        if (!c || c.owner !== ME) {
+          respond(res, 404, { error: 'collection not found', code: 'E_COLLECTION_NOT_FOUND' });
+          return;
+        }
+        const newName = typeof body.name === 'string' ? body.name : null;
+        if (newName !== null) {
+          if (!NAME_RE.test(newName)) {
+            respond(res, 422, { error: 'invalid collection name', code: 'E_COLLECTION_NAME' });
+            return;
+          }
+          if (newName.startsWith('bad-')) {
+            respond(res, 422, { error: 'name rejected by content review', code: 'E_NAME_REJECTED' });
+            return;
+          }
+          if (newName !== c.name && findCollection(ME, newName) !== undefined) {
+            respond(res, 409, { error: 'duplicate collection name', code: 'E_COLLECTION_DUPLICATE' });
+            return;
+          }
+        }
+        if (body.description === 'rude') {
+          respond(res, 422, { error: 'description rejected by content review', code: 'E_CONTENT_REJECTED' });
+          return;
+        }
+        if (newName !== null) c.name = newName;
+        if (typeof body.description === 'string') c.description = body.description;
+        if (body.visibility === 'PUBLIC' || body.visibility === 'PRIVATE') c.visibility = body.visibility;
+        c.updated_at = TS;
+        respond(res, 200, { ok: true });
+        return;
+      }
+      if (req.method === 'DELETE') {
+        // 删实践集要 practice:delete——mock 约定 mock-limited token 就是没这个 scope（403 无 code）
+        if (auth !== 'Bearer mock-access') {
+          respond(res, 403, { error: 'Requires scope: practice:delete' });
+          return;
+        }
+        if (!c || c.owner !== ME) {
+          respond(res, 404, { error: 'collection not found', code: 'E_COLLECTION_NOT_FOUND' });
+          return;
+        }
+        collections = collections.filter((x) => x !== c);
+        respond(res, 200, { ok: true });
+        return;
+      }
+    }
+    const itemsMatch = /^\/api\/v1\/collections\/([^/]+)\/([^/]+)\/items$/.exec(p);
+    if (itemsMatch) {
+      const owner = decodeURIComponent(itemsMatch[1]!);
+      const name = decodeURIComponent(itemsMatch[2]!);
+      const c = findCollection(owner, name);
+      if (req.method === 'POST') {
+        if (!c || c.owner !== ME) {
+          respond(res, 404, { error: 'collection not found', code: 'E_COLLECTION_NOT_FOUND' });
+          return;
+        }
+        const pOwner = typeof body.owner === 'string' && body.owner !== '' ? body.owner : ME;
+        const pName = typeof body.name === 'string' ? body.name : '';
+        const mode = body.mode === 'fork' || body.mode === 'mirror' ? body.mode : 'reference';
+        const practice = practices.find((pr) => pr.owner === pOwner && pr.name === pName);
+        // 不存在、或他人的私密实践 → 同一个 404（不区分）
+        if (practice === undefined || (practice.visibility === 'PRIVATE' && practice.owner !== ME)) {
+          respond(res, 404, { error: 'instance not found', code: 'E_INSTANCE_NOT_FOUND' });
+          return;
+        }
+        if (mode !== 'reference' && practice.owner === ME) {
+          respond(res, 422, { error: 'cannot fork/mirror your own practice', code: 'E_FORK_SELF' });
+          return;
+        }
+        // reference 指向原实践；fork/mirror 指向收藏者名下那一份
+        const target =
+          mode === 'reference'
+            ? { owner: practice.owner, name: practice.name }
+            : { owner: ME, name: practice.name };
+        if (c.items.some((it) => it.instance !== null && it.instance.owner === target.owner && it.instance.name === target.name)) {
+          respond(res, 409, { error: 'already collected', code: 'E_COLLECTION_DUPLICATE_ITEM' });
+          return;
+        }
+        if (c.items.length >= 200) {
+          respond(res, 403, { error: 'item quota reached', code: 'E_COLLECTION_ITEM_QUOTA' });
+          return;
+        }
+        if (mode !== 'reference' && practices.find((pr) => pr.owner === ME && pr.name === practice.name) === undefined) {
+          practices.push({ owner: ME, name: practice.name, visibility: 'PUBLIC' });
+        }
+        const added = item(
+          `item-${++itemSeq}`,
+          inst(target.owner, target.name, {
+            visibility: mode === 'reference' ? practice.visibility : 'PUBLIC',
+            is_fork: mode === 'fork',
+            mirror_on: mode === 'mirror',
+          })
+        );
+        appendItem(c, added);
+        respond(res, 201, { id: added.id, instance: { owner: target.owner, name: target.name } });
+        return;
+      }
+      if (req.method === 'PUT') {
+        if (!c || c.owner !== ME) {
+          respond(res, 404, { error: 'collection not found', code: 'E_COLLECTION_NOT_FOUND' });
+          return;
+        }
+        if (failNextPutItems) {
+          failNextPutItems = false;
+          respond(res, 409, { error: 'items changed', code: 'E_COLLECTION_ITEMS_CHANGED' });
+          return;
+        }
+        const ids = Array.isArray(body.ids) ? body.ids.filter((x): x is string => typeof x === 'string') : null;
+        const isPermutation =
+          ids !== null && ids.length === c.items.length && [...ids].sort().join(',') === c.items.map((it) => it.id).sort().join(',');
+        if (!isPermutation) {
+          respond(res, 409, { error: 'items changed', code: 'E_COLLECTION_ITEMS_CHANGED' });
+          return;
+        }
+        c.items.sort((a, b) => ids!.indexOf(a.id) - ids!.indexOf(b.id));
+        // 照 hub：调序后 position 落成 1..n
+        c.items.forEach((it, i) => {
+          it.position = i + 1;
+        });
+        respond(res, 200, { ok: true });
+        return;
+      }
+    }
+    const itemMatch = /^\/api\/v1\/collections\/([^/]+)\/([^/]+)\/items\/([^/]+)$/.exec(p);
+    if (itemMatch && req.method === 'DELETE') {
+      const owner = decodeURIComponent(itemMatch[1]!);
+      const name = decodeURIComponent(itemMatch[2]!);
+      const itemId = decodeURIComponent(itemMatch[3]!);
+      const c = findCollection(owner, name);
+      if (!c || c.owner !== ME) {
+        respond(res, 404, { error: 'collection not found', code: 'E_COLLECTION_NOT_FOUND' });
+        return;
+      }
+      const idx = c.items.findIndex((it) => it.id === itemId);
+      if (idx === -1) {
+        respond(res, 404, { error: 'item not found', code: 'E_NOT_FOUND' });
+        return;
+      }
+      c.items.splice(idx, 1);
+      respond(res, 200, { ok: true });
+      return;
+    }
+    respond(res, 404, { error: `no route: ${req.method} ${p}` });
+  });
+  await new Promise<void>((resolve) => server.listen(port, '127.0.0.1', resolve));
+  baseUrl = `http://127.0.0.1:${port}`;
+});
+
+afterAll(() => {
+  server.close();
+});
+
+/** mock hub + 已登录凭据的配置家；scope 缺 practice:delete 时 token 用 mock-limited，
+ *  anonymous=true 时只配 remote 不写凭据 */
+async function hubHome(opts: { anonymous?: boolean; scope?: string } = {}): Promise<string> {
+  const dir = tempDataDir();
+  await init(dir);
+  const rs = await pop(dir, ['remote', 'set', baseUrl]);
+  if (rs.code !== 0) throw new Error(`remote set failed: ${rs.stderr}`);
+  const scope = opts.scope ?? 'practice:read practice:write practice:delete';
+  if (opts.anonymous !== true) {
+    fs.writeFileSync(
+      path.join(dir, 'practi.auth.json'),
+      JSON.stringify({
+        schema: 1,
+        client_id: 'mock-client',
+        resource: `${baseUrl}/cli`,
+        scope,
+        client_name: 'practi cli',
+        access_token: scope.split(/\s+/).includes('practice:delete') ? 'mock-access' : 'mock-limited',
+        refresh_token: 'mock-refresh',
+        expires_at: Date.now() + 3_600_000,
+      }),
+    );
+  }
+  return dir;
+}
+
+const WEEKEND_ENC = encodeURIComponent('周末计划');
+
+describe('practi collection ls', () => {
+  it('表格：表头、四行与页脚', async () => {
+    fresh();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'ls']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    const row = (name: string, vis: string, items: number, desc: string): string =>
+      `${name.padEnd(12)}  ${vis.padEnd(10)}  ${String(items).padStart(4)}  ${DAY}  ${desc}`;
+    const expected = [
+      `${'name'.padEnd(12)}  visibility  items  updated     description`,
+      row('周末计划', 'private', 5, '收藏别人的好实践'),
+      row('empty', 'private', 0, ''),
+      row('reading-list', 'public', 0, 'to read later'),
+      row('c1', 'public', 0, ''),
+      '',
+      '4 collection(s) on the hub — add to one with `practi collection add <collection> <owner>/<name>`',
+    ].join('\n');
+    expect(r.stdout).toBe(`${expected}\n`);
+  });
+
+  it('空列表：空态一行，退出 0', async () => {
+    resetHub();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'ls']);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toBe('no collections on the hub yet — create one with `practi collection new <name>`\n');
+  });
+
+  it('--json：恰为五键的行数组', async () => {
+    fresh();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'ls', '--json']);
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.stdout)).toEqual([
+      { name: '周末计划', visibility: 'PRIVATE', description: '收藏别人的好实践', items: 5, updated: TS },
+      { name: 'empty', visibility: 'PRIVATE', description: null, items: 0, updated: TS },
+      { name: 'reading-list', visibility: 'PUBLIC', description: 'to read later', items: 0, updated: TS },
+      { name: 'c1', visibility: 'PUBLIC', description: null, items: 0, updated: TS },
+    ]);
+  });
+
+  it('未登录：退出 1、stderr 提 not logged in、零请求', async () => {
+    fresh();
+    const anon = await hubHome({ anonymous: true });
+    const r = await pop(anon, ['collection', 'ls']);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toMatch(/not logged in/);
+    expect(requests).toEqual([]);
+  });
+});
+
+describe('practi collection new', () => {
+  it('裸名：body 恰为 { name }；created 行 + next 行', async () => {
+    fresh();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'new', 'reading-list2']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests.find((q) => q.method === 'POST' && q.path === '/api/v1/collections')!.body).toEqual({ name: 'reading-list2' });
+    expect(r.stdout).toBe(
+      'created: tester/reading-list2  (private)\nnext:    add practices with `practi collection add reading-list2 <owner>/<name>`\n'
+    );
+  });
+
+  it('--description + --public：body 带两字段；created 行 (public)', async () => {
+    fresh();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'new', 'recipes', '--description', 'good ones', '--public']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests.find((q) => q.method === 'POST' && q.path === '/api/v1/collections')!.body).toEqual({
+      name: 'recipes',
+      description: 'good ones',
+      visibility: 'PUBLIC',
+    });
+    expect(r.stdout).toContain('created: tester/recipes  (public)');
+  });
+
+  it('名字带 /：被拒、零请求', async () => {
+    fresh();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'new', 'a/b']);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain('error: a new collection is created under your account — give just the name');
+    expect(requests).toEqual([]);
+  });
+
+  it('缺名字：usage 打到 stderr、退出 1', async () => {
+    fresh();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'new']);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toBe(`${COLLECTION_USAGE}\n`);
+  });
+
+  it('五种错误码各给规格里的提示', async () => {
+    fresh();
+    const home = await hubHome();
+
+    const dup = await pop(home, ['collection', 'new', 'reading-list']);
+    expect(dup.code).toBe(1);
+    expect(dup.stderr).toContain('error: you already have a collection named "reading-list"');
+
+    for (let i = 0; i < 50; i++) collections.push(col(`list-${i}`));
+    const quota = await pop(home, ['collection', 'new', 'one-more']);
+    expect(quota.code).toBe(1);
+    expect(quota.stderr).toContain('error: collection limit reached — an account can have at most 50');
+
+    const badName = await pop(home, ['collection', 'new', 'Bad_Name']);
+    expect(badName.code).toBe(1);
+    expect(badName.stderr).toContain(
+      'error: "Bad_Name" is not a valid collection name — 1-40 characters of Chinese, lowercase letters, digits or hyphens, not starting or ending with a hyphen'
+    );
+
+    const rejected = await pop(home, ['collection', 'new', 'bad-thing']);
+    expect(rejected.code).toBe(1);
+    expect(rejected.stderr).toContain('error: the name did not pass content review — try another one');
+
+    const rudeDesc = await pop(home, ['collection', 'new', 'ok-name', '--description', 'rude']);
+    expect(rudeDesc.code).toBe(1);
+    expect(rudeDesc.stderr).toContain('error: the description did not pass content review — revise it and retry');
+  });
+});
+
+describe('practi collection show', () => {
+  it('只写名字：先 /api/auth/me 再按 tester/<名字> 取，中文路径已百分号编码', async () => {
+    fresh();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'show', '周末计划']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    const meIdx = requests.findIndex((q) => q.path === '/api/auth/me');
+    const colIdx = requests.findIndex((q) => q.path === `/api/v1/collections/tester/${WEEKEND_ENC}`);
+    expect(meIdx).toBeGreaterThanOrEqual(0);
+    expect(colIdx).toBeGreaterThan(meIdx);
+  });
+
+  it('人类输出：第一行、描述行与 items 各行（mirror / private, mirror / fork / unavailable）', async () => {
+    fresh();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'show', 'tester/周末计划']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    const expected = [
+      'tester/周末计划  private  5 item(s)  updated 2026-11-29',
+      '',
+      'description: 收藏别人的好实践',
+      '',
+      'items:',
+      '  1  liz/pan-seared-steak',
+      '  2  alice/daily-backup  mirror',
+      '  3  (unavailable)',
+      '  4  bob/quiet-notes  private, mirror',
+      '  5  tester/deploy-fork  fork',
+    ].join('\n');
+    expect(r.stdout).toBe(`${expected}\n`);
+  });
+
+  it('空实践集：items: 下打 (none)', async () => {
+    fresh();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'show', 'empty']);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toBe('tester/empty  private  0 item(s)  updated 2026-11-29\n\nitems:\n  (none)\n');
+  });
+
+  it('--json：条目摊平，不可用条目四处 null', async () => {
+    fresh();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'show', '周末计划', '--json']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(JSON.parse(r.stdout)).toEqual({
+      owner: ME,
+      name: '周末计划',
+      visibility: 'PRIVATE',
+      description: '收藏别人的好实践',
+      mine: true,
+      created: TS,
+      updated: TS,
+      items: [
+        { position: 1, owner: 'liz', name: 'pan-seared-steak', visibility: 'PUBLIC', fork: false, mirror: false, head: H1, added: TS },
+        { position: 2, owner: 'alice', name: 'daily-backup', visibility: 'PUBLIC', fork: false, mirror: true, head: H2, added: TS },
+        { position: 3, owner: null, name: null, visibility: null, fork: false, mirror: false, head: null, added: TS },
+        { position: 4, owner: 'bob', name: 'quiet-notes', visibility: 'PRIVATE', fork: false, mirror: true, head: H3, added: TS },
+        { position: 5, owner: ME, name: 'deploy-fork', visibility: 'PUBLIC', fork: true, mirror: false, head: H4, added: TS },
+      ],
+    });
+  });
+
+  it('别人的公开实践集可读；别人的私密与不存在都报 does not exist or is not visible to you', async () => {
+    fresh();
+    const home = await hubHome();
+    const pub = await pop(home, ['collection', 'show', 'alice/reads']);
+    expect(pub.code, `stdout=${pub.stdout} stderr=${pub.stderr}`).toBe(0);
+    expect(pub.stdout).toContain('alice/reads  public  0 item(s)  updated 2026-11-29');
+
+    const secret = await pop(home, ['collection', 'show', 'alice/secret']);
+    expect(secret.code).toBe(1);
+    expect(secret.stderr).toContain('error: collection not found — alice/secret does not exist or is not visible to you');
+
+    const missing = await pop(home, ['collection', 'show', 'tester/missing']);
+    expect(missing.code).toBe(1);
+    expect(missing.stderr).toContain('error: collection not found — tester/missing does not exist or is not visible to you');
+  });
+
+  it('旧版 hub（GET 回 405 空体）：提示需要 practihub v0.2.33+，退出 1', async () => {
+    fresh();
+    unsupported = true;
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'show', '周末计划']);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain('error: this hub cannot read collections yet — it needs practihub v0.2.33 or later');
+  });
+});
+
+describe('practi collection set', () => {
+  it('--public / --private：PATCH body 的 visibility 与输出行', async () => {
+    fresh();
+    const home = await hubHome();
+    const pub = await pop(home, ['collection', 'set', 'tester/c1', '--public']);
+    expect(pub.code, `stdout=${pub.stdout} stderr=${pub.stderr}`).toBe(0);
+    expect(requests.find((q) => q.method === 'PATCH')!.body).toEqual({ visibility: 'PUBLIC' });
+    expect(pub.stdout).toBe('updated tester/c1\n  visibility → public\n');
+
+    const priv = await pop(home, ['collection', 'set', 'tester/c1', '--private']);
+    expect(priv.code).toBe(0);
+    expect(requests.filter((q) => q.method === 'PATCH')[1]!.body).toEqual({ visibility: 'PRIVATE' });
+    expect(priv.stdout).toContain('  visibility → private');
+  });
+
+  it('--description "" 清空、--description 文本照传', async () => {
+    fresh();
+    const home = await hubHome();
+    const clear = await pop(home, ['collection', 'set', 'tester/reading-list', '--description', '']);
+    expect(clear.code, `stdout=${clear.stdout} stderr=${clear.stderr}`).toBe(0);
+    expect(requests.find((q) => q.method === 'PATCH')!.body).toEqual({ description: '' });
+    expect(clear.stdout).toContain('  description cleared');
+
+    const desc = await pop(home, ['collection', 'set', 'tester/reading-list', '--description', 'hello']);
+    expect(desc.code).toBe(0);
+    expect(requests.filter((q) => q.method === 'PATCH')[1]!.body).toEqual({ description: 'hello' });
+    expect(desc.stdout).toContain('  description → hello');
+  });
+
+  it('--name：body、name 行与 new address 行', async () => {
+    fresh();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'set', 'tester/c1', '--name', 'fresh-name']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests.find((q) => q.method === 'PATCH')!.body).toEqual({ name: 'fresh-name' });
+    expect(r.stdout).toBe('updated tester/c1\n  name → fresh-name\nnew address: tester/fresh-name\n');
+  });
+
+  it('一个 flag 都没给 / --public --private 同时给：报错、零请求', async () => {
+    fresh();
+    const home = await hubHome();
+    const none = await pop(home, ['collection', 'set', 'tester/c1']);
+    expect(none.code).toBe(1);
+    expect(none.stderr).toContain('error: nothing to set — give at least one of --name/--description/--public/--private');
+
+    const both = await pop(home, ['collection', 'set', 'tester/c1', '--public', '--private']);
+    expect(both.code).toBe(1);
+    expect(both.stderr).toContain('error: --public and --private are mutually exclusive');
+
+    expect(requests).toEqual([]);
+  });
+
+  it('改名撞名：E_COLLECTION_DUPLICATE 的提示', async () => {
+    fresh();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'set', 'tester/reading-list', '--name', 'c1']);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain('error: you already have a collection named "c1"');
+  });
+});
+
+describe('practi collection delete', () => {
+  it('没 --yes：退出 1、stdout 两行、零请求', async () => {
+    fresh();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'delete', 'tester/c1']);
+    expect(r.code).toBe(1);
+    expect(r.stdout).toBe(
+      'this permanently deletes the collection tester/c1 (the practices in it stay, including forks it created).\nre-run with --yes to confirm.\n'
+    );
+    expect(requests).toEqual([]);
+  });
+
+  it('scope 不含 practice:delete：本地预检的提示、零请求', async () => {
+    fresh();
+    const home = await hubHome({ scope: 'practice:read practice:write' });
+    const r = await pop(home, ['collection', 'delete', 'tester/c1', '--yes']);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain(
+      'error: this login has no `practice:delete` scope — run `practi login --reauth` and tick the delete scope'
+    );
+    expect(requests).toEqual([]);
+  });
+
+  it('未登录：本地预检的提示', async () => {
+    fresh();
+    const anon = await hubHome({ anonymous: true });
+    const r = await pop(anon, ['collection', 'delete', 'tester/c1', '--yes']);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain('error: not logged in — run `practi login` first');
+    expect(requests).toEqual([]);
+  });
+
+  it('--yes：deleted 行，mock 里的实践集消失', async () => {
+    fresh();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'delete', 'tester/c1', '--yes']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(r.stdout).toBe('deleted: tester/c1 — the collection is gone; the practices it held are untouched\n');
+    expect(requests.some((q) => q.method === 'DELETE' && q.path === '/api/v1/collections/tester/c1')).toBe(true);
+    expect(findCollection(ME, 'c1')).toBeUndefined();
+  });
+});
+
+describe('practi collection add', () => {
+  it('裸实践名：body 不带 owner；带 owner 时有', async () => {
+    fresh();
+    const home = await hubHome();
+    const bare = await pop(home, ['collection', 'add', 'tester/c1', 'my-notes']);
+    expect(bare.code, `stdout=${bare.stdout} stderr=${bare.stderr}`).toBe(0);
+    expect(requests.find((q) => q.path === '/api/v1/collections/tester/c1/items')!.body).toEqual({ name: 'my-notes' });
+    expect(bare.stdout).toBe('added:   my-notes → tester/c1\n');
+
+    const owned = await pop(home, ['collection', 'add', 'c1', 'alice/pan-seared-steak']);
+    expect(owned.code).toBe(0);
+    expect(requests.filter((q) => q.path === '/api/v1/collections/tester/c1/items')[1]!.body).toEqual({
+      owner: 'alice',
+      name: 'pan-seared-steak',
+    });
+    expect(owned.stdout).toBe('added:   alice/pan-seared-steak → tester/c1\n');
+  });
+
+  it('--fork / --mirror：body 带 mode；输出带 (as a fork/mirror: …)', async () => {
+    fresh();
+    const home = await hubHome();
+    const fork = await pop(home, ['collection', 'add', 'c1', 'alice/pan-seared-steak', '--fork']);
+    expect(fork.code, `stdout=${fork.stdout} stderr=${fork.stderr}`).toBe(0);
+    expect(requests.find((q) => q.path === '/api/v1/collections/tester/c1/items')!.body).toEqual({
+      owner: 'alice',
+      name: 'pan-seared-steak',
+      mode: 'fork',
+    });
+    expect(fork.stdout).toBe('added:   alice/pan-seared-steak → tester/c1  (as a fork: tester/pan-seared-steak)\n');
+
+    const mirror = await pop(home, ['collection', 'add', 'tester/c1', 'alice/sourdough', '--mirror']);
+    expect(mirror.code).toBe(0);
+    expect(requests.filter((q) => q.path === '/api/v1/collections/tester/c1/items')[1]!.body).toEqual({
+      owner: 'alice',
+      name: 'sourdough',
+      mode: 'mirror',
+    });
+    expect(mirror.stdout).toBe('added:   alice/sourdough → tester/c1  (as a mirror: tester/sourdough)\n');
+  });
+
+  it('--fork 与 --mirror 同时给：报错、零请求；实践给 #N：报错、零请求', async () => {
+    fresh();
+    const home = await hubHome();
+    const both = await pop(home, ['collection', 'add', 'c1', 'alice/pan-seared-steak', '--fork', '--mirror']);
+    expect(both.code).toBe(1);
+    expect(both.stderr).toContain('error: --fork and --mirror are mutually exclusive');
+
+    const byNumber = await pop(home, ['collection', 'add', 'c1', '#3']);
+    expect(byNumber.code).toBe(1);
+    expect(byNumber.stderr).toContain('error: add takes a practice address, not an item number');
+
+    expect(requests).toEqual([]);
+  });
+
+  it('E_COLLECTION_DUPLICATE_ITEM / E_FORK_SELF / E_COLLECTION_ITEM_QUOTA 各给规格里的提示', async () => {
+    fresh();
+    const home = await hubHome();
+
+    const first = await pop(home, ['collection', 'add', 'c1', 'alice/pan-seared-steak']);
+    expect(first.code).toBe(0);
+    const dup = await pop(home, ['collection', 'add', 'c1', 'alice/pan-seared-steak']);
+    expect(dup.code).toBe(1);
+    expect(dup.stderr).toContain('error: alice/pan-seared-steak is already in tester/c1');
+
+    const self = await pop(home, ['collection', 'add', 'tester/c1', 'my-notes', '--fork']);
+    expect(self.code).toBe(1);
+    expect(self.stderr).toContain(
+      "error: --fork and --mirror take someone else's practice — your own go in as they are"
+    );
+
+    const full = col('full');
+    for (let i = 0; i < 200; i++) full.items.push(item(`f-${i}`, inst('alice', 'pan-seared-steak')));
+    collections.push(full);
+    const quota = await pop(home, ['collection', 'add', 'tester/full', 'alice/sourdough']);
+    expect(quota.code).toBe(1);
+    expect(quota.stderr).toContain('error: tester/full is full — a collection holds at most 200 items');
+  });
+
+  it('E_INSTANCE_NOT_FOUND 两种：带 owner（含他人私密）与只写名字', async () => {
+    fresh();
+    const home = await hubHome();
+
+    const missing = await pop(home, ['collection', 'add', 'c1', 'alice/missing']);
+    expect(missing.code).toBe(1);
+    expect(missing.stderr).toContain(
+      "error: alice/missing not found on the hub (another account's practice has to be public to collect)"
+    );
+
+    const theirsPrivate = await pop(home, ['collection', 'add', 'c1', 'alice/hidden-draft']);
+    expect(theirsPrivate.code).toBe(1);
+    expect(theirsPrivate.stderr).toContain(
+      "error: alice/hidden-draft not found on the hub (another account's practice has to be public to collect)"
+    );
+
+    const bare = await pop(home, ['collection', 'add', 'tester/c1', 'ghost']);
+    expect(bare.code).toBe(1);
+    expect(bare.stderr).toContain('error: you have no practice named "ghost" on the hub');
+  });
+});
+
+describe('practi collection remove', () => {
+  it('按地址移除：DELETE 路径带条目 id，removed 行', async () => {
+    fresh();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'remove', 'tester/周末计划', 'alice/daily-backup']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests.some((q) => q.method === 'DELETE' && q.path === `/api/v1/collections/tester/${WEEKEND_ENC}/items/item-2`)).toBe(true);
+    expect(r.stdout).toBe('removed: alice/daily-backup from tester/周末计划\n');
+  });
+
+  it('按 #N 移除一个不可用的条目', async () => {
+    fresh();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'remove', 'tester/周末计划', '#3']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests.some((q) => q.method === 'DELETE' && q.path === `/api/v1/collections/tester/${WEEKEND_ENC}/items/item-3`)).toBe(true);
+    expect(r.stdout).toBe('removed: #3 from tester/周末计划\n');
+  });
+
+  it('移除 fork 条目：多打 stays under your account 的 note 行', async () => {
+    fresh();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'remove', 'tester/周末计划', 'tester/deploy-fork']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(r.stdout).toBe(
+      'removed: tester/deploy-fork from tester/周末计划\n' +
+        'note: tester/deploy-fork stays under your account — delete it with `practi delete tester/deploy-fork --yes` if you no longer want it\n'
+    );
+  });
+
+  it('普通收藏进来的别人的 fork：只打 removed 行，不说它在我名下', async () => {
+    fresh();
+    collections.push(col('theirs', { items: [item('tf-1', inst('alice', 'some-fork', { is_fork: true }))] }));
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'remove', 'tester/theirs', 'alice/some-fork']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(r.stdout).toBe('removed: alice/some-fork from tester/theirs\n');
+  });
+
+  it('hub 删条目后 position 留空档：序号照列表重排，#N 与 --to 认的都是重排后的序号', async () => {
+    fresh();
+    const home = await hubHome();
+    // 删掉第 2 条：hub 侧 position 变成 1、3、4、5（不重排）
+    expect((await pop(home, ['collection', 'remove', '周末计划', '#2'])).code).toBe(0);
+    expect(findCollection(ME, '周末计划')!.items.map((it) => it.position)).toEqual([1, 3, 4, 5]);
+
+    // show 仍从 1 连续编号
+    const shown = await pop(home, ['collection', 'show', '周末计划']);
+    expect(shown.stdout).toBe(
+      [
+        'tester/周末计划  private  4 item(s)  updated 2026-11-29',
+        '',
+        'description: 收藏别人的好实践',
+        '',
+        'items:',
+        '  1  liz/pan-seared-steak',
+        '  2  (unavailable)',
+        '  3  bob/quiet-notes  private, mirror',
+        '  4  tester/deploy-fork  fork',
+      ].join('\n') + '\n'
+    );
+    const json = JSON.parse((await pop(home, ['collection', 'show', '周末计划', '--json'])).stdout) as { items: { position: number }[] };
+    expect(json.items.map((it) => it.position)).toEqual([1, 2, 3, 4]);
+
+    // #2 是列表里的第 2 个（hub position 为 3 的那条），不是 hub 的 position 3
+    const byNumber = await pop(home, ['collection', 'remove', '周末计划', '#2']);
+    expect(byNumber.code).toBe(0);
+    expect(requests.some((q) => q.method === 'DELETE' && q.path === `/api/v1/collections/tester/${WEEKEND_ENC}/items/item-3`)).toBe(true);
+    expect(byNumber.stdout).toBe('removed: #2 from tester/周末计划\n');
+
+    // --to 1：新顺序 = deploy-fork、pan-seared-steak、quiet-notes
+    const moved = await pop(home, ['collection', 'move', '周末计划', 'tester/deploy-fork', '--to', '1']);
+    expect(moved.code, `stdout=${moved.stdout} stderr=${moved.stderr}`).toBe(0);
+    expect(requests.find((q) => q.method === 'PUT')!.body).toEqual({ ids: ['item-5', 'item-1', 'item-4'] });
+    expect(moved.stdout).toBe('moved:   tester/deploy-fork → position 1 in tester/周末计划\n');
+  });
+
+  it('找不到条目：有不可用条目时补 #N 后缀，没有时不补', async () => {
+    fresh();
+    const home = await hubHome();
+    const withUnavailable = await pop(home, ['collection', 'remove', '周末计划', 'ghost']);
+    expect(withUnavailable.code).toBe(1);
+    expect(withUnavailable.stderr).toContain(
+      'error: no item ghost in tester/周末计划 — see `practi collection show 周末计划`; unavailable items can only be picked by number (#N)'
+    );
+
+    const without = await pop(home, ['collection', 'remove', 'tester/c1', 'ghost']);
+    expect(without.code).toBe(1);
+    expect(without.stderr).toContain('error: no item ghost in tester/c1 — see `practi collection show tester/c1`');
+    expect(without.stderr).not.toContain('#N');
+  });
+});
+
+describe('practi collection move', () => {
+  it('按地址 move --to 3：PUT body 是新顺序的全部 id，moved 行', async () => {
+    fresh();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'move', 'tester/周末计划', 'liz/pan-seared-steak', '--to', '3']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests.find((q) => q.method === 'PUT')!.body).toEqual({ ids: ['item-2', 'item-3', 'item-1', 'item-4', 'item-5'] });
+    expect(r.stdout).toBe('moved:   liz/pan-seared-steak → position 3 in tester/周末计划\n');
+  });
+
+  it('按 #N move --to 1', async () => {
+    fresh();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'move', 'tester/周末计划', '#5', '--to', '1']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests.find((q) => q.method === 'PUT')!.body).toEqual({ ids: ['item-5', 'item-1', 'item-2', 'item-3', 'item-4'] });
+    expect(r.stdout).toBe('moved:   #5 → position 1 in tester/周末计划\n');
+  });
+
+  it('已在目标位置：already at position N、零 PUT', async () => {
+    fresh();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'move', 'tester/周末计划', 'alice/daily-backup', '--to', '2']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(r.stdout).toBe('already at position 2\n');
+    expect(requests.filter((q) => q.method === 'PUT')).toHaveLength(0);
+  });
+
+  it('--to 越界：报错；不给 --to：报错、零请求', async () => {
+    fresh();
+    const home = await hubHome();
+    const beyond = await pop(home, ['collection', 'move', 'tester/周末计划', 'alice/daily-backup', '--to', '6']);
+    expect(beyond.code).toBe(1);
+    expect(beyond.stderr).toContain('error: tester/周末计划 has only 5 item(s) — --to must be 1..5');
+
+    const missing = await pop(home, ['collection', 'move', 'tester/周末计划', 'alice/daily-backup']);
+    expect(missing.code).toBe(1);
+    expect(missing.stderr).toContain('error: move needs a target position — --to <N>');
+    expect(requests.filter((q) => q.method !== 'GET')).toHaveLength(0);
+  });
+
+  it('hub 回 E_COLLECTION_ITEMS_CHANGED：给出重跑提示', async () => {
+    fresh();
+    failNextPutItems = true;
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'move', 'tester/周末计划', 'liz/pan-seared-steak', '--to', '3']);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain('error: tester/周末计划 changed while it was being read — run the command again');
+  });
+});
+
+describe('practi collection：usage 面', () => {
+  it('子命令不认识 / 什么都没给：stderr 是 usage、退出 1', async () => {
+    fresh();
+    const home = await hubHome();
+    const unknown = await pop(home, ['collection', 'bogus']);
+    expect(unknown.code).toBe(1);
+    expect(unknown.stderr).toBe(`${COLLECTION_USAGE}\n`);
+
+    const bare = await pop(home, ['collection']);
+    expect(bare.code).toBe(1);
+    expect(bare.stderr).toBe(`${COLLECTION_USAGE}\n`);
+  });
+
+  it('--help：stdout 是 usage、退出 0', async () => {
+    fresh();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', '--help']);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toBe(`${COLLECTION_USAGE}\n`);
+  });
+});

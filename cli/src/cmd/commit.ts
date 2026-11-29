@@ -9,6 +9,7 @@ import { defaultDataDir, remoteUrl } from '../state.js';
 import { authedFetch, fetchDirectInstance, HubApiError, hubErrorMessage, normalizeHashRef, type DirectInstanceView } from '../client.js';
 import { missingBlobsOf, stripAttachmentUrls } from './push.js';
 import { parseCloneRef } from './clone.js';
+import { mirrorStoppedNote } from './fork.js';
 import { subtreeFiles } from '../workspace.js';
 
 export interface CommitOpts {
@@ -356,6 +357,8 @@ async function commitRemote(opts: CommitOpts): Promise<number> {
         return 1;
       }
       console.log(`amended: ${ref} v${headRev.seq}  ${shortHash(root)}  ${newMessage}`);
+      const mirrorNote = mirrorStoppedNote(view.fork, address);
+      if (mirrorNote !== null) console.log(mirrorNote);
       printQualityHints(ws, root);
       return 0;
     }
@@ -381,6 +384,8 @@ async function commitRemote(opts: CommitOpts): Promise<number> {
         `forced:  ${ref} v1  ${shortHash(root)}  ${message}` +
           (head !== null ? `  (hub dropped ${dropped} unreachable revision(s) — the previous versions are no longer reachable)` : '')
       );
+      const mirrorNote = mirrorStoppedNote(view.fork, address);
+      if (mirrorNote !== null) console.log(mirrorNote);
       printQualityHints(ws, root);
       return 0;
     }
@@ -400,6 +405,8 @@ async function commitRemote(opts: CommitOpts): Promise<number> {
     }
     const seq = typeof resBody.seq === 'number' ? resBody.seq : (headRev?.seq ?? 0) + 1;
     console.log(`pushed:  ${ref} v${seq}  ${shortHash(root)}  ${message}`);
+    const mirrorNote = mirrorStoppedNote(view.fork, address);
+    if (mirrorNote !== null) console.log(mirrorNote);
     printQualityHints(ws, root);
     return 0;
   } finally {

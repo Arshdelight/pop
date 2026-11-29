@@ -182,9 +182,42 @@ describe('practi ls --remote：我在 hub 上的实践', () => {
         title: 'Deploy Next.js',
         description: '部署到阿里云',
         revisions: 12,
+        fork: false,
+        forked_from: null,
+        mirror: false,
         updated: '2026-11-20T03:00:00.000Z',
       },
     ]);
+  });
+
+  it('fork/mirror 标记：表格行末标注（非 fork 行一个字符不变）；--json 带三个新字段', async () => {
+    const home = await hubHome();
+    myRows = [
+      mine('plain-app', 'PUBLIC', { head_name: 'Plain app' }),
+      mine('fork-app', 'PUBLIC', { head_name: 'Fork app', is_fork: true, forked_from: { owner: 'alice', name: 'deploy' }, mirror_on: false }),
+      mine('mirror-app', 'PUBLIC', { head_name: 'Mirror app', is_fork: true, forked_from: { owner: 'alice', name: 'deploy' }, mirror_on: true }),
+      mine('lost-app', 'PRIVATE', { is_fork: true, forked_from: null, mirror_on: false }),
+    ];
+    const r = await pop(home, ['ls', '--remote']);
+    expect(r.code, `stderr=${r.stderr}`).toBe(0);
+    const lines = r.stdout.split('\n');
+    const plain = lines.find((l) => l.startsWith('plain-app'));
+    expect(plain).toMatch(/Plain app$/); // 非 fork 行以标题结尾，一个字符不变
+    expect(plain!.includes('fork')).toBe(false);
+    expect(plain!.includes('mirror')).toBe(false);
+    expect(lines.find((l) => l.startsWith('fork-app'))).toMatch(/Fork app  \(fork of alice\/deploy\)$/);
+    expect(lines.find((l) => l.startsWith('mirror-app'))).toMatch(/Mirror app  \(mirror of alice\/deploy\)$/);
+    expect(lines.find((l) => l.startsWith('lost-app'))).toMatch(/\(no revision yet\)  \(fork — upstream unavailable\)$/);
+
+    const j = await pop(home, ['ls', '--remote', '--json']);
+    expect(j.code).toBe(0);
+    const byName = new Map(
+      (JSON.parse(j.stdout) as { name: string; fork: boolean; forked_from: { owner: string; name: string } | null; mirror: boolean }[]).map((row) => [row.name, row])
+    );
+    expect(byName.get('plain-app')).toMatchObject({ fork: false, forked_from: null, mirror: false });
+    expect(byName.get('fork-app')).toMatchObject({ fork: true, forked_from: { owner: 'alice', name: 'deploy' }, mirror: false });
+    expect(byName.get('mirror-app')).toMatchObject({ fork: true, forked_from: { owner: 'alice', name: 'deploy' }, mirror: true });
+    expect(byName.get('lost-app')).toMatchObject({ fork: true, forked_from: null, mirror: false });
   });
 
   it('空列表：空态提示（exit 0）；未登录 → 1；未配置 remote 也先被未登录拦下（默认 practihub.com，不联网）', async () => {
@@ -309,6 +342,22 @@ describe('practi search --remote：公开实践浏览/检索 + 我的', () => {
     };
     expect(browse).toMatchObject({ query: '', mode: 'browse', public_total: 1 });
     expect(browse.results).toHaveLength(1);
+  });
+
+  it('--json：我的行带 fork 三字段，公开检索行不带（公开接口不返回 fork 信息——不知道就不写）', async () => {
+    const home = await hubHome();
+    myRows = [mine('deploy-next', 'PRIVATE', { head_name: 'Deploy Next.js', is_fork: true, forked_from: { owner: 'alice', name: 'deploy' } })];
+    publicRows = [pub('alice', 'deploy-ssr', 'Deploy SSR guide')];
+    const r = await pop(home, ['search', '--remote', 'deploy', '--json']);
+    expect(r.code, `stderr=${r.stderr}`).toBe(0);
+    const rows = (JSON.parse(r.stdout) as { results: Record<string, unknown>[] }).results;
+    const mineRow = rows.find((x) => x.name === 'deploy-next')!;
+    const pubRow = rows.find((x) => x.name === 'deploy-ssr')!;
+    expect(mineRow).toMatchObject({ mine: true, fork: true, forked_from: { owner: 'alice', name: 'deploy' }, mirror: false });
+    expect(pubRow.mine).toBe(false);
+    expect(pubRow).not.toHaveProperty('fork');
+    expect(pubRow).not.toHaveProperty('forked_from');
+    expect(pubRow).not.toHaveProperty('mirror');
   });
 
   it('旧版 hub（发现端点 404）→ 1，并说明需要的 hub 版本', async () => {

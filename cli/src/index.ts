@@ -22,6 +22,8 @@ import { runNotifications } from './cmd/notifications.js';
 import { runAppeal } from './cmd/appeal.js';
 import { runVisibility } from './cmd/visibility.js';
 import { runDelete } from './cmd/delete.js';
+import { runFork } from './cmd/fork.js';
+import { runCollection, COLLECTION_USAGE } from './cmd/collection.js';
 import { runSpec } from './cmd/spec.js';
 import { runLogin, runLogout, runMe } from './cmd/login.js';
 import { runRemote } from './cmd/remote.js';
@@ -88,7 +90,10 @@ straight from the hub (no local folder needed — the address is <owner>/<name>[
   practi log <owner>/<name>[@branch] [--limit N] [--json]
                                  the hub revision history (tip first, dated)
   practi set <owner>/<name> [--name <n>] [--description <text>] [--refines <hash>]
-                                 update instance metadata (--description "" clears)
+                                 [--mirror on|off] [--issues on|off]
+                                 update instance metadata (--description "" clears);
+                                 a fork can mirror its upstream, any instance's
+                                 discussions can be switched off or on
   practi commit <owner>/<name>[@branch] --file <path|-> [-m <msg>]
                                  [--base <hash|vN>] [--amend] [--force]
                                  commit a document file straight to the hub: appended
@@ -104,6 +109,12 @@ straight from the hub (no local folder needed — the address is <owner>/<name>[
   practi blob add <owner>/<name> <file-or-url> [--name <name>]
                                  upload attachment bytes straight to the hub and print
                                  the ready-to-paste entry (no local pool touched)
+  practi fork <owner>/<name> [--name <n>] [--private] [--mirror] [--clone [--dir <path>]]
+                                 fork a public practice into your account (a copy
+                                 of its public versions you can edit); --private keeps
+                                 the copy private, --mirror makes it follow the
+                                 upstream's public versions instead, --clone also
+                                 brings it down as a local folder
 
 inside a practice folder also:
   practi show <hash> [--json] [--doc]   inspect one revision node (hash prefix OK)
@@ -129,6 +140,24 @@ anywhere:
   practi search --remote [query...] [--limit N] [--json]
                                  practices on the hub — public ones (hub ranking)
                                  plus yours; no query = browse the newest public
+  practi collection ls [--json]   your collections on the hub
+  practi collection new <name> [--description <text>] [--public]
+                                 create a collection (private unless --public;
+                                 names may be Chinese)
+  practi collection show <[owner/]name> [--json]
+                                 a collection and its items, in order
+  practi collection set <[owner/]name> [--name <n>] [--description <text>]
+                                 [--public|--private]   rename, re-describe,
+                                 switch visibility
+  practi collection delete <[owner/]name> --yes
+                                 delete the collection — its practices stay
+  practi collection add <[owner/]collection> <[owner/]practice> [--fork|--mirror]
+                                 collect a practice; --fork / --mirror collect
+                                 a fork (a mirror) of it into your account
+  practi collection remove <[owner/]collection> <[owner/]practice|#N>
+  practi collection move <[owner/]collection> <[owner/]practice|#N> --to <N>
+                                 remove an item / move it to position N
+                                 (#N = the item's number in \`collection show\`)
   practi notifications [-n N] [--since D] [--until D] [--json]
                                  mailbox from the hub (recent N, or a since/until
                                  range; YYYY-MM-DD or ISO datetime)
@@ -223,15 +252,22 @@ async function main(rawArgv: string[]): Promise<number> {
     case 'set': {
       const { values, positionals } = parseArgs({
         args: rest,
-        options: { ...COMMON, name: { type: 'string' as const }, description: { type: 'string' as const }, refines: { type: 'string' as const } },
+        options: {
+          ...COMMON,
+          name: { type: 'string' as const },
+          description: { type: 'string' as const },
+          refines: { type: 'string' as const },
+          mirror: { type: 'string' as const },
+          issues: { type: 'string' as const },
+        },
         allowPositionals: true,
       });
       if (values.help) {
-        console.log('usage: practi set <owner>/<name> [--name <new-name>] [--description <text>] [--refines <hash>]   (update instance metadata; --description "" clears)');
+        console.log('usage: practi set <owner>/<name> [--name <new-name>] [--description <text>] [--refines <hash>] [--mirror on|off] [--issues on|off]   ("" clears description / refines)');
         return 0;
       }
       if (positionals.length !== 1) {
-        console.error('usage: practi set <owner>/<name> [--name <new-name>] [--description <text>] [--refines <hash>]');
+        console.error('usage: practi set <owner>/<name> [--name <new-name>] [--description <text>] [--refines <hash>] [--mirror on|off] [--issues on|off]');
         return 1;
       }
       return await runSet({
@@ -240,6 +276,8 @@ async function main(rawArgv: string[]): Promise<number> {
         name: values.name,
         description: values.description,
         refines: values.refines,
+        mirror: values.mirror,
+        issues: values.issues,
       });
     }
     case 'ls': {
@@ -373,6 +411,82 @@ async function main(rawArgv: string[]): Promise<number> {
       }
       console.error('usage: practi blob add <file-or-url> [--name <name>]   |   practi blob add <owner>/<name> <file-or-url> [--name <name>]');
       return 1;
+    }
+    case 'fork': {
+      const { values, positionals } = parseArgs({
+        args: rest,
+        options: {
+          ...COMMON,
+          name: { type: 'string' as const },
+          private: { type: 'boolean' as const },
+          mirror: { type: 'boolean' as const },
+          clone: { type: 'boolean' as const },
+          dir: { type: 'string' as const },
+        },
+        allowPositionals: true,
+      });
+      if (values.help) {
+        console.log('usage: practi fork <owner>/<name> [--name <n>] [--private] [--mirror] [--clone [--dir <path>]]   (fork a public practice into your account)');
+        return 0;
+      }
+      if (positionals.length !== 1) {
+        console.error('usage: practi fork <owner>/<name> [--name <n>] [--private] [--mirror] [--clone [--dir <path>]]');
+        return 1;
+      }
+      return await runFork({
+        dataDir: str(values['data-dir']),
+        positional: positionals,
+        name: values.name,
+        makePrivate: values.private === true,
+        mirror: values.mirror === true,
+        clone: values.clone === true,
+        dir: values.dir,
+      });
+    }
+    case 'collection': {
+      const sub = rest[0];
+      const { values, positionals } = parseArgs({
+        args: rest.slice(1),
+        options: {
+          ...COMMON,
+          json: { type: 'boolean' as const },
+          name: { type: 'string' as const },
+          description: { type: 'string' as const },
+          public: { type: 'boolean' as const },
+          private: { type: 'boolean' as const },
+          yes: { type: 'boolean' as const },
+          fork: { type: 'boolean' as const },
+          mirror: { type: 'boolean' as const },
+          to: { type: 'string' as const },
+        },
+        allowPositionals: true,
+      });
+      const known = ['ls', 'new', 'show', 'set', 'delete', 'add', 'remove', 'move'] as const;
+      const action = known.find((k) => k === sub);
+      // --help/-h 落在子命令位时被 rest[0] 吃掉、parseArgs 看不到——补判 sub 才能让
+      // `practi collection --help` 走 stdout、退出 0 的约定
+      if (values.help || sub === '--help' || sub === '-h') {
+        console.log(COLLECTION_USAGE);
+        return 0;
+      }
+      if (action === undefined) {
+        console.error(COLLECTION_USAGE);
+        return 1;
+      }
+      return await runCollection({
+        dataDir: str(values['data-dir']),
+        action,
+        positional: positionals,
+        json: values.json === true,
+        name: values.name,
+        description: values.description,
+        public: values.public === true,
+        private: values.private === true,
+        yes: values.yes === true,
+        fork: values.fork === true,
+        mirror: values.mirror === true,
+        to: values.to,
+      });
     }
     case 'skill': {
       const sub = rest[0];
