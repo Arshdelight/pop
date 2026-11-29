@@ -1,6 +1,7 @@
 import { exportSubtree, resolveNodeRef, createFromDoc, readBlob } from '@arshdelight/pop-sdk';
 import { defaultDataDir, loadState, remoteUrl, type State } from '../state.js';
 import { authedFetch, collectAttachmentHashes, uploadBlob, blobOnHub } from '../client.js';
+import { mirrorStoppedNote } from './fork.js';
 import { shortHash } from '../render.js';
 import {
   chainHead,
@@ -50,6 +51,17 @@ export function missingBlobsOf(body: Record<string, unknown>): string[] | null {
   if (body.code !== 'E_BLOB_MISSING' || !Array.isArray(body.missing)) return null;
   const hashes = body.missing.filter((h): h is string => typeof h === 'string' && h !== '');
   return hashes.length > 0 ? hashes : null;
+}
+
+/** 实例视图原始对象里的 fork 镜像信息（mirrorStoppedNote 的入参形态）；
+ *  非 fork / 非镜像 / 字段缺失 → null */
+function mirrorForkOf(view: Record<string, unknown>): { mirror_on: boolean; upstream: { owner: string; name: string } | null } | null {
+  const fork = typeof view.fork === 'object' && view.fork !== null ? (view.fork as Record<string, unknown>) : null;
+  if (fork === null || fork.mirror_on !== true) return null;
+  const up = typeof fork.upstream === 'object' && fork.upstream !== null ? (fork.upstream as Record<string, unknown>) : null;
+  const owner = up !== null && typeof up.owner === 'string' && up.owner !== '' ? up.owner : null;
+  const name = up !== null && typeof up.name === 'string' && up.name !== '' ? up.name : null;
+  return { mirror_on: true, upstream: owner !== null && name !== null ? { owner, name } : null };
 }
 
 /** 把本地池里的缺失 blob 逐个 PUT 上 hub（blob 正门，2026-11-18）。
@@ -178,7 +190,7 @@ export async function pushRepo(
         );
         return 1;
       }
-      return forcePush(repo, { dataDir: opts.dataDir, remote: opts.remote, base, branch, hubHead });
+      return forcePush(repo, { dataDir: opts.dataDir, remote: opts.remote, base, branch, hubHead, mirrorFork: mirrorForkOf(view) });
     }
     console.log(`up to date — ${name}@${branch} → ${shortHash(head ?? '')}`);
     return 0;
@@ -207,7 +219,7 @@ export async function pushRepo(
       );
       return 1;
     }
-    return forcePush(repo, { dataDir: opts.dataDir, remote: opts.remote, base, branch, hubHead });
+    return forcePush(repo, { dataDir: opts.dataDir, remote: opts.remote, base, branch, hubHead, mirrorFork: mirrorForkOf(view) });
   }
 
   if (path.length === 0) {
@@ -265,13 +277,25 @@ export async function pushRepo(
   }
   saveChain(repo);
   console.log(`pushed:  ${path.length} revision(s) — ${name}@${branch} → ${shortHash(head ?? '')}  (v${path[path.length - 1].seq})`);
+  // 往镜像里写：hub 自动让实例退出镜像（变成有自己版本的普通 fork），明说这件事
+  const address = repo.chain.owner !== null ? `${repo.chain.owner}/${name}` : name;
+  const mirrorNote = mirrorStoppedNote(mirrorForkOf(view), address);
+  if (mirrorNote !== null) console.log(mirrorNote);
   return 0;
 }
 
 /** force：本地全链+缺失文档一次性上传，hub 重建支链并清除不可达对象 */
 async function forcePush(
   repo: Repo,
-  ctx: { dataDir: string; remote: string; base: string; branch: string; hubHead: string | null }
+  ctx: {
+    dataDir: string;
+    remote: string;
+    base: string;
+    branch: string;
+    hubHead: string | null;
+    /** 推送开始时视图里的 fork 镜像信息（null=非镜像）；成功后据此提示退出镜像 */
+    mirrorFork: { mirror_on: boolean; upstream: { owner: string; name: string } | null } | null;
+  }
 ): Promise<number> {
   const commits = repo.chain.commits.map((c) => ({
     seq: c.seq,
@@ -326,6 +350,10 @@ async function forcePush(
     `forced:  ${repo.chain.commits.length} revision(s) — ${repo.chain.name}@${ctx.branch} → ${shortHash(repo.chain.branches[ctx.branch] ?? '')}` +
       (dropped > 0 ? `  (hub dropped ${dropped} unreachable revision(s))` : '')
   );
+  // 往镜像里写：hub 自动让实例退出镜像（变成有自己版本的普通 fork），明说这件事
+  const address = repo.chain.owner !== null ? `${repo.chain.owner}/${repo.chain.name}` : repo.chain.name;
+  const mirrorNote = mirrorStoppedNote(ctx.mirrorFork, address);
+  if (mirrorNote !== null) console.log(mirrorNote);
   return 0;
 }
 

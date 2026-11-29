@@ -81,6 +81,8 @@ let forceDropped: number;
 /** 第 N 次取实例视图时往该支塞一条并发修订（模拟「复查时头已换」） */
 let swapHeadOnViewNo: number;
 let viewFetches: number;
+/** 实例视图的 fork 字段（null=非 fork；镜像退租提示用） */
+let viewFork: Record<string, unknown> | null;
 
 function revisionOf(seq: number, root: string, parent: string | null, message: string): Revision {
   return { seq, root_hash: root, parent_hash: parent, message, created_at: '2026-11-27T00:00:00.000Z', status: 'PRIVATE' };
@@ -101,6 +103,7 @@ function resetHub(opts: { instance?: boolean; chain?: { doc: unknown; message: s
   forceDropped = 0;
   swapHeadOnViewNo = 0;
   viewFetches = 0;
+  viewFork = null;
   let parent: string | null = null;
   let seq = 1;
   for (const entry of opts.chain ?? []) {
@@ -219,6 +222,7 @@ beforeAll(async () => {
           branch: wanted,
           branch_head_hash: chain[0]?.root_hash ?? null,
           revisions: chain,
+          fork: viewFork,
         });
         return;
       }
@@ -498,6 +502,27 @@ describe('commit 直写 hub：默认追加', () => {
     expect(revisionPosts[0]!.branch).toBe('dev');
     expect('parent_hash' in revisionPosts[0]!.body).toBe(false);
     expect(out.stdout).toMatch(/pushed:\s+tester\/direct-p@dev v3/);
+  });
+
+  it('视图是镜像（fork.mirror_on）：pushed 行后提示这次提交退出了镜像；视图无 fork 无这行', async () => {
+    seedTwoRevs();
+    const home = await hubHome();
+    const file = writeDoc(tempDataDir(), 'mirror.json', DOC3);
+    viewFork = { upstream_available: true, upstream: { owner: 'alice', name: 'deploy' }, mirror_on: true, upstream_lost: false, can_mirror: false };
+    const out = await pop(home, ['commit', REF, '--file', file, '-m', 'into the mirror']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(out.stdout).toMatch(/pushed:\s+tester\/direct-p@main v3/);
+    expect(out.stdout).toContain(
+      'tester/direct-p was a mirror of alice/deploy — this commit stopped the mirroring; it now holds its own versions'
+    );
+
+    // 视图不再带 fork 字段：同样的成功输出后面没有这行
+    viewFork = null;
+    const thinFile = writeDoc(tempDataDir(), 'thin2.json', DOC_W);
+    const plain = await pop(home, ['commit', REF, '--file', thinFile, '-m', 'no mirror now']);
+    expect(plain.code, `stdout=${plain.stdout} stderr=${plain.stderr}`).toBe(0);
+    expect(plain.stdout).toMatch(/pushed:\s+tester\/direct-p@main v4/);
+    expect(plain.stdout).not.toContain('was a mirror');
   });
 });
 

@@ -27,16 +27,32 @@ function day(iso: string | null): string {
   return iso === null || Number.isNaN(Date.parse(iso)) ? '-' : iso.slice(0, 10);
 }
 
-function jsonRow(r: RemoteInstance): Record<string, unknown> {
-  return {
+/** 一行的机器形态。fork 三个字段只有「我的实例」列表给得出——公开检索接口不返回它们，
+ *  不知道就不写（不能当成 false）；withFork=false 时不带这三个键 */
+function jsonRow(r: RemoteInstance, withFork = true): Record<string, unknown> {
+  const row: Record<string, unknown> = {
     owner: r.owner,
     name: r.name,
     visibility: r.visibility,
     title: r.title,
     description: r.excerpt,
     revisions: r.revisions,
-    updated: r.updatedAt,
   };
+  if (withFork) {
+    row.fork = r.isFork;
+    row.forked_from = r.forkedFrom;
+    row.mirror = r.mirror;
+  }
+  row.updated = r.updatedAt;
+  return row;
+}
+
+/** ls --remote 表格行末的 fork/mirror 标记；非 fork 一个字符都不加 */
+function forkTag(r: RemoteInstance): string {
+  const up = r.forkedFrom !== null ? `${r.forkedFrom.owner}/${r.forkedFrom.name}` : null;
+  if (r.mirror) return up !== null ? `  (mirror of ${up})` : '  (mirror — upstream unavailable)';
+  if (r.isFork) return up !== null ? `  (fork of ${up})` : '  (fork — upstream unavailable)';
+  return '';
 }
 
 function printHit(r: RemoteInstance, refW: number, mine: boolean): void {
@@ -58,7 +74,7 @@ export async function runLsRemote(opts: LsRemoteOpts): Promise<number> {
   const rows = await fetchMyInstances(home, remote);
 
   if (opts.json) {
-    console.log(JSON.stringify(rows.map(jsonRow), null, 2));
+    console.log(JSON.stringify(rows.map((r) => jsonRow(r)), null, 2));
     return 0;
   }
   if (rows.length === 0) {
@@ -69,7 +85,7 @@ export async function runLsRemote(opts: LsRemoteOpts): Promise<number> {
   console.log(`${'name'.padEnd(nameW)}  visibility  revs  updated     head`);
   for (const r of rows) {
     console.log(
-      `${r.name.padEnd(nameW)}  ${visibilityLabel(r.visibility).padEnd(10)}  ${String(r.revisions).padStart(4)}  ${day(r.updatedAt)}  ${clip(r.title ?? '(no revision yet)', 80)}`
+      `${r.name.padEnd(nameW)}  ${visibilityLabel(r.visibility).padEnd(10)}  ${String(r.revisions).padStart(4)}  ${day(r.updatedAt)}  ${clip(r.title ?? '(no revision yet)', 80)}${forkTag(r)}`
     );
   }
   console.log(`\n${rows.length} practice(s) on the hub as ${rows[0].owner} — get one down with \`practi clone <name>\``);
@@ -137,7 +153,7 @@ export async function runSearchRemote(opts: SearchRemoteOpts): Promise<number> {
         {
           query: terms.join(' '),
           mode: browse ? 'browse' : 'search',
-          results: [...mineShown.map((r) => ({ ...jsonRow(r), mine: true })), ...pubShown.map((r) => ({ ...jsonRow(r), mine: false }))],
+          results: [...mineShown.map((r) => ({ ...jsonRow(r), mine: true })), ...pubShown.map((r) => ({ ...jsonRow(r, false), mine: false }))],
           public_total: browse ? publicTotal : hits.size,
         },
         null,

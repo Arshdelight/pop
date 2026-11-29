@@ -37,6 +37,8 @@ interface MockState {
   createdInstances: { name: string; visibility?: string }[];
   /** CLI 对远端缺失的支自动建支的记录（真实 hub：显式未知支名视图 404，建支后重取） */
   createdBranches: string[];
+  /** 实例视图的 fork 字段（null=非 fork；镜像退出提示用） */
+  viewFork: Record<string, unknown> | null;
 }
 
 let server: http.Server;
@@ -68,6 +70,7 @@ beforeAll(async () => {
     storeCalls: 0,
     forceCalls: 0,
     createdInstances: [],
+    viewFork: null,
   };
   server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
@@ -130,6 +133,7 @@ beforeAll(async () => {
           branch_head_hash: chain[0]?.root_hash ?? null,
           branches: [{ name: 'main', head_hash: chain[0]?.root_hash ?? null, is_default: true }],
           revisions: chain.map((c) => ({ ...c, status: 'PRIVATE', missing: false })),
+          fork: mock.viewFork,
         });
         return;
       }
@@ -528,6 +532,31 @@ describe('push：首推创建/缺支自动创建/FF/分叉/--force', () => {
       { seq: 1, root_hash: root, parent_hash: null, message: 'better message' },
     ]);
     expect(chainOf(repo).commits[0]!.pushedAt).toBeDefined();
+    mock.mainChain = [];
+  });
+
+  it('往镜像里写：pushed / forced 行后提示这次提交退出了镜像（视图 fork.mirror_on）；非镜像无提示', async () => {
+    const home = await hubHome();
+    const parent = tempDataDir();
+    const { repo } = await practiceWithCommit(home, parent);
+    mock.viewFork = { upstream_available: true, upstream: { owner: 'alice', name: 'deploy' }, mirror_on: true, upstream_lost: false, can_mirror: false };
+    const note = 'tester/my-practice was a mirror of alice/deploy — this commit stopped the mirroring; it now holds its own versions';
+
+    const out = await runIn(repo, home, ['push']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(out.stdout).toMatch(/pushed:/);
+    expect(out.stdout).toContain(note);
+
+    // force 路径同样提示：本地重写后与 hub 分叉，--force 覆盖
+    fs.writeFileSync(workingFile(repo), JSON.stringify({ ...DOC, content: 'rewritten on the mirror' }, null, 2) + '\n', 'utf8');
+    await runIn(repo, home, ['commit', '--amend', '-m', 'rewritten on the mirror']);
+    const forced = await runIn(repo, home, ['push', '--force']);
+    expect(forced.code, `stdout=${forced.stdout} stderr=${forced.stderr}`).toBe(0);
+    expect(forced.stdout).toMatch(/forced:/);
+    expect(forced.stdout).toContain(note);
+
+    // 视图不再带镜像 fork：无提示
+    mock.viewFork = null;
     mock.mainChain = [];
   });
 });
