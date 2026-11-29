@@ -139,14 +139,14 @@ describe('appeal（审核申诉）', () => {
 });
 
 describe('visibility（实例可见性，pop#1）', () => {
-  it('public：PATCH {visibility:"PUBLIC"} + 受理提示', async () => {
+  it('public：PATCH {visibility:"PUBLIC"} + 即公开的提示', async () => {
     const home = await hubHome();
     const rs = await pop(home, ['visibility', 'liz/thing', 'public']);
     expect(rs.code).toBe(0);
     expect(last?.method).toBe('PATCH');
     expect(last?.path).toBe('/api/v1/instances/liz/thing');
     expect(last?.body).toMatchObject({ visibility: 'PUBLIC' });
-    expect(rs.stdout).toContain('PUBLIC_REVIEWING');
+    expect(rs.stdout).toContain('visibility set to PUBLIC — the instance is public now.');
   });
 
   it('private：PATCH {visibility:"PRIVATE"}', async () => {

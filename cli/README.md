@@ -140,7 +140,9 @@ anywhere
                                 mailbox from the hub (recent N, or a since/until range;
                                 YYYY-MM-DD or ISO datetime)
   practi visibility <owner>/<name> public|private
-                                request publication (enters hub review) or revert to private
+                                make the instance public, or revert to private;
+                                versions not yet approved stay hidden from
+                                others until they pass review
   practi appeal submit <owner>/<name> --root <hash> --reason <text> | list <owner>/<name>
                                 file a review appeal for a rejected version / list your appeals
   practi delete <owner>/<name> --yes [--local <dir>]

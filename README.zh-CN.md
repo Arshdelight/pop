@@ -190,7 +190,8 @@ npm install -g @arshdelight/practi
                                 hub 信箱（最近 N 条，或 since/until 时间段；
                                 YYYY-MM-DD 或 ISO 日期时间）
   practi visibility <owner>/<name> public|private
-                                申请公开（进入 hub 审核）或退回私有
+                                把实例设为公开，或退回私有；还没审过的版本
+                                在通过审核前对他人不可见
   practi appeal submit <owner>/<name> --root <hash> --reason <text> | list <owner>/<name>
                                 为被拒版本提交申诉 / 列出你的申诉
   practi delete <owner>/<name> --yes [--local <dir>]

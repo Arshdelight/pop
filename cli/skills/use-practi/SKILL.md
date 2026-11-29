@@ -310,8 +310,8 @@ practi push [--force]                     # sync to the hub: first push creates 
                                            # unreachable revisions
 practi pull                               # fetch missing revisions, fast-forward the branch,
                                            # update the working file (refuses when dirty)
-practi ls --remote [--json]           # your practices on the hub — private, reviewing
-                                       # and public alike; read it before cloning one of
+practi ls --remote [--json]           # your practices on the hub — private and public
+                                       # alike; read it before cloning one of
                                        # your own by bare name
 practi search --remote [q] [--json]   # practices on the hub: public ones (hub ranking)
                                        # plus yours by name/description; no query =
@@ -361,9 +361,9 @@ practi appeal submit <owner>/<name> --root <hash> --reason <text>
                                            # as a hub notification
 practi appeal list <owner>/<name> [--json] # your appeals for this instance + head review state
 practi visibility <owner>/<name> public|private
-                                           # request publication (enters hub review,
-                                           # PUBLIC_REVIEWING — verdict via notifications) or
-                                           # revert to private
+                                           # make the instance public, or revert to
+                                           # private; versions not yet approved stay
+                                           # hidden until they pass review
 practi delete <owner>/<name> --yes [--local <dir>]
                                            # permanently delete the hub instance and its
                                            # revisions (needs the practice:delete scope —

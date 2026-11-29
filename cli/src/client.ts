@@ -140,7 +140,7 @@ export interface RemoteInstance {
   name: string;
   title: string | null;
   excerpt: string | null;
-  /** PRIVATE | PUBLIC_REVIEWING | PUBLIC */
+  /** PRIVATE | PUBLIC（hub 自 2026-11-27 起只有两态） */
   visibility: string;
   revisions: number;
   /** 是不是 fork（上游不可见时 forkedFrom 为 null，靠这个区分） */
@@ -184,7 +184,7 @@ function toInstance(row: Record<string, unknown>, owner: string | null): RemoteI
   };
 }
 
-/** 我的实例全量（GET /api/v1/instances：owner 视角，私密/审核中/公开都在）。需登录。 */
+/** 我的实例全量（GET /api/v1/instances：owner 视角，私密/公开都在）。需登录。 */
 export async function fetchMyInstances(home: string, remote: string): Promise<RemoteInstance[]> {
   const res = await authedFetch(home, remote, '/api/v1/instances');
   const body = await res.json().catch(() => ({}) as Record<string, unknown>);

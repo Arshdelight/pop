@@ -18,11 +18,6 @@ function clip(s: string, max: number): string {
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 }
 
-/** PUBLIC_REVIEWING → reviewing；其余小写原样 */
-function visibilityLabel(visibility: string): string {
-  return visibility === 'PUBLIC_REVIEWING' ? 'reviewing' : visibility.toLowerCase();
-}
-
 function day(iso: string | null): string {
   return iso === null || Number.isNaN(Date.parse(iso)) ? '-' : iso.slice(0, 10);
 }
@@ -57,7 +52,7 @@ function forkTag(r: RemoteInstance): string {
 
 function printHit(r: RemoteInstance, refW: number, mine: boolean): void {
   const ref = `  ${key(r)}`.padEnd(refW + 2);
-  const vis = (mine ? visibilityLabel(r.visibility) : '').padEnd(9);
+  const vis = (mine ? r.visibility.toLowerCase() : '').padEnd(9);
   console.log(`${ref}  ${vis}  ${clip(r.title ?? r.name, 80)}`);
   if (r.excerpt !== null) console.log(`${' '.repeat(refW + 15)}${clip(r.excerpt, 100)}`);
 }
@@ -67,7 +62,7 @@ export interface LsRemoteOpts {
   json?: boolean;
 }
 
-/** practi ls --remote：我在 hub 上的全部实践（私密/审核中/公开），按最近更新排 */
+/** practi ls --remote：我在 hub 上的全部实践（私密/公开），按最近更新排 */
 export async function runLsRemote(opts: LsRemoteOpts): Promise<number> {
   const home = opts.dataDir ?? defaultDataDir();
   const remote = remoteUrl(home);
@@ -85,7 +80,7 @@ export async function runLsRemote(opts: LsRemoteOpts): Promise<number> {
   console.log(`${'name'.padEnd(nameW)}  visibility  revs  updated     head`);
   for (const r of rows) {
     console.log(
-      `${r.name.padEnd(nameW)}  ${visibilityLabel(r.visibility).padEnd(10)}  ${String(r.revisions).padStart(4)}  ${day(r.updatedAt)}  ${clip(r.title ?? '(no revision yet)', 80)}${forkTag(r)}`
+      `${r.name.padEnd(nameW)}  ${r.visibility.toLowerCase().padEnd(10)}  ${String(r.revisions).padStart(4)}  ${day(r.updatedAt)}  ${clip(r.title ?? '(no revision yet)', 80)}${forkTag(r)}`
     );
   }
   console.log(`\n${rows.length} practice(s) on the hub as ${rows[0].owner} — get one down with \`practi clone <name>\``);

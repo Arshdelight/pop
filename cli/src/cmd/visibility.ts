@@ -7,8 +7,12 @@ export interface VisibilityOpts {
   json?: boolean;
 }
 
-/** practi visibility <owner>/<name> public|private — 实例可见性（pop#1：转公开去浏览器化）。
- *  public 方向 hub 受理进审核流（PUBLIC_REVIEWING，判定走通知）；private 即时生效可随时再来 */
+/**
+ * practi visibility <owner>/<name> public|private — 实例可见性（pop#1：转公开去浏览器化）。
+ * hub 自 2026-11-27 起可见性只有两态、与审核进度解耦：转公开即 PUBLIC、对任何人可见；还没审过的版本
+ * 在审过之前对他人不可见（审出 → 公开头推进 + 通知；被拒 → 版本保持不可见、实例仍是公开的）。
+ * private 即时生效，随时可以再转公开。
+ */
 export async function runVisibility(opts: VisibilityOpts): Promise<number> {
   const dir = opts.dataDir ?? defaultDataDir();
   const remote = remoteUrl(dir);
@@ -42,10 +46,10 @@ export async function runVisibility(opts: VisibilityOpts): Promise<number> {
     return 0;
   }
   if (visibility === 'PUBLIC') {
-    console.log('publication requested — the hub accepted it into the review queue (PUBLIC_REVIEWING).');
-    console.log('it stays invisible to others during review; the verdict lands in `practi notifications`.');
+    console.log('visibility set to PUBLIC — the instance is public now.');
+    console.log('versions the hub has not approved yet stay hidden from others until they pass review (verdicts land in `practi notifications`).');
   } else {
-    console.log('visibility set to PRIVATE — invisible to others now (re-publish anytime).');
+    console.log('visibility set to PRIVATE — invisible to others now (make it public again anytime).');
   }
   return 0;
 }

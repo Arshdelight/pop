@@ -167,7 +167,9 @@ anywhere:
   practi appeal list <owner>/<name> [--json]
                                  your appeals for this instance + head review state
   practi visibility <owner>/<name> public|private
-                                 request publication (enters hub review) or revert to private
+                                 make the instance public, or revert to private;
+                                 versions not yet approved stay hidden from
+                                 others until they pass review
   practi delete <owner>/<name> --yes [--local <dir>]
                                  permanently delete the hub instance and its revisions;
                                  --local also removes that practice folder (same name only)
@@ -813,7 +815,7 @@ async function main(rawArgv: string[]): Promise<number> {
         allowPositionals: true,
       });
       if (values.help) {
-        console.log('usage: practi visibility <owner>/<name> public|private   (request publication or revert; public enters hub review)');
+        console.log('usage: practi visibility <owner>/<name> public|private   (make the instance public, or revert to private)');
         return 0;
       }
       return runVisibility({ dataDir: str(values['data-dir']), positional: positionals, json: values.json === true });
