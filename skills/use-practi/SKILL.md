@@ -310,9 +310,9 @@ practi push [--force]                     # sync to the hub: first push creates 
                                            # unreachable revisions
 practi pull                               # fetch missing revisions, fast-forward the branch,
                                            # update the working file (refuses when dirty)
-practi ls --remote [--json]           # your practices on the hub — private and public
-                                       # alike; read it before cloning one of
-                                       # your own by bare name
+practi ls --remote [<owner>] [--json]  # your practices on the hub — private and public
+                                       # alike; with <owner>, that account's public
+                                       # practices (no login needed)
 practi search --remote [q] [--json]   # practices on the hub: public ones (hub ranking)
                                        # plus yours by name/description; no query =
                                        # browse the newest public. Public part works
@@ -381,7 +381,8 @@ practi history reword <seq> -m <msg> | squash <seq> | drop <seq> | reset <seq>
 ```
 
 ```bash
-practi collection ls [--json]              # your collections on the hub
+practi collection ls [<owner>] [--json] # your collections on the hub, or another
+                                       # account's public ones
 practi collection new <name> [--description <text>] [--public]
                                            # create a collection (private unless --public;
                                            # names may be Chinese)
@@ -417,7 +418,7 @@ practi collection move <[owner/]collection> <[owner/]practice|#N> --to <N>
 - **Results are ranked title-first and each says why it matched.** Trust the explanation over the number.
 - **`practi similar <hash>` answers the other question** — not "where did I write X" but "what else is about X". Literal: a paraphrase sharing no wording will not surface.
 - Across practices, `practi ls` is the one-glance overview — branch, head, revision count and **unpushed** count for every practice in the home (unpushed also counts history rewrites that cleared push stamps). Browse folders in your file manager for anything richer — a practice folder *is* its own listing.
-- **On the hub, two commands answer the same two questions.** `practi ls --remote` lists every practice you have on the hub, whatever its visibility — many of them may have no local folder. `practi search --remote <q>` searches the hub: public practices by their wording (title hits first), plus your own by name and description — not step content. With no query it browses the newest public practices. It is literal like the local search, so on an empty result try other words rather than the same ones again. Without a login only the public part is searched. Every result names its `owner/name`, ready for `practi clone`.
+- **On the hub, two commands answer the same two questions.** `practi ls --remote` lists every practice you have on the hub, whatever its visibility — many of them may have no local folder. `practi search --remote <q>` searches the hub: public practices by their wording (title hits first), plus your own by name and description — not step content. With no query it browses the newest public practices. It is literal like the local search, so on an empty result try other words rather than the same ones again. Without a login only the public part is searched. Every result names its `owner/name`, ready for `practi clone`. To look at one account's public side, `practi ls --remote <owner>` and `practi collection ls <owner>` list its public practices and collections (no login needed).
 
 ## Local notes
 

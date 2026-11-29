@@ -1,6 +1,6 @@
 import { defaultDataDir, remoteUrl } from '../state.js';
 import { loadCredentials } from '../credentials.js';
-import { fetchMyInstances, fetchPublicInstances, type RemoteInstance } from '../client.js';
+import { fetchAccountPractices, fetchMyInstances, fetchPublicInstances, type RemoteInstance } from '../client.js';
 
 /**
  * hub 发现面（2026-11-25）：`practi ls --remote` 与 `practi search --remote` 的实现。
@@ -84,6 +84,45 @@ export async function runLsRemote(opts: LsRemoteOpts): Promise<number> {
     );
   }
   console.log(`\n${rows.length} practice(s) on the hub as ${rows[0].owner} — get one down with \`practi clone <name>\``);
+  return 0;
+}
+
+export interface LsRemoteAccountOpts {
+  dataDir?: string;
+  json: boolean;
+  owner: string;
+}
+
+/** practi ls --remote <owner>：某个账号的公开实践（匿名可读，不需要登录）。不带 owner 的 --remote
+ *  列自己的，另走 runLsRemote */
+export async function runLsRemoteAccount(opts: LsRemoteAccountOpts): Promise<number> {
+  const remote = remoteUrl(opts.dataDir ?? defaultDataDir());
+  const rows = await fetchAccountPractices(remote, opts.owner);
+  if (rows === null) {
+    console.error(`error: no account named "${opts.owner}" on the hub`);
+    return 1;
+  }
+  if (opts.json) {
+    console.log(
+      JSON.stringify(
+        rows.map((r) => ({ owner: r.owner, name: r.name, title: r.title, description: r.description, updated: r.updated })),
+        null,
+        2
+      )
+    );
+    return 0;
+  }
+  if (rows.length === 0) {
+    console.log(`${opts.owner} has no public practices on the hub`);
+    return 0;
+  }
+  const nameW = Math.min(Math.max(...rows.map((r) => r.name.length), 4), 40);
+  console.log(`public practices of ${opts.owner}`);
+  console.log(`${'name'.padEnd(nameW)}  updated     head`);
+  for (const r of rows) {
+    console.log(`${r.name.padEnd(nameW)}  ${day(r.updated).padEnd(10)}  ${clip(r.title ?? r.name, 80)}`);
+  }
+  console.log(`\n${rows.length} practice(s) — get one down with \`practi clone ${opts.owner}/<name>\``);
   return 0;
 }
 

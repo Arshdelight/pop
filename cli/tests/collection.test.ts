@@ -96,6 +96,12 @@ let requests: { method: string; path: string; body?: Record<string, unknown> }[]
 let unsupported: boolean;
 /** 一次性失败：下一次 PUT items 回 E_COLLECTION_ITEMS_CHANGED（尽管排列本身合法） */
 let failNextPutItems: boolean;
+/** GET /api/v1/users/:username/collections（hub v0.2.34 起，匿名可读）的两个开关 */
+let accountKnown: boolean;
+/** true = 旧版 hub：没有这条路由，回 404 的 HTML 页面 */
+let accountCollectionsUnsupported: boolean;
+/** users/collections 端点每次调用是否带了 Authorization（公开面必须匿名） */
+let accountAuthed: boolean[];
 let colSeq: number;
 let itemSeq: number;
 
@@ -105,6 +111,9 @@ function resetHub(): void {
   requests = [];
   unsupported = false;
   failNextPutItems = false;
+  accountKnown = true;
+  accountCollectionsUnsupported = false;
+  accountAuthed = [];
   colSeq = 0;
   itemSeq = 0;
 }
@@ -154,7 +163,7 @@ function seedStandard(): void {
     col('empty'),
     col('reading-list', { description: 'to read later', visibility: 'PUBLIC' }),
     col('c1', { visibility: 'PUBLIC' }),
-    col('reads', { owner: 'alice', visibility: 'PUBLIC' }),
+    col('reads', { owner: 'alice', description: 'to read later', visibility: 'PUBLIC' }),
     col('secret', { owner: 'alice' }),
   );
 }
@@ -220,6 +229,28 @@ beforeAll(async () => {
       }
     }
     requests.push({ method: req.method ?? '', path: p, ...(req.method === 'GET' || req.method === 'DELETE' ? {} : { body }) });
+    const accountColsMatch = /^\/api\/v1\/users\/([^/]+)\/collections$/.exec(p);
+    if (accountColsMatch && req.method === 'GET') {
+      // GET /api/v1/users/:username/collections（hub v0.2.34 起，匿名可读——放在 401 拦截之前）：
+      // 本人=全部含私密，他人=只有公开的
+      accountAuthed.push(auth.startsWith('Bearer mock-'));
+      const owner = decodeURIComponent(accountColsMatch[1]!);
+      if (!accountKnown) {
+        respond(res, 404, { error: 'User not found' });
+        return;
+      }
+      if (accountCollectionsUnsupported) {
+        // 旧版 hub：没有这条路由——404 的 HTML 页面（应答体不是 JSON）
+        res.writeHead(404, { 'content-type': 'text/html' });
+        res.end('<html>Not found</html>');
+        return;
+      }
+      const rows = collections
+        .filter((c) => c.owner === owner && (owner === ME || c.visibility === 'PUBLIC'))
+        .map(listRow);
+      respond(res, 200, { results: rows });
+      return;
+    }
     if (!auth.startsWith('Bearer mock-')) {
       respond(res, 401, { error: 'unauthorized' });
       return;
@@ -509,6 +540,75 @@ describe('practi collection ls', () => {
     expect(r.code).toBe(1);
     expect(r.stderr).toMatch(/not logged in/);
     expect(requests).toEqual([]);
+  });
+
+  it('带账号：public collections of alice + 表格（只有公开的 reads，私密 secret 不出现）+ 页脚指向 collection show；匿名请求', async () => {
+    fresh();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'ls', 'alice']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    const row = `${'reads'.padEnd(5)}  ${'public'.padEnd(10)}  ${String(0).padStart(4)}  2026-11-29  to read later`;
+    const expected = [
+      'public collections of alice',
+      'name   visibility  items  updated     description',
+      row,
+      '',
+      '1 collection(s) — open one with `practi collection show alice/<name>`',
+    ].join('\n');
+    expect(r.stdout).toBe(`${expected}\n`);
+    expect(requests.some((q) => q.path === '/api/v1/users/alice/collections')).toBe(true);
+    expect(accountAuthed).toEqual([false]);
+  });
+
+  it('带账号 --json：行带 owner、只有公开的', async () => {
+    fresh();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'ls', 'alice', '--json']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(JSON.parse(r.stdout)).toEqual([
+      { owner: 'alice', name: 'reads', visibility: 'PUBLIC', description: 'to read later', items: 0, updated: TS },
+    ]);
+  });
+
+  it('该账号没有公开实践集：一行空态，退出 0', async () => {
+    fresh();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'ls', 'bob']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(r.stdout).toBe('bob has no public collections on the hub\n');
+  });
+
+  it('账号不存在：error: no account named "ghost" on the hub，退出 1', async () => {
+    fresh();
+    accountKnown = false;
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'ls', 'ghost']);
+    accountKnown = true;
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain('error: no account named "ghost" on the hub');
+  });
+
+  it('旧版 hub（回 404 的 HTML 页面）：提示需要 practihub v0.2.34+，退出 1', async () => {
+    fresh();
+    accountCollectionsUnsupported = true;
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'ls', 'alice']);
+    accountCollectionsUnsupported = false;
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain(
+      "error: this hub cannot list another account's collections yet — it needs practihub v0.2.34 or later"
+    );
+  });
+
+  it('未登录（匿名配置家）：带账号照样能用（匿名请求）', async () => {
+    fresh();
+    const anon = await hubHome({ anonymous: true });
+    const r = await pop(anon, ['collection', 'ls', 'alice']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(r.stdout).toContain('public collections of alice');
+    expect(r.stdout).toContain('reads');
+    expect(r.stdout).not.toContain('secret');
+    expect(accountAuthed).toEqual([false]);
   });
 });
 
