@@ -5,10 +5,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { chainOf, freePort, init, pop, tempDataDir } from './helpers.js';
 
 /**
- * practi 的 hub 发现面（2026-11-25）：`ls --remote`（我的实例）、`search --remote`（公开浏览/检索
- * + 我的）、`clone <name>`（owner 由登录账号补全）。本地 mock hub 打桩三个端点
- * （GET /api/v1/instances、GET /api/v1/search/instances、GET /api/auth/me）与实例视图，
- * 凭据直写配置家——与其他 hub 桥集成测试同构。
+ * practi 的 hub 发现面（2026-11-25）：`ls --remote`（我的实例）、`ls --remote <owner>`（某账号的
+ * 公开实践）、`search --remote`（公开浏览/检索 + 我的）、`clone <name>`（owner 由登录账号补全）。
+ * 本地 mock hub 打桩四个端点（GET /api/v1/instances、GET /api/v1/users/:username、
+ * GET /api/v1/search/instances、GET /api/auth/me）与实例视图，凭据直写配置家——
+ * 与其他 hub 桥集成测试同构。
  */
 
 const ME = 'tester';
@@ -25,6 +26,12 @@ let searchSupported: boolean;
 let searchQueries: string[];
 /** 发现端点的每次调用是否带了 Authorization（公开浏览/检索必须匿名） */
 let searchAuthed: boolean[];
+/** GET /api/v1/users/:username：某账号的公开实践行与账号存在开关 */
+let accountRows: Row[];
+let accountKnown: boolean;
+/** users 端点收到的路径与每次调用是否带了 Authorization（公开面必须匿名） */
+let usersRequested: string[];
+let usersAuthed: boolean[];
 
 function respond(res: http.ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'content-type': 'application/json' });
@@ -68,6 +75,10 @@ beforeAll(async () => {
   searchSupported = true;
   searchQueries = [];
   searchAuthed = [];
+  accountRows = [];
+  accountKnown = true;
+  usersRequested = [];
+  usersAuthed = [];
   server = http.createServer((req, res) => {
     const authed = (req.headers.authorization ?? '').startsWith('Bearer mock-');
     const u = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
@@ -83,6 +94,25 @@ beforeAll(async () => {
       const q = (u.searchParams.get('q') ?? '').toLowerCase();
       const results = publicRows.filter((r) => q === '' || `${String(r.name)} ${String(r.head_name)}`.toLowerCase().includes(q));
       respond(res, 200, { results, total: results.length });
+      return;
+    }
+    const userMatch = /^\/api\/v1\/users\/([^/]+)$/.exec(p);
+    if (userMatch && req.method === 'GET') {
+      // GET /api/v1/users/:username：某账号的公开实践（匿名可读——放在 401 拦截之前）
+      usersRequested.push(p);
+      usersAuthed.push(authed);
+      if (!accountKnown) {
+        respond(res, 404, { error: 'User not found' });
+        return;
+      }
+      respond(res, 200, {
+        account: decodeURIComponent(userMatch[1]!),
+        displayName: null,
+        avatarUrl: null,
+        bio: null,
+        docs: [],
+        instances: accountRows,
+      });
       return;
     }
     if (!authed) {
@@ -239,6 +269,81 @@ describe('practi ls --remote：我在 hub 上的实践', () => {
     expect(noRemote.code).toBe(1);
     expect(noRemote.stderr).toMatch(/not logged in/);
     expect(noRemote.stderr).not.toMatch(/no remote configured/);
+  });
+});
+
+describe('practi ls --remote <owner>：某个账号的公开实践', () => {
+  it('表格：首行 public practices of alice、表头 name/updated/head、页脚指向 practi clone alice/<name>；匿名请求 /api/v1/users/alice', async () => {
+    const home = await hubHome(); // 已登录也必须匿名——公开面不依赖登录态
+    accountRows = [pub('alice', 'deploy-ssr', 'Deploy an SSR app'), pub('alice', 'ci-checklist', 'CI deploy checklist')];
+    usersRequested = [];
+    usersAuthed = [];
+    const r = await pop(home, ['ls', '--remote', 'alice']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(usersRequested).toEqual(['/api/v1/users/alice']);
+    expect(usersAuthed).toEqual([false]);
+    const nameW = Math.min(Math.max(...accountRows.map((x) => String(x.name).length), 4), 40);
+    const expected = [
+      'public practices of alice',
+      `${'name'.padEnd(nameW)}  updated     head`,
+      `${'deploy-ssr'.padEnd(nameW)}  2026-11-21  Deploy an SSR app`,
+      `${'ci-checklist'.padEnd(nameW)}  2026-11-21  CI deploy checklist`,
+      '',
+      '2 practice(s) — get one down with `practi clone alice/<name>`',
+    ].join('\n');
+    expect(r.stdout).toBe(`${expected}\n`);
+  });
+
+  it('--json：owner/name/title/description/updated 逐行（描述缺省回落头文档内容）', async () => {
+    const home = await hubHome();
+    accountRows = [
+      pub('alice', 'deploy-ssr', 'Deploy an SSR app', { description: 'Deploy an SSR app to the cloud' }),
+      pub('alice', 'no-desc', 'No description', { description: null, head_content: 'fallback from the head doc' }),
+    ];
+    const r = await pop(home, ['ls', '--remote', 'alice', '--json']);
+    expect(r.code, `stderr=${r.stderr}`).toBe(0);
+    expect(JSON.parse(r.stdout)).toEqual([
+      { owner: 'alice', name: 'deploy-ssr', title: 'Deploy an SSR app', description: 'Deploy an SSR app to the cloud', updated: '2026-11-21T03:00:00.000Z' },
+      { owner: 'alice', name: 'no-desc', title: 'No description', description: 'fallback from the head doc', updated: '2026-11-21T03:00:00.000Z' },
+    ]);
+  });
+
+  it('该账号没有公开实践：一行空态，退出 0', async () => {
+    const home = await hubHome();
+    accountRows = [];
+    const r = await pop(home, ['ls', '--remote', 'alice']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(r.stdout).toBe('alice has no public practices on the hub\n');
+  });
+
+  it('账号不存在：退出 1，error: no account named "ghost" on the hub', async () => {
+    const home = await hubHome();
+    accountKnown = false;
+    const r = await pop(home, ['ls', '--remote', 'ghost']);
+    accountKnown = true;
+    expect(r.code).toBe(1);
+    expect(r.stderr).toBe('error: no account named "ghost" on the hub\n');
+  });
+
+  it('未登录（匿名配置家）也能用', async () => {
+    const anon = await hubHome(true);
+    accountRows = [pub('alice', 'deploy-ssr', 'Deploy an SSR app')];
+    usersRequested = [];
+    usersAuthed = [];
+    const r = await pop(anon, ['ls', '--remote', 'alice']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(usersAuthed).toEqual([false]);
+    expect(r.stdout).toContain('public practices of alice');
+    expect(r.stdout).toMatch(/deploy-ssr\s+2026-11-21\s+Deploy an SSR app$/m);
+  });
+
+  it('practi ls alice（没带 --remote）：退出 1，报错并指路 --remote；零请求', async () => {
+    const home = await hubHome();
+    usersRequested = [];
+    const r = await pop(home, ['ls', 'alice']);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain('an account goes with --remote');
+    expect(usersRequested).toEqual([]);
   });
 });
 

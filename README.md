@@ -169,15 +169,19 @@ anywhere
                                    remove falls back to it)
   practi login [--no-open] [--reauth]   OAuth sign-in (PKCE, browser consent); logout revokes
   practi me                     show the signed-in account, config home and remote
-  practi ls [--remote] [--json]  cross-practice overview from the practices home
+  practi ls [--remote [<owner>]] [--json]
+                                cross-practice overview from the practices home
                                 (branch / head / revisions / unpushed per practice);
                                 --remote lists your practices on the hub instead, marking
-                                forks and mirrors
+                                forks and mirrors; --remote <owner> lists another
+                                account's public practices
   practi search --remote [query...] [--limit N] [--json]
                                 practices on the hub — public ones (hub ranking) plus
                                 yours by name/description; no query = browse the newest
                                 public. The public part works without a login
-  practi collection ls [--json]  your collections on the hub
+  practi collection ls [<owner>] [--json]
+                                your collections on the hub, or another
+                                account's public ones
   practi collection new <name> [--description <text>] [--public]
                                 create a collection (private unless --public; names
                                 may be Chinese)
@@ -218,7 +222,7 @@ anywhere
 
 Retired with the pops registry (2026-10-20): `edit` `list` `remove` `claim` `unclaim` `publish` `fetch` `repair` `migrate` `instance` `practice` — each prints where it went (`ls` returned 2026-11-18 with folder-model semantics: cross-practice overview). `init` / `config` retired 2026-11-27 into `practi me`: hub commands default to practihub.com and the config home builds itself on login.
 
-A practice folder maps one-to-one onto a hub **instance** — a single-owner, GitHub-like home for one POP's revision chain with branches. `practi push` births the hub copy on first push, `practi clone` brings a full chain down as a folder, and `ls --remote` / `search --remote` find what to clone. Content addressing is untouched: the hub re-derives hashes server-side with the same SDK. `practi fork <owner>/<name>` copies someone's public practice into your account — as an editable copy, or with `--mirror` as a mirror that follows the upstream's public versions (`practi set <owner>/<name> --mirror on|off` switches it; the first version you commit into it stops the mirroring). `practi collection new|add|show|remove|move` curates ordered lists of practices, collecting each as it is or as a fork / mirror.
+A practice folder maps one-to-one onto a hub **instance** — a single-owner, GitHub-like home for one POP's revision chain with branches. `practi push` births the hub copy on first push, `practi clone` brings a full chain down as a folder, and `ls --remote` / `search --remote` find what to clone. Content addressing is untouched: the hub re-derives hashes server-side with the same SDK. `practi fork <owner>/<name>` copies someone's public practice into your account — as an editable copy, or with `--mirror` as a mirror that follows the upstream's public versions (`practi set <owner>/<name> --mirror on|off` switches it; the first version you commit into it stops the mirroring). `practi collection new|add|show|remove|move` curates ordered lists of practices, collecting each as it is or as a fork / mirror. `practi ls --remote <owner>` and `practi collection ls <owner>` list another account's public practices and collections.
 
 From source:
 

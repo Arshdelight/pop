@@ -134,13 +134,18 @@ anywhere:
   practi remote set <url> | remove
                                  only to use another hub — hub commands default
                                  to https://practihub.com (remove falls back to it)
-  practi ls [--remote] [--json]  cross-practice overview from the practices home
+  practi ls [--remote [<owner>]] [--json]
+                                 cross-practice overview from the practices home
                                  (branch / head / revisions / unpushed per practice);
-                                 --remote: your practices on the hub instead
+                                 --remote lists your practices on the hub instead, marking
+                                 forks and mirrors; --remote <owner> lists another
+                                 account's public practices
   practi search --remote [query...] [--limit N] [--json]
                                  practices on the hub — public ones (hub ranking)
                                  plus yours; no query = browse the newest public
-  practi collection ls [--json]   your collections on the hub
+  practi collection ls [<owner>] [--json]
+                                 your collections on the hub, or another
+                                 account's public ones
   practi collection new <name> [--description <text>] [--public]
                                  create a collection (private unless --public;
                                  names may be Chinese)
@@ -283,13 +288,13 @@ async function main(rawArgv: string[]): Promise<number> {
       });
     }
     case 'ls': {
-      const { values } = parseArgs({
+      const { values, positionals } = parseArgs({
         args: rest,
         options: { ...COMMON, json: { type: 'boolean' as const }, remote: { type: 'boolean' as const } },
         allowPositionals: true,
       });
-      if (values.help) { console.log('usage: practi ls [--remote] [--json]   (the practices home; --remote = your practices on the hub)'); return 0; }
-      return runLs({ dataDir: str(values['data-dir']), json: values.json === true, remote: values.remote === true });
+      if (values.help) { console.log("usage: practi ls [--remote [<owner>]] [--json]   (the practices home; --remote = your practices on the hub, or <owner>'s public ones)"); return 0; }
+      return runLs({ dataDir: str(values['data-dir']), json: values.json === true, remote: values.remote === true, positional: positionals });
     }
     case 'lint': {
       const { values } = parseArgs({

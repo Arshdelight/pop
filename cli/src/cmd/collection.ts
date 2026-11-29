@@ -1,12 +1,14 @@
 import {
   authedFetch,
   CollectionUnsupportedError,
+  fetchAccountCollections,
   fetchCollection,
   fetchMyCollections,
   fetchMyUsername,
   HubApiError,
   hubErrorMessage,
   type CollectionItem,
+  type CollectionListItem,
   type CollectionView,
 } from '../client.js';
 import { loadCredentials } from '../credentials.js';
@@ -45,7 +47,7 @@ export interface CollectionOpts {
   to?: string;
 }
 
-export const COLLECTION_USAGE = `usage: practi collection ls [--json]   (your collections on the hub)
+export const COLLECTION_USAGE = `usage: practi collection ls [<owner>] [--json]   (your collections on the hub, or another account's public ones)
        practi collection new <name> [--description <text>] [--public]
        practi collection show <[owner/]name> [--json]
        practi collection set <[owner/]name> [--name <n>] [--description <text>] [--public|--private]
@@ -244,29 +246,70 @@ export async function runCollection(opts: CollectionOpts): Promise<number> {
   try {
     switch (opts.action) {
       case 'ls': {
-        const rows = await fetchMyCollections(dataDir, remote);
+        if (positional.length > 1) {
+          console.error(COLLECTION_USAGE);
+          return 1;
+        }
+        const owner = positional[0];
+        let list: CollectionListItem[];
+        if (owner === undefined) {
+          list = await fetchMyCollections(dataDir, remote);
+        } else {
+          // 带账号 = 那个人公开的实践集（匿名请求，不需要登录）
+          let rows: CollectionListItem[] | null;
+          try {
+            rows = await fetchAccountCollections(remote, owner);
+          } catch (e) {
+            if (e instanceof CollectionUnsupportedError) {
+              console.error("error: this hub cannot list another account's collections yet — it needs practihub v0.2.34 or later");
+              return 1;
+            }
+            throw e;
+          }
+          if (rows === null) {
+            console.error(`error: no account named "${owner}" on the hub`);
+            return 1;
+          }
+          list = rows;
+        }
         if (opts.json === true) {
           console.log(
             JSON.stringify(
-              rows.map((r) => ({ name: r.name, visibility: r.visibility, description: r.description, items: r.items, updated: r.updated })),
+              list.map((r) => ({
+                ...(owner !== undefined ? { owner } : {}),
+                name: r.name,
+                visibility: r.visibility,
+                description: r.description,
+                items: r.items,
+                updated: r.updated,
+              })),
               null,
               2
             )
           );
           return 0;
         }
-        if (rows.length === 0) {
-          console.log('no collections on the hub yet — create one with `practi collection new <name>`');
+        if (list.length === 0) {
+          console.log(
+            owner === undefined
+              ? 'no collections on the hub yet — create one with `practi collection new <name>`'
+              : `${owner} has no public collections on the hub`
+          );
           return 0;
         }
-        const nameW = Math.min(Math.max(...rows.map((r) => r.name.length), 4), 40);
+        const nameW = Math.min(Math.max(...list.map((r) => r.name.length), 4), 40);
+        if (owner !== undefined) console.log(`public collections of ${owner}`);
         console.log(`${'name'.padEnd(nameW)}  visibility  items  updated     description`);
-        for (const r of rows) {
+        for (const r of list) {
           console.log(
             `${r.name.padEnd(nameW)}  ${r.visibility.toLowerCase().padEnd(10)}  ${String(r.items).padStart(4)}  ${day(r.updated)}  ${clip(r.description ?? '', 80)}`
           );
         }
-        console.log(`\n${rows.length} collection(s) on the hub — add to one with \`practi collection add <collection> <owner>/<name>\``);
+        console.log(
+          owner === undefined
+            ? `\n${list.length} collection(s) on the hub — add to one with \`practi collection add <collection> <owner>/<name>\``
+            : `\n${list.length} collection(s) — open one with \`practi collection show ${owner}/<name>\``
+        );
         return 0;
       }
       case 'new': {

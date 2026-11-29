@@ -225,6 +225,36 @@ export async function fetchPublicInstances(
   };
 }
 
+/** 别人的公开实践（GET /api/v1/users/:username 的 instances；匿名可读）。该接口不给版本数、可见性（都是公开的）与 fork 信息 */
+export interface AccountPractice {
+  owner: string;
+  name: string;
+  title: string | null;
+  description: string | null;
+  /** ISO 时间；hub 没给=null */
+  updated: string | null;
+}
+
+/** GET /api/v1/users/:username：某个账号的公开实践。匿名请求。返回 null = 没有这个账号（404） */
+export async function fetchAccountPractices(remote: string, owner: string): Promise<AccountPractice[] | null> {
+  let res: ApiReply;
+  try {
+    res = toReply(await fetchUrl(`${remote}/api/v1/users/${encodeURIComponent(owner)}`));
+  } catch (e) {
+    throw new Error(`cannot reach ${remote} — is the hub running? (${(e as Error).message})`);
+  }
+  const body = await res.json().catch(() => ({}) as Record<string, unknown>);
+  if (res.status === 404) return null;
+  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body));
+  const rows = Array.isArray(body.instances) ? (body.instances as Record<string, unknown>[]) : [];
+  return rows.flatMap((r) => {
+    const name = text(r.name);
+    return name === null
+      ? []
+      : [{ owner, name, title: text(r.head_name), description: text(r.description) ?? text(r.head_content), updated: text(r.updated_at) }];
+  });
+}
+
 /** 当前登录账号（auth username）——实例地址的 owner 段（/u/{account}/{name}） */
 export async function fetchMyUsername(home: string, remote: string): Promise<string> {
   const res = await authedFetch(home, remote, '/api/auth/me');
@@ -535,11 +565,8 @@ export interface CollectionView {
 /** 旧版 hub：还没有读单个实践集的接口（v0.2.32 及更早） */
 export class CollectionUnsupportedError extends Error {}
 
-/** GET /api/v1/collections：登录者自己的全部实践集（含私密）。非 2xx 抛 HubApiError */
-export async function fetchMyCollections(dataDir: string, remote: string): Promise<CollectionListItem[]> {
-  const res = await authedFetch(dataDir, remote, '/api/v1/collections');
-  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body));
+/** 实践集列表应答体 → 条目行（自己的列表与某账号的公开列表共用同一映射） */
+function collectionList(body: Record<string, unknown>): CollectionListItem[] {
   const results = Array.isArray(body.results) ? (body.results as Record<string, unknown>[]) : [];
   return results.flatMap((r) => {
     const name = text(r.name);
@@ -554,6 +581,33 @@ export async function fetchMyCollections(dataDir: string, remote: string): Promi
       },
     ];
   });
+}
+
+/** GET /api/v1/collections：登录者自己的全部实践集（含私密）。非 2xx 抛 HubApiError */
+export async function fetchMyCollections(dataDir: string, remote: string): Promise<CollectionListItem[]> {
+  const res = await authedFetch(dataDir, remote, '/api/v1/collections');
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body));
+  return collectionList(body);
+}
+
+/** 某个账号的公开实践集（GET /api/v1/users/:username/collections，hub v0.2.34 起；匿名可读）。
+ *  返回 null = 没有这个账号（404 `{ error: "User not found" }`）；旧版 hub 没有这条路由、回的是 404 的
+ *  HTML 页面——抛 CollectionUnsupportedError */
+export async function fetchAccountCollections(remote: string, owner: string): Promise<CollectionListItem[] | null> {
+  let res: ApiReply;
+  try {
+    res = toReply(await fetchUrl(`${remote}/api/v1/users/${encodeURIComponent(owner)}/collections`));
+  } catch (e) {
+    throw new Error(`cannot reach ${remote} — is the hub running? (${(e as Error).message})`);
+  }
+  const body = await res.json().catch(() => ({}) as Record<string, unknown>);
+  if (res.status === 404) {
+    if (body.error === "User not found") return null;
+    throw new CollectionUnsupportedError(hubErrorMessage(res.status, body));
+  }
+  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body));
+  return collectionList(body);
 }
 
 /** GET /api/v1/collections/{owner}/{name}：单个实践集视图（公开任何人可读，私密仅 owner）。
