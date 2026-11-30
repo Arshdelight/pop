@@ -29,6 +29,8 @@ export interface ChainFile {
   name: string;
   /** hub 身份（首次 push 成功后回填；未推=null） */
   owner: string | null;
+  /** 匿名实例的序号（`clone anonymous/<name>/<seq>` 时记下，pull 按三段地址取；实名的没有） */
+  seq?: number;
   /** 当前支 */
   current: string;
   /** 支指针表：支名→root（git 的 refs） */
@@ -81,6 +83,7 @@ export function loadChain(file: string): ChainFile | null {
       schema: 1,
       name: rec.name,
       owner: typeof rec.owner === 'string' ? rec.owner : null,
+      ...(typeof rec.seq === 'number' && Number.isInteger(rec.seq) && rec.seq > 0 ? { seq: rec.seq } : {}),
       current: typeof rec.current === 'string' ? rec.current : 'main',
       branches: {},
       commits: [],

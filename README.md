@@ -142,6 +142,9 @@ straight from the hub (an address — <owner>/<name>[@branch] — needs no local
                                    copy private, --mirror makes it follow the upstream's
                                    public versions instead, --clone also brings it down
                                    as a local folder
+  practi source <hash> [--json]    which practice first registered this content on
+                                   the hub (provenance; a full hash — bare 64-hex
+                                   is fine, prefixes are not)
 
 inside a practice folder
   practi show <hash> [--json] [--doc]   inspect one revision node (hash prefix OK)
@@ -187,7 +190,7 @@ anywhere
                                 may be Chinese)
   practi collection show <[owner/]name> [--json]
                                 a collection and its items, in order
-  practi collection set <[owner/]name> [--name <n>] [--description <text>] [--public|--private]
+  practi collection set <[owner/]name> [--name <n>] [--description <text>] [--public|--private|--anonymous]
                                 rename, re-describe, switch visibility
   practi collection delete <[owner/]name> --yes
                                 delete the collection — its practices stay
@@ -201,10 +204,12 @@ anywhere
   practi notifications [-n N] [--since D] [--until D] [--json]
                                 mailbox from the hub (recent N, or a since/until range;
                                 YYYY-MM-DD or ISO datetime)
-  practi visibility <owner>/<name> public|private
-                                make the instance public, or revert to private;
-                                versions not yet approved stay hidden from
-                                others until they pass review
+  practi visibility <owner>/<name> public|private|anonymous
+                                make the instance public, revert to private, or
+                                hide your account behind the instance's anonymous
+                                address (needs an approved head version); versions
+                                not yet approved stay hidden from others until
+                                they pass review
   practi appeal submit <owner>/<name> --root <hash> --reason <text> | list <owner>/<name>
                                 file a review appeal for a rejected version / list your appeals
   practi delete <owner>/<name> --yes [--local <dir>]

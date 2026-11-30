@@ -23,6 +23,7 @@ import { runAppeal } from './cmd/appeal.js';
 import { runVisibility } from './cmd/visibility.js';
 import { runDelete } from './cmd/delete.js';
 import { runFork } from './cmd/fork.js';
+import { runSource } from './cmd/source.js';
 import { runCollection, COLLECTION_USAGE } from './cmd/collection.js';
 import { runSpec } from './cmd/spec.js';
 import { runLogin, runLogout, runMe } from './cmd/login.js';
@@ -115,6 +116,9 @@ straight from the hub (no local folder needed — the address is <owner>/<name>[
                                  the copy private, --mirror makes it follow the
                                  upstream's public versions instead, --clone also
                                  brings it down as a local folder
+  practi source <hash> [--json]  which practice first registered this content on
+                                 the hub (provenance; a full hash — bare 64-hex
+                                 is fine, prefixes are not)
 
 inside a practice folder also:
   practi show <hash> [--json] [--doc]   inspect one revision node (hash prefix OK)
@@ -152,8 +156,8 @@ anywhere:
   practi collection show <[owner/]name> [--json]
                                  a collection and its items, in order
   practi collection set <[owner/]name> [--name <n>] [--description <text>]
-                                 [--public|--private]   rename, re-describe,
-                                 switch visibility
+                                 [--public|--private|--anonymous]   rename,
+                                 re-describe, switch visibility
   practi collection delete <[owner/]name> --yes
                                  delete the collection — its practices stay
   practi collection add <[owner/]collection> <[owner/]practice> [--fork|--mirror]
@@ -171,10 +175,12 @@ anywhere:
                                  hub targets the offending pop server-side)
   practi appeal list <owner>/<name> [--json]
                                  your appeals for this instance + head review state
-  practi visibility <owner>/<name> public|private
-                                 make the instance public, or revert to private;
-                                 versions not yet approved stay hidden from
-                                 others until they pass review
+  practi visibility <owner>/<name> public|private|anonymous
+                                 make the instance public, revert to private, or
+                                 hide your account behind the instance's anonymous
+                                 address (needs an approved head version); versions
+                                 not yet approved stay hidden from others until
+                                 they pass review
   practi delete <owner>/<name> --yes [--local <dir>]
                                  permanently delete the hub instance and its revisions;
                                  --local also removes that practice folder (same name only)
@@ -461,6 +467,7 @@ async function main(rawArgv: string[]): Promise<number> {
           description: { type: 'string' as const },
           public: { type: 'boolean' as const },
           private: { type: 'boolean' as const },
+          anonymous: { type: 'boolean' as const },
           yes: { type: 'boolean' as const },
           fork: { type: 'boolean' as const },
           mirror: { type: 'boolean' as const },
@@ -489,6 +496,7 @@ async function main(rawArgv: string[]): Promise<number> {
         description: values.description,
         public: values.public === true,
         private: values.private === true,
+        anonymous: values.anonymous === true,
         yes: values.yes === true,
         fork: values.fork === true,
         mirror: values.mirror === true,
@@ -820,10 +828,22 @@ async function main(rawArgv: string[]): Promise<number> {
         allowPositionals: true,
       });
       if (values.help) {
-        console.log('usage: practi visibility <owner>/<name> public|private   (make the instance public, or revert to private)');
+        console.log('usage: practi visibility <owner>/<name> public|private|anonymous   (make the instance public, revert to private, or hide your account behind its anonymous address)');
         return 0;
       }
       return runVisibility({ dataDir: str(values['data-dir']), positional: positionals, json: values.json === true });
+    }
+    case 'source': {
+      const { values, positionals } = parseArgs({
+        args: rest,
+        options: { ...COMMON, json: { type: 'boolean' as const } },
+        allowPositionals: true,
+      });
+      if (values.help) {
+        console.log('usage: practi source <hash> [--json]   (which practice first registered this content on the hub)');
+        return 0;
+      }
+      return await runSource({ dataDir: str(values['data-dir']), positional: positionals, json: values.json === true });
     }
     case 'delete': {
       const { values, positionals } = parseArgs({

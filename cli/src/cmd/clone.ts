@@ -16,8 +16,23 @@ export interface CloneOpts {
 }
 
 /** clone 的 ref 形态：`<owner>/<name>[@branch]`（分支段可选，缺省=实例默认支）；
- *  只给 `<name>` = 自己名下的实例，owner 留空由登录账号补全（gh repo clone 同惯例） */
-export function parseCloneRef(ref: string): { owner?: string; name: string; branch?: string } | null {
+ *  匿名实例只有三段一种写法 `anonymous/<name>/<seq>[@branch]`（序号纯数字）；
+ *  只给 `<name>` = 自己名下的实例，owner 留空由登录账号补全（gh repo clone 同惯例）。
+ *  带连字符的旧三段拼法已废（hub 404），这里不收。 */
+export interface ParsedCloneRef {
+  owner?: string;
+  name: string;
+  /** 匿名三段地址的序号；实名两段没有 */
+  seq?: number;
+  branch?: string;
+}
+
+export function parseCloneRef(ref: string): ParsedCloneRef | null {
+  const anon = /^anonymous\/([^/\s]+)\/(\d+)(?:@([a-z0-9][a-z0-9-]{0,38}[a-z0-9]?))?$/.exec(ref);
+  if (anon) {
+    const [, name, seq, branch] = anon;
+    return { owner: 'anonymous', name: name!, seq: Number(seq), branch };
+  }
   const m = /^([a-z0-9][a-z0-9-]{0,38}[a-z0-9]?)\/([a-z0-9][a-z0-9-]{0,38}[a-z0-9]?)(?:@([a-z0-9][a-z0-9-]{0,38}[a-z0-9]?))?$/.exec(ref);
   if (m) {
     const [, owner, name, branch] = m;
@@ -25,6 +40,11 @@ export function parseCloneRef(ref: string): { owner?: string; name: string; bran
   }
   const own = /^([a-z0-9][a-z0-9-]{0,38}[a-z0-9]?)$/.exec(ref);
   return own ? { name: own[1] } : null;
+}
+
+/** 解析结果的显示串（= ref）：匿名 `anonymous/<name>/<seq>`、实名 `<owner>/<name>` */
+export function cloneRefString(parsed: ParsedCloneRef): string {
+  return parsed.seq !== undefined ? `anonymous/${parsed.name}/${parsed.seq}` : `${parsed.owner}/${parsed.name}`;
 }
 
 /**
@@ -45,7 +65,7 @@ export async function runClone(opts: CloneOpts): Promise<number> {
     console.error('error: `practi clone <name>` takes one of your own practices — run `practi login` first, or give the full <owner>/<name>');
     return 1;
   }
-  const { name, branch } = parsed;
+  const { name, branch, seq } = parsed;
 
   const dir = path.resolve(opts.dir ?? path.join(process.cwd(), name));
   if (fs.existsSync(dir) && fs.readdirSync(dir).length > 0) {
@@ -58,7 +78,7 @@ export async function runClone(opts: CloneOpts): Promise<number> {
   const owner = parsed.owner ?? (await fetchMyUsername(dataDir, remote));
   let view: InstanceChainView;
   try {
-    view = await fetchInstanceChain(dataDir, remote, owner, name, branch);
+    view = await fetchInstanceChain(dataDir, remote, owner, name, seq, branch);
   } catch (e) {
     if (parsed.owner !== undefined) throw e;
     console.error(
@@ -74,7 +94,7 @@ export async function runClone(opts: CloneOpts): Promise<number> {
     // practice.yaml 已在（半途重试）——沿用
   }
   const ws = loadWorkspace(poolDir);
-  const sync = await syncInstanceObjects(dataDir, poolDir, remote, owner, name, view, (h) => ws.nodes.has(h));
+  const sync = await syncInstanceObjects(dataDir, poolDir, remote, owner, name, seq, view, (h) => ws.nodes.has(h));
   if (sync.failed.length > 0) {
     console.error(`clone incomplete: ${sync.failed.length} revision(s) failed to fetch`);
     return 1;
@@ -87,6 +107,7 @@ export async function runClone(opts: CloneOpts): Promise<number> {
     schema: 1,
     name,
     owner,
+    ...(seq !== undefined ? { seq } : {}),
     current: view.branch,
     branches: { [view.branch]: view.head },
     commits: ordered.map((r, i) => ({
@@ -107,7 +128,7 @@ export async function runClone(opts: CloneOpts): Promise<number> {
     }
   }
 
-  console.log(`cloned:  ${owner}/${name} → ${dir}  (${view.visibility}, branch ${view.branch}, ${view.revisions.length} revision(s))`);
+  console.log(`cloned:  ${view.ref} → ${dir}  (${view.visibility}, branch ${view.branch}, ${view.revisions.length} revision(s))`);
   if (sync.missing > 0) {
     console.log(`note: ${sync.missing} revision(s) missing on the hub (history traces of hard-deleted documents)`);
   }

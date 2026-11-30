@@ -1,6 +1,6 @@
 import { exportSubtree, resolveNodeRef, createFromDoc, readBlob } from '@arshdelight/pop-sdk';
 import { defaultDataDir, loadState, remoteUrl, type State } from '../state.js';
-import { authedFetch, collectAttachmentHashes, uploadBlob, blobOnHub } from '../client.js';
+import { authedFetch, collectAttachmentHashes, hubRefPath, uploadBlob, blobOnHub } from '../client.js';
 import { mirrorStoppedNote } from './fork.js';
 import { shortHash } from '../render.js';
 import {
@@ -55,13 +55,14 @@ export function missingBlobsOf(body: Record<string, unknown>): string[] | null {
 
 /** 实例视图原始对象里的 fork 镜像信息（mirrorStoppedNote 的入参形态）；
  *  非 fork / 非镜像 / 字段缺失 → null */
-function mirrorForkOf(view: Record<string, unknown>): { mirror_on: boolean; upstream: { owner: string; name: string } | null } | null {
+function mirrorForkOf(view: Record<string, unknown>): { mirror_on: boolean; upstream: { owner: string; name: string; ref?: string } | null } | null {
   const fork = typeof view.fork === 'object' && view.fork !== null ? (view.fork as Record<string, unknown>) : null;
   if (fork === null || fork.mirror_on !== true) return null;
   const up = typeof fork.upstream === 'object' && fork.upstream !== null ? (fork.upstream as Record<string, unknown>) : null;
   const owner = up !== null && typeof up.owner === 'string' && up.owner !== '' ? up.owner : null;
   const name = up !== null && typeof up.name === 'string' && up.name !== '' ? up.name : null;
-  return { mirror_on: true, upstream: owner !== null && name !== null ? { owner, name } : null };
+  const ref = up !== null && typeof up.ref === 'string' && up.ref !== '' ? up.ref : null;
+  return { mirror_on: true, upstream: owner !== null && name !== null ? { owner, name, ...(ref !== null ? { ref } : {}) } : null };
 }
 
 /** 把本地池里的缺失 blob 逐个 PUT 上 hub（blob 正门，2026-11-18）。
@@ -149,7 +150,7 @@ export async function pushRepo(
     console.log(`  invisible to others — request publication with: practi visibility ${owner}/${repo.chain.name} public`);
   }
   const { owner: bindOwner, name } = repo.chain;
-  const base = `/api/v1/instances/${encodeURIComponent(bindOwner ?? '')}/${encodeURIComponent(name)}`;
+  const base = `/api/v1/instances/${hubRefPath(bindOwner ?? '', name)}`;
   const branch = repo.chain.current;
   const head = chainHead(repo.chain);
 

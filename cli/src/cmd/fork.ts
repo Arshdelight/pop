@@ -1,6 +1,6 @@
 import { forkInstanceOnHub, HubApiError, type ForkResult } from '../client.js';
 import { defaultDataDir, remoteUrl } from '../state.js';
-import { parseCloneRef, runClone } from './clone.js';
+import { cloneRefString, parseCloneRef, runClone } from './clone.js';
 
 export interface ForkOpts {
   dataDir?: string;
@@ -37,7 +37,7 @@ export async function runFork(opts: ForkOpts): Promise<number> {
     return 1;
   }
   const { owner, name } = parsed;
-  const src = `${owner}/${name}`;
+  const src = cloneRefString(parsed);
   const dataDir = opts.dataDir ?? defaultDataDir();
   const remote = remoteUrl(dataDir);
   const body: { name?: string; visibility?: 'PRIVATE' | 'PUBLIC'; mirror?: boolean } = {};
@@ -46,7 +46,7 @@ export async function runFork(opts: ForkOpts): Promise<number> {
   if (opts.mirror === true) body.mirror = true;
   let created: ForkResult;
   try {
-    created = await forkInstanceOnHub(dataDir, remote, owner, name, body);
+    created = await forkInstanceOnHub(dataDir, remote, owner, name, parsed.seq, body);
   } catch (e) {
     if (e instanceof HubApiError) {
       const createdName = opts.name ?? parsed.name;
@@ -55,11 +55,11 @@ export async function runFork(opts: ForkOpts): Promise<number> {
         return 1;
       }
       if (e.code === 'E_FORK_SELF') {
-        console.error(`error: ${owner}/${name} is already under your account — a fork copies someone else's practice`);
+        console.error(`error: ${src} is already under your account — a fork copies someone else's practice`);
         return 1;
       }
       if (e.code === 'E_NOTHING_TO_FORK') {
-        console.error(`error: ${owner}/${name} has no public version to fork yet`);
+        console.error(`error: ${src} has no public version to fork yet`);
         return 1;
       }
       // 其余（含 404 E_INSTANCE_NOT_FOUND）原样透传——hub 的口径是不透露「不存在」
@@ -69,17 +69,20 @@ export async function runFork(opts: ForkOpts): Promise<number> {
     }
     throw e;
   }
+  // 上游地址以 hub 回的 forked_from.ref 为准（匿名上游只有三段形）；旧版 hub 不给 ref 时
+  // 回落命令行解析出的地址
+  const upstreamRef = created.forked_from?.ref ?? src;
   const vis = created.visibility.toLowerCase();
   if (opts.mirror === true) {
-    console.log(`forked:  ${src} → ${created.owner}/${created.name}  (${vis}, mirror — follows ${src}'s public versions)`);
+    console.log(`forked:  ${upstreamRef} → ${created.owner}/${created.name}  (${vis}, mirror — follows ${upstreamRef}'s public versions)`);
   } else {
-    console.log(`forked:  ${src} → ${created.owner}/${created.name}  (${vis})`);
+    console.log(`forked:  ${upstreamRef} → ${created.owner}/${created.name}  (${vis})`);
   }
   if (opts.clone === true) {
     const code = await runClone({ dataDir, positional: [created.name], dir: opts.dir });
     if (code === 0) {
       if (opts.mirror === true) {
-        console.log(`note: it mirrors ${src} — committing your own version to the hub stops the mirroring`);
+        console.log(`note: it mirrors ${upstreamRef} — committing your own version to the hub stops the mirroring`);
       }
       return 0;
     }
@@ -87,21 +90,26 @@ export async function runFork(opts: ForkOpts): Promise<number> {
     return code;
   }
   if (opts.mirror === true) {
-    console.log(`next:    nothing to sync — new public versions of ${src} show up on their own; to make your own changes, \`practi set ${created.owner}/${created.name} --mirror off\` first`);
+    console.log(`next:    nothing to sync — new public versions of ${upstreamRef} show up on their own; to make your own changes, \`practi set ${created.owner}/${created.name} --mirror off\` first`);
   } else {
     console.log(`next:    get a local folder with \`practi clone ${created.name}\` — edit, commit, push`);
   }
   return 0;
 }
 
-/** 提交成功后的提示：这个实例原本是镜像，这次提交让它退出了镜像。不是镜像返回 null */
+/** 提交成功后的提示：这个实例原本是镜像，这次提交让它退出了镜像。不是镜像返回 null。
+ *  上游按 ref 称呼（匿名上游给三段引用串；旧版 hub 没给 ref 时回落 owner/name） */
 export function mirrorStoppedNote(
-  fork: { mirror_on: boolean; upstream: { owner: string; name: string } | null } | null | undefined,
+  fork:
+    | { mirror_on: boolean; upstream: { owner: string; name: string; ref?: string } | null }
+    | null
+    | undefined,
   address: string
 ): string | null {
   if (fork?.mirror_on !== true) return null;
   if (fork.upstream !== null && fork.upstream !== undefined) {
-    return `${address} was a mirror of ${fork.upstream.owner}/${fork.upstream.name} — this commit stopped the mirroring; it now holds its own versions`;
+    const up = fork.upstream.ref ?? `${fork.upstream.owner}/${fork.upstream.name}`;
+    return `${address} was a mirror of ${up} — this commit stopped the mirroring; it now holds its own versions`;
   }
   return `${address} was a mirror — this commit stopped the mirroring; it now holds its own versions`;
 }

@@ -206,6 +206,7 @@ describe('practi ls --remote：我在 hub 上的实践', () => {
       {
         owner: ME,
         name: 'deploy-next',
+        ref: 'tester/deploy-next',
         visibility: 'PUBLIC',
         title: 'Deploy Next.js',
         description: '部署到阿里云',
@@ -269,6 +270,41 @@ describe('practi ls --remote：我在 hub 上的实践', () => {
     expect(noRemote.code).toBe(1);
     expect(noRemote.stderr).toMatch(/not logged in/);
     expect(noRemote.stderr).not.toMatch(/no remote configured/);
+  });
+
+  it('匿名实例：地址列打三段匿名 ref；--json 行带 ref 与 ANONYMOUS 可见性', async () => {
+    const home = await hubHome();
+    myRows = [
+      mine('deploy-next', 'PUBLIC', { head_name: 'Deploy Next.js' }),
+      { ...mine('make-tea', 'ANONYMOUS', { head_name: 'Make tea', ref: 'anonymous/make-tea/3' }), owner_account: 'anonymous' },
+    ];
+    const r = await pop(home, ['ls', '--remote']);
+    expect(r.code, `stderr=${r.stderr}`).toBe(0);
+    const lines = r.stdout.split('\n');
+    expect(lines.find((l) => l.startsWith('deploy-next'))).toBeDefined();
+    expect(lines.find((l) => l.startsWith('anonymous/make-tea/3'))).toMatch(/anonymous\s+1\s+2026-11-20\s+Make tea$/);
+    // 匿名 ref 比裸名字信息多——名字列不再只打 name
+    expect(lines.find((l) => /^\s*make-tea\s/.test(l))).toBeUndefined();
+
+    const j = JSON.parse((await pop(home, ['ls', '--remote', '--json'])).stdout) as { ref: string; owner: string; visibility: string }[];
+    expect(j.find((x) => x.name === 'make-tea')).toMatchObject({ owner: 'anonymous', ref: 'anonymous/make-tea/3', visibility: 'ANONYMOUS' });
+    expect(j.find((x) => x.name === 'deploy-next')).toMatchObject({ ref: 'tester/deploy-next' });
+  });
+
+  it('forked_from.ref：表格与 --json 都用 ref（匿名上游三段形）', async () => {
+    const home = await hubHome();
+    myRows = [
+      mine('fork-app', 'PUBLIC', { head_name: 'Fork app', is_fork: true, forked_from: { owner: 'alice', name: 'deploy', ref: 'alice/deploy' } }),
+      mine('anon-fork', 'PUBLIC', { head_name: 'Anon fork', is_fork: true, forked_from: { owner: 'anonymous', name: 'origin', ref: 'anonymous/origin/2' } }),
+    ];
+    const r = await pop(home, ['ls', '--remote']);
+    expect(r.code, `stderr=${r.stderr}`).toBe(0);
+    const lines = r.stdout.split('\n');
+    expect(lines.find((l) => l.startsWith('fork-app'))).toMatch(/Fork app  \(fork of alice\/deploy\)$/);
+    expect(lines.find((l) => l.startsWith('anon-fork'))).toMatch(/Anon fork  \(fork of anonymous\/origin\/2\)$/);
+
+    const j = JSON.parse((await pop(home, ['ls', '--remote', '--json'])).stdout) as { forked_from: { ref?: string } | null }[];
+    expect(j.find((x) => x.forked_from !== null && x.forked_from.ref === 'anonymous/origin/2')).toBeDefined();
   });
 });
 
@@ -470,6 +506,20 @@ describe('practi search --remote：公开实践浏览/检索 + 我的', () => {
     searchSupported = true;
     expect(r.code).toBe(1);
     expect(r.stderr).toMatch(/cannot list or search its practices yet — it needs practihub v0\.2\.22/);
+  });
+
+  it('公开命中的匿名实践：地址列打三段 ref（可直接 clone）；--json 行带 ref', async () => {
+    const home = await hubHome(true);
+    publicRows = [pub('anonymous', 'make-tea', 'Make tea', { ref: 'anonymous/make-tea/3', visibility: 'ANONYMOUS' })];
+    searchQueries = [];
+    const r = await pop(home, ['search', '--remote', '--limit', '5']);
+    expect(r.code, `stderr=${r.stderr}`).toBe(0);
+    expect(r.stdout).toMatch(/anonymous\/make-tea\/3\s+Make tea$/m);
+
+    const j = JSON.parse((await pop(home, ['search', '--remote', '--json'])).stdout) as {
+      results: { ref: string; owner: string }[];
+    };
+    expect(j.results[0]).toMatchObject({ owner: 'anonymous', ref: 'anonymous/make-tea/3' });
   });
 });
 

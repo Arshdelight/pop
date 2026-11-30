@@ -82,8 +82,8 @@ async function logRemote(opts: LogOpts): Promise<number> {
   }
   const dataDir = opts.dataDir ?? defaultDataDir();
   const remote = remoteUrl(dataDir);
-  const view = await fetchDirectInstance(dataDir, remote, parsed.owner, parsed.name, parsed.branch);
-  const address = `${parsed.owner}/${view.name}`;
+  const view = await fetchDirectInstance(dataDir, remote, parsed.owner, parsed.name, parsed.seq, parsed.branch);
+  const address = view.ref;
   const rows = view.revisions;
 
   if (opts.json === true) {

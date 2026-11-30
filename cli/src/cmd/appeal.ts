@@ -1,4 +1,4 @@
-import { authedFetch, normalizeHashRef } from '../client.js';
+import { authedFetch, hubRefPath, normalizeHashRef } from '../client.js';
 import { defaultDataDir, remoteUrl } from '../state.js';
 
 interface AppealItem {
@@ -36,7 +36,7 @@ export async function runAppeal(opts: AppealOpts): Promise<number> {
     return 1;
   }
   const [owner, name] = target.split('/');
-  const path = `/api/v1/instances/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/appeals`;
+  const path = `/api/v1/instances/${hubRefPath(owner, name)}/appeals`;
 
   if (opts.action === 'submit') {
     const root = opts.root ? normalizeHashRef(opts.root) : null;

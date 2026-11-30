@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { freePort, init, pop, tempDataDir } from './helpers.js';
-import { COLLECTION_USAGE } from '../src/cmd/collection.js';
+import { COLLECTION_USAGE, parseHubRef } from '../src/cmd/collection.js';
 
 /**
  * collection 命令组（mock hub 集成，2026-11-29）：
@@ -29,6 +29,7 @@ const H4 = `sha256:${'d'.repeat(64)}`;
 interface MockItemInstance {
   owner: string;
   name: string;
+  ref: string;
   visibility: string;
   is_fork: boolean;
   mirror_on: boolean;
@@ -63,11 +64,12 @@ interface MockPractice {
 function inst(
   owner: string,
   name: string,
-  opts: Partial<{ visibility: string; is_fork: boolean; mirror_on: boolean; head_hash: string | null }> = {}
+  opts: Partial<{ ref: string; visibility: string; is_fork: boolean; mirror_on: boolean; head_hash: string | null }> = {}
 ): MockItemInstance {
   return {
     owner,
     name,
+    ref: opts.ref ?? `${owner}/${name}`,
     visibility: opts.visibility ?? 'PUBLIC',
     is_fork: opts.is_fork ?? false,
     mirror_on: opts.mirror_on ?? false,
@@ -338,9 +340,10 @@ beforeAll(async () => {
         }
         if (newName !== null) c.name = newName;
         if (typeof body.description === 'string') c.description = body.description;
-        if (body.visibility === 'PUBLIC' || body.visibility === 'PRIVATE') c.visibility = body.visibility;
+        if (body.visibility === 'PUBLIC' || body.visibility === 'PRIVATE' || body.visibility === 'ANONYMOUS') c.visibility = body.visibility;
         c.updated_at = TS;
-        respond(res, 200, { ok: true });
+        // 转匿名成功：hub 回视图（带三段 ref）——CLI 从中取匿名地址
+        respond(res, 200, body.visibility === 'ANONYMOUS' ? { ok: true, ref: `anonymous/${c.name}/9` } : { ok: true });
         return;
       }
       if (req.method === 'DELETE') {
@@ -368,8 +371,10 @@ beforeAll(async () => {
           respond(res, 404, { error: 'collection not found', code: 'E_COLLECTION_NOT_FOUND' });
           return;
         }
-        const pOwner = typeof body.owner === 'string' && body.owner !== '' ? body.owner : ME;
-        const pName = typeof body.name === 'string' ? body.name : '';
+        // ref 优先于旧的 owner/name（匿名实践只有三段 ref 一种写法）
+        const anonRef = typeof body.ref === 'string' ? /^anonymous\/([^/]+)\/(\d+)$/.exec(body.ref) : null;
+        const pOwner = anonRef !== null ? 'anonymous' : typeof body.owner === 'string' && body.owner !== '' ? body.owner : ME;
+        const pName = anonRef !== null ? anonRef[1]! : typeof body.name === 'string' ? body.name : '';
         const mode = body.mode === 'fork' || body.mode === 'mirror' ? body.mode : 'reference';
         const practice = practices.find((pr) => pr.owner === pOwner && pr.name === pName);
         // 不存在、或他人的私密实践 → 同一个 404（不区分）
@@ -400,6 +405,7 @@ beforeAll(async () => {
         const added = item(
           `item-${++itemSeq}`,
           inst(target.owner, target.name, {
+            ref: anonRef !== null ? (body.ref as string) : undefined,
             visibility: mode === 'reference' ? practice.visibility : 'PUBLIC',
             is_fork: mode === 'fork',
             mirror_on: mode === 'mirror',
@@ -731,17 +737,18 @@ describe('practi collection show', () => {
     expect(JSON.parse(r.stdout)).toEqual({
       owner: ME,
       name: '周末计划',
+      ref: 'tester/周末计划',
       visibility: 'PRIVATE',
       description: '收藏别人的好实践',
       mine: true,
       created: TS,
       updated: TS,
       items: [
-        { position: 1, owner: 'liz', name: 'pan-seared-steak', visibility: 'PUBLIC', fork: false, mirror: false, head: H1, added: TS },
-        { position: 2, owner: 'alice', name: 'daily-backup', visibility: 'PUBLIC', fork: false, mirror: true, head: H2, added: TS },
-        { position: 3, owner: null, name: null, visibility: null, fork: false, mirror: false, head: null, added: TS },
-        { position: 4, owner: 'bob', name: 'quiet-notes', visibility: 'PRIVATE', fork: false, mirror: true, head: H3, added: TS },
-        { position: 5, owner: ME, name: 'deploy-fork', visibility: 'PUBLIC', fork: true, mirror: false, head: H4, added: TS },
+        { position: 1, owner: 'liz', name: 'pan-seared-steak', ref: 'liz/pan-seared-steak', visibility: 'PUBLIC', fork: false, mirror: false, head: H1, added: TS },
+        { position: 2, owner: 'alice', name: 'daily-backup', ref: 'alice/daily-backup', visibility: 'PUBLIC', fork: false, mirror: true, head: H2, added: TS },
+        { position: 3, owner: null, name: null, ref: null, visibility: null, fork: false, mirror: false, head: null, added: TS },
+        { position: 4, owner: 'bob', name: 'quiet-notes', ref: 'bob/quiet-notes', visibility: 'PRIVATE', fork: false, mirror: true, head: H3, added: TS },
+        { position: 5, owner: ME, name: 'deploy-fork', ref: 'tester/deploy-fork', visibility: 'PUBLIC', fork: true, mirror: false, head: H4, added: TS },
       ],
     });
   });
@@ -815,11 +822,11 @@ describe('practi collection set', () => {
     const home = await hubHome();
     const none = await pop(home, ['collection', 'set', 'tester/c1']);
     expect(none.code).toBe(1);
-    expect(none.stderr).toContain('error: nothing to set — give at least one of --name/--description/--public/--private');
+    expect(none.stderr).toContain('error: nothing to set — give at least one of --name/--description/--public/--private/--anonymous');
 
     const both = await pop(home, ['collection', 'set', 'tester/c1', '--public', '--private']);
     expect(both.code).toBe(1);
-    expect(both.stderr).toContain('error: --public and --private are mutually exclusive');
+    expect(both.stderr).toContain('error: --public, --private and --anonymous are mutually exclusive');
 
     expect(requests).toEqual([]);
   });
@@ -1117,6 +1124,64 @@ describe('practi collection move', () => {
     const r = await pop(home, ['collection', 'move', 'tester/周末计划', 'liz/pan-seared-steak', '--to', '3']);
     expect(r.code).toBe(1);
     expect(r.stderr).toContain('error: tester/周末计划 changed while it was being read — run the command again');
+  });
+});
+
+describe('匿名 ref（2026-12-01）：三段地址与 --anonymous', () => {
+  it('parseHubRef：anonymous/<中文名>/<序号>；非法序号 → null', () => {
+    expect(parseHubRef('anonymous/周末计划/2')).toEqual({ owner: 'anonymous', name: '周末计划', seq: 2 });
+    expect(parseHubRef('anonymous/make-tea/12')).toEqual({ owner: 'anonymous', name: 'make-tea', seq: 12 });
+    expect(parseHubRef('anonymous/周末计划/x')).toBeNull();
+    expect(parseHubRef('anonymous/周末计划/2x')).toBeNull();
+    expect(parseHubRef('liz/周末计划/2')).toBeNull();
+  });
+
+  it('set --anonymous：PATCH body 的 ANONYMOUS + 匿名地址行（站内地址在 /u/anonymous/collections/ 下）', async () => {
+    fresh();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'set', 'tester/reading-list', '--anonymous']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests.find((q) => q.method === 'PATCH')!.body).toEqual({ visibility: 'ANONYMOUS' });
+    expect(r.stdout).toBe(
+      'updated tester/reading-list\n' +
+        '  visibility → anonymous\n' +
+        `anonymous address: anonymous/reading-list/9  (${baseUrl}/u/anonymous/collections/reading-list/9)\n`
+    );
+
+    const both = await pop(home, ['collection', 'set', 'tester/c1', '--public', '--anonymous']);
+    expect(both.code).toBe(1);
+    expect(both.stderr).toContain('error: --public, --private and --anonymous are mutually exclusive');
+    expect(requests.filter((q) => q.method === 'PATCH')).toHaveLength(1);
+  });
+
+  it('show：匿名条目按三段 ref 打印', async () => {
+    fresh();
+    collections.push(col('anon-items', { items: [item('ai-1', inst('anonymous', 'quiet-notes', { ref: 'anonymous/quiet-notes/4' }))] }));
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'show', 'tester/anon-items']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(r.stdout).toContain('items:');
+    expect(r.stdout).toContain('  1  anonymous/quiet-notes/4');
+  });
+
+  it('add 匿名实践：body 带 ref（不带 owner/name）', async () => {
+    fresh();
+    practices.push({ owner: 'anonymous', name: 'quiet-notes', visibility: 'PUBLIC' });
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'add', 'tester/c1', 'anonymous/quiet-notes/4']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests.find((q) => q.path === '/api/v1/collections/tester/c1/items')!.body).toEqual({ ref: 'anonymous/quiet-notes/4' });
+    expect(r.stdout).toBe('added:   anonymous/quiet-notes/4 → tester/c1\n');
+  });
+
+  it('remove 按三段地址定位条目（按 instance.ref 比较）', async () => {
+    fresh();
+    collections.push(col('anon-items', { items: [item('ai-1', inst('anonymous', 'quiet-notes', { ref: 'anonymous/quiet-notes/4' }))] }));
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'remove', 'tester/anon-items', 'anonymous/quiet-notes/4']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests.some((q) => q.method === 'DELETE' && q.path === '/api/v1/collections/tester/anon-items/items/ai-1')).toBe(true);
+    expect(r.stdout).toBe('removed: anonymous/quiet-notes/4 from tester/anon-items\n');
   });
 });
 

@@ -360,10 +360,14 @@ practi appeal submit <owner>/<name> --root <hash> --reason <text>
                                            # (direct or inherited rejection) — outcome arrives
                                            # as a hub notification
 practi appeal list <owner>/<name> [--json] # your appeals for this instance + head review state
-practi visibility <owner>/<name> public|private
-                                           # make the instance public, or revert to
-                                           # private; versions not yet approved stay
+practi visibility <owner>/<name> public|private|anonymous
+                                           # make the instance public, revert to
+                                           # private, or hide your account behind
+                                           # the anonymous address (needs an approved
+                                           # head); versions not yet approved stay
                                            # hidden until they pass review
+practi source <hash> [--json]              # which practice first registered this content
+                                           # on the hub (provenance; full hash)
 practi delete <owner>/<name> --yes [--local <dir>]
                                            # permanently delete the hub instance and its
                                            # revisions (needs the practice:delete scope —
@@ -388,7 +392,7 @@ practi collection new <name> [--description <text>] [--public]
                                            # names may be Chinese)
 practi collection show <[owner/]name> [--json]
                                            # a collection and its items, in order
-practi collection set <[owner/]name> [--name <n>] [--description <text>] [--public|--private]
+practi collection set <[owner/]name> [--name <n>] [--description <text>] [--public|--private|--anonymous]
 practi collection delete <[owner/]name> --yes   # the practices in it stay
 practi collection add <[owner/]collection> <[owner/]practice> [--fork|--mirror]
                                            # collect a practice as it is, or --fork /
@@ -405,6 +409,9 @@ practi collection move <[owner/]collection> <[owner/]practice|#N> --to <N>
 - Deleting a practice folder removes the local copy only — the hub instance stays until `practi delete` removes it (permanent).
 - **A fork is your copy; a mirror follows.** `practi fork <owner>/<name>` puts a copy of a public practice's versions under your account — edit it like any practice of yours. A fork that has no versions of its own can instead **mirror** its upstream (`fork --mirror`, or `set <owner>/<name> --mirror on|off`): it shows the upstream's public versions as they change and stores nothing of its own. The first version you commit into it turns mirroring off — the command says so. When the upstream turns private or is deleted a mirror stays, on the last public content; it resumes when the upstream is public again. Forks and mirrors start with discussions off — `set <owner>/<name> --issues on` opens them.
 - **A collection is a curated, ordered list of practices** — yours or other people's. `collection add` collects a practice as it is (the item points at the original and goes unavailable if that one turns private or is deleted), or with `--fork` / `--mirror` collects a fork (a mirror) of it into your account, so the content stays. Items are numbered in `collection show`; `remove` and `move` take the practice's address or its `#N` — an unavailable item only by number. `collection delete` removes the list only; the practices it held stay, including forks it created.
+- **Anonymous publishing** — `practi visibility <owner>/<name> anonymous` moves the practice behind a three-part anonymous address `anonymous/<name>/<seq>` (`collection set --anonymous` does the same for a collection). The hub still knows the account internally and discussions show an anonymous author — but the address is the only public identity, and making it public again reveals the account, including on forks and collections that already hold copies.
+- **Refs address anonymous things** — an anonymous practice or collection is reachable only by its three-part ref `anonymous/<name>/<seq>`: `clone`, `show`, `fork`, and `collection add` all accept it. Named ones keep `<owner>/<name>`.
+- **Provenance** — `practi show <owner>/<name>` prints a `source:` line above the body when the shown content was first registered in a *different* practice on the hub (nothing printed when the practice itself is the original); `--json` always carries `source` (null when there is none). `practi source <hash>` answers it for any content hash — e.g. a step hash from `show --doc` — printing the registering practice and date, or `no public registration on the hub`.
 
 ## Finding things again
 
