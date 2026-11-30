@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadCredentials } from '../credentials.js';
-import { authedFetch } from '../client.js';
+import { authedFetch, hubRefPath } from '../client.js';
 import { defaultDataDir, remoteUrl } from '../state.js';
 
 export interface DeleteOpts {
@@ -61,7 +61,7 @@ export async function runDelete(opts: DeleteOpts): Promise<number> {
   const res = await authedFetch(
     dir,
     remote,
-    `/api/v1/instances/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`,
+    `/api/v1/instances/${hubRefPath(owner, name)}`,
     { method: 'DELETE' }
   );
   const body = await res.json().catch(() => ({}) as Record<string, unknown>);

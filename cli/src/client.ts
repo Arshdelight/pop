@@ -133,20 +133,22 @@ export async function authedFetch(
 
 // ── 发现面（practi ls --remote / search --remote）：hub 实例的 CLI 侧投影 ──
 
-/** hub 实例一行。owner/name 就是 clone 的地址；title=头文档标题（POP 根 name），
- *  excerpt=实例描述、回落头文档描述 */
+/** hub 实例一行。owner/name 就是 clone 的地址（匿名实例的地址是三段 ref）；title=头文档
+ *  标题（POP 根 name），excerpt=实例描述、回落头文档描述 */
 export interface RemoteInstance {
   owner: string;
   name: string;
+  /** 引用串：实名 `<owner>/<name>`、匿名 `anonymous/<name>/<seq>`（行缺失时回落 owner/name） */
+  ref: string;
   title: string | null;
   excerpt: string | null;
-  /** PRIVATE | PUBLIC（hub 自 2026-11-27 起只有两态） */
+  /** PRIVATE | PUBLIC | ANONYMOUS */
   visibility: string;
   revisions: number;
   /** 是不是 fork（上游不可见时 forkedFrom 为 null，靠这个区分） */
   isFork: boolean;
   /** fork 自谁；null = 不是 fork，或上游此刻不可见 */
-  forkedFrom: { owner: string; name: string } | null;
+  forkedFrom: { owner: string; name: string; ref: string } | null;
   /** 镜像开着（跟随上游，不存自己的版本） */
   mirror: boolean;
   /** ISO 时间；hub 没给=null */
@@ -170,15 +172,17 @@ function toInstance(row: Record<string, unknown>, owner: string | null): RemoteI
   const ff = typeof row.forked_from === 'object' && row.forked_from !== null ? (row.forked_from as Record<string, unknown>) : null;
   const ffOwner = ff !== null ? text(ff.owner) : null;
   const ffName = ff !== null ? text(ff.name) : null;
+  const ffRef = ff !== null ? text(ff.ref) : null;
   return {
     owner,
     name,
+    ref: text(row.ref) ?? `${owner}/${name}`,
     title: text(row.head_name),
     excerpt: text(row.description) ?? text(row.head_content),
     visibility: text(row.visibility) ?? 'PUBLIC',
     revisions: typeof row.revision_count === 'number' ? row.revision_count : 0,
     isFork: row.is_fork === true,
-    forkedFrom: ffOwner !== null && ffName !== null ? { owner: ffOwner, name: ffName } : null,
+    forkedFrom: ffOwner !== null && ffName !== null ? { owner: ffOwner, name: ffName, ref: ffRef ?? `${ffOwner}/${ffName}` } : null,
     mirror: row.mirror_on === true,
     updatedAt: text(row.updated_at),
   };
@@ -266,6 +270,52 @@ export async function fetchMyUsername(home: string, remote: string): Promise<str
   return username;
 }
 
+/** 实例与实践集 URL 路径段的唯一拼法（2026-12-01 匿名三段起）：实名两段
+ *  `<owner>/<name>`，匿名三段 `anonymous/<name>/<seq>`（给了 seq 即匿名形）。
+ *  段内 encodeURIComponent（实践集名可中文）。旧版 hub 不认三段路径（404）。 */
+export function hubRefPath(owner: string, name: string, seq?: number): string {
+  return seq !== undefined
+    ? `anonymous/${encodeURIComponent(name)}/${seq}`
+    : `${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
+}
+
+/** `anonymous/<名>/<序号>` 三段 ref 的解析（PATCH 应答等处取匿名地址用）；不合法 → null */
+export function parseAnonymousRef(v: unknown): { name: string; seq: number } | null {
+  if (typeof v !== 'string') return null;
+  const m = /^anonymous\/([^/]+)\/(\d+)$/.exec(v);
+  return m !== null ? { name: m[1]!, seq: Number(m[2]) } : null;
+}
+
+/** 出处登记（hub 的 source 对象）：这份内容在 hub 上现存最早的公开（或匿名）登记所在的实践；
+ *  与观察者无关。source 缺键 / null / 字段残缺一律按 null（= hub 上没有公开登记）——
+ *  旧版 hub 不给这个键，同样按没有。 */
+export interface PopSourceRow {
+  ref: string;
+  owner: string;
+  name: string;
+  published_at: string | null;
+}
+
+function sourceRow(v: unknown): PopSourceRow | null {
+  if (typeof v !== 'object' || v === null) return null;
+  const raw = v as Record<string, unknown>;
+  const ref = text(raw.ref);
+  const owner = text(raw.owner);
+  const name = text(raw.name);
+  return ref !== null && owner !== null && name !== null
+    ? { ref, owner, name, published_at: text(raw.published_at) }
+    : null;
+}
+
+/** GET /api/v1/pop/source/<hash>：按内容哈希查出处登记（`practi source` 用）。
+ *  404 = hub 上读不到那份文档（不存在/不可读），以 HubApiError(status 404) 抛出。 */
+export async function fetchPopSource(dataDir: string, remote: string, hash: string): Promise<{ hash: string; source: PopSourceRow | null }> {
+  const res = await authedFetch(dataDir, remote, `/api/v1/pop/source/${encodeURIComponent(hash)}`);
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body));
+  return { hash: text(body.hash) ?? hash, source: sourceRow(body.source) };
+}
+
 /** hub 端点一律要 `sha256:` 全形 root_hash；CLI 面子统一接受裸 64-hex 自动补前缀。
  *  前缀短哈希这里不猜——直传端点的命令没法可靠解析任意公开文档的前缀，
  *  宁要全哈希也不要猜错。返回 null = 不是全哈希。 */
@@ -286,12 +336,13 @@ export async function fetchRemoteDoc(
   remote: string,
   owner: string,
   name: string,
+  seq: number | undefined,
   ref: string
 ): Promise<{ rootHash: string; status: string }> {
   const res = await authedFetch(
     home,
     remote,
-    `/api/v1/instances/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/revisions/${encodeURIComponent(ref)}`
+    `/api/v1/instances/${hubRefPath(owner, name, seq)}/revisions/${encodeURIComponent(ref)}`
   );
   const body = (await res.json().catch(() => ({}))) as {
     document?: unknown;
@@ -326,7 +377,8 @@ export async function fetchRemoteDoc(
  *  fork 字段时同样按 null。upstream=上游地址（对观察者不可见时 null） */
 export interface DirectForkInfo {
   upstream_available: boolean;
-  upstream: { owner: string; name: string } | null;
+  /** 上游的引用串（匿名上游是三段 anonymous/<name>/<seq>）；旧版 hub 没给时缺省 */
+  upstream: { owner: string; name: string; ref?: string } | null;
   mirror_on: boolean;
   upstream_lost: boolean;
   can_mirror: boolean;
@@ -334,6 +386,8 @@ export interface DirectForkInfo {
 
 export interface DirectInstanceView {
   name: string;
+  /** 引用串：实名 `<owner>/<name>`、匿名 `anonymous/<name>/<seq>`（行缺失时回落地址段） */
+  ref: string;
   description: string | null;
   visibility: string;
   /** 被改进实践的根哈希（refines 边）；null=无 */
@@ -377,13 +431,14 @@ export async function fetchDirectInstance(
   remote: string,
   owner: string,
   name: string,
+  seq: number | undefined,
   branch?: string
 ): Promise<DirectInstanceView> {
   const q = branch !== undefined ? `?branch=${encodeURIComponent(branch)}` : '';
   const res = await authedFetch(
     dataDir,
     remote,
-    `/api/v1/instances/${encodeURIComponent(owner)}/${encodeURIComponent(name)}${q}`
+    `/api/v1/instances/${hubRefPath(owner, name, seq)}${q}`
   );
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body));
@@ -393,18 +448,24 @@ export async function fetchDirectInstance(
   const upRaw = forkRaw !== null && typeof forkRaw.upstream === 'object' && forkRaw.upstream !== null ? (forkRaw.upstream as Record<string, unknown>) : null;
   const upOwner = upRaw !== null ? text(upRaw.owner) : null;
   const upName = upRaw !== null ? text(upRaw.name) : null;
+  const upRef = upRaw !== null ? text(upRaw.ref) : null;
   const fork: DirectForkInfo | null =
     forkRaw === null
       ? null
       : {
           upstream_available: forkRaw.upstream_available === true,
-          upstream: upOwner !== null && upName !== null ? { owner: upOwner, name: upName } : null,
+          upstream:
+            upOwner !== null && upName !== null
+              ? { owner: upOwner, name: upName, ...(upRef !== null ? { ref: upRef } : {}) }
+              : null,
           mirror_on: forkRaw.mirror_on === true,
           upstream_lost: forkRaw.upstream_lost === true,
           can_mirror: forkRaw.can_mirror === true,
         };
+  const viewName = text(body.name) ?? name;
   return {
-    name: text(body.name) ?? name,
+    name: viewName,
+    ref: text(body.ref) ?? hubRefPath(owner, viewName, seq),
     description: text(body.description),
     visibility: text(body.visibility) ?? 'PRIVATE',
     refines: text(body.refines),
@@ -434,18 +495,22 @@ export async function fetchDirectInstance(
 }
 
 /** GET 单修订（show 直读）：返回展开过的完整文档。哈希验算在调用方（show 要先
- *  parseDocument 再对根，两步并一步就不重复解析了）。 */
+ *  parseDocument 再对根，两步并一步就不重复解析了）。withSource 路径带 `?source=1`、
+ *  应答多带出处登记 `source`（hub 侧多几次数组库查询——只有 show 用，clone/pull 不带）；
+ *  旧版 hub 不认这个查询串也不给这个键，按 null。 */
 export async function fetchDirectRevision(
   dataDir: string,
   remote: string,
   owner: string,
   name: string,
-  hash: string
-): Promise<{ root_hash: string; document: unknown; status: string }> {
+  seq: number | undefined,
+  hash: string,
+  opts?: { withSource?: boolean }
+): Promise<{ root_hash: string; document: unknown; status: string; source: PopSourceRow | null }> {
   const res = await authedFetch(
     dataDir,
     remote,
-    `/api/v1/instances/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/revisions/${encodeURIComponent(hash)}`
+    `/api/v1/instances/${hubRefPath(owner, name, seq)}/revisions/${encodeURIComponent(hash)}${opts?.withSource === true ? '?source=1' : ''}`
   );
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body));
@@ -456,21 +521,23 @@ export async function fetchDirectRevision(
     root_hash: text(body.root_hash) ?? hash,
     document: body.document,
     status: text(body.status) ?? 'PRIVATE',
+    source: sourceRow(body.source),
   };
 }
 
-/** PATCH 实例元数据（set）：body 只带调用方给的字段 */
+/** PATCH 实例元数据（set / visibility）：body 只带调用方给的字段 */
 export async function patchInstanceMetadata(
   dataDir: string,
   remote: string,
   owner: string,
   name: string,
+  seq: number | undefined,
   patch: Record<string, unknown>
 ): Promise<Record<string, unknown>> {
   const res = await authedFetch(
     dataDir,
     remote,
-    `/api/v1/instances/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`,
+    `/api/v1/instances/${hubRefPath(owner, name, seq)}`,
     {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },
@@ -482,17 +549,18 @@ export async function patchInstanceMetadata(
   return body;
 }
 
-/** POST fork：把上游的公开版本复制成自己名下的实例（hub 的 ForkResult 原样返回） */
+/** POST fork：把上游的公开版本复制成自己名下的实例（hub 的 ForkResult 原样返回；
+ *  forked_from.ref 旧版 hub 不给——可选） */
 export interface ForkResult {
   id: string;
   name: string;
   visibility: string;
   owner: string;
-  forked_from: { owner: string; name: string };
+  forked_from: { owner: string; name: string; ref?: string };
   mirror: boolean;
 }
 
-/** POST /api/v1/instances/{owner}/{name}/forks：fork 一个实践到自己名下。
+/** POST /api/v1/instances/<ref 路径>/forks：fork 一个实践到自己名下。
  *  body 只带调用方给的字段（name/visibility/mirror 都可省——缺省由 hub 决定：
  *  名字沿用上游、可见性跟随上游、mirror=false）。 */
 export async function forkInstanceOnHub(
@@ -500,6 +568,7 @@ export async function forkInstanceOnHub(
   remote: string,
   owner: string,
   name: string,
+  seq: number | undefined,
   body: { name?: string; visibility?: 'PRIVATE' | 'PUBLIC'; mirror?: boolean }
 ): Promise<ForkResult> {
   const payload: Record<string, unknown> = {};
@@ -509,7 +578,7 @@ export async function forkInstanceOnHub(
   const res = await authedFetch(
     dataDir,
     remote,
-    `/api/v1/instances/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/forks`,
+    `/api/v1/instances/${hubRefPath(owner, name, seq)}/forks`,
     {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -537,6 +606,8 @@ export interface CollectionListItem {
 export interface CollectionItemInstance {
   owner: string;
   name: string;
+  /** 引用串：实名 `<owner>/<name>`、匿名 `anonymous/<name>/<seq>`（行缺失时回落 owner/name） */
+  ref: string;
   visibility: string;
   isFork: boolean;
   mirror: boolean;
@@ -553,6 +624,8 @@ export interface CollectionItem {
 
 export interface CollectionView {
   name: string;
+  /** 引用串：实名 `<owner>/<name>`、匿名 `anonymous/<name>/<seq>`（行缺失时回落 owner/name） */
+  ref: string;
   description: string | null;
   visibility: string;
   owner: string;
@@ -610,14 +683,15 @@ export async function fetchAccountCollections(remote: string, owner: string): Pr
   return collectionList(body);
 }
 
-/** GET /api/v1/collections/{owner}/{name}：单个实践集视图（公开任何人可读，私密仅 owner）。
- *  405、或 404 但应答体不是带 E_COLLECTION_NOT_FOUND 码的 JSON → 旧版 hub 没有这个端点，
- *  抛 CollectionUnsupportedError；其余非 2xx 抛 HubApiError（同 fetchDirectInstance 的写法）。 */
-export async function fetchCollection(dataDir: string, remote: string, owner: string, name: string): Promise<CollectionView> {
+/** GET /api/v1/collections/<ref 路径>：单个实践集视图（公开任何人可读，匿名集匿名可读，
+ *  私密仅 owner）。405、或 404 但应答体不是带 E_COLLECTION_NOT_FOUND 码的 JSON → 旧版 hub
+ *  没有这个端点，抛 CollectionUnsupportedError；其余非 2xx 抛 HubApiError（同
+ *  fetchDirectInstance 的写法）。 */
+export async function fetchCollection(dataDir: string, remote: string, owner: string, name: string, seq?: number): Promise<CollectionView> {
   const res = await authedFetch(
     dataDir,
     remote,
-    `/api/v1/collections/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`
+    `/api/v1/collections/${hubRefPath(owner, name, seq)}`
   );
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   const code = text(body.code);
@@ -639,6 +713,7 @@ export async function fetchCollection(dataDir: string, remote: string, owner: st
         ? {
             owner: instOwner,
             name: instName,
+            ref: text(raw.ref) ?? `${instOwner}/${instName}`,
             visibility: text(raw.visibility) ?? 'PRIVATE',
             isFork: raw.is_fork === true,
             mirror: raw.mirror_on === true,
@@ -655,8 +730,10 @@ export async function fetchCollection(dataDir: string, remote: string, owner: st
   });
   const ownerAccount =
     typeof body.owner === 'object' && body.owner !== null ? text((body.owner as Record<string, unknown>).account) : null;
+  const viewName = text(body.name) ?? name;
   return {
-    name: text(body.name) ?? name,
+    name: viewName,
+    ref: text(body.ref) ?? `${ownerAccount ?? owner}/${viewName}`,
     description: text(body.description),
     visibility: text(body.visibility) ?? 'PRIVATE',
     owner: ownerAccount ?? owner,

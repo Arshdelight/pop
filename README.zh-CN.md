@@ -137,6 +137,8 @@ npm install -g @arshdelight/practi
                                    副本，可以改）；--private 让副本保持私密，
                                    --mirror 改为跟随上游的公开版本，--clone 顺手
                                    克隆成本地文件夹
+  practi source <hash> [--json]    查这份内容在 hub 上最早登记在哪个实践里
+                                   （出处；全哈希——裸 64-hex 即可，前缀不行）
 
 实践文件夹内
   practi show <hash> [--json] [--doc]   查看一个版本节点（hash 前缀即可）
@@ -178,7 +180,7 @@ npm install -g @arshdelight/practi
                                 新建实践集（默认私密；名字可以是中文）
   practi collection show <[owner/]name> [--json]
                                 一个实践集与它的条目（按顺序）
-  practi collection set <[owner/]name> [--name <n>] [--description <text>] [--public|--private]
+  practi collection set <[owner/]name> [--name <n>] [--description <text>] [--public|--private|--anonymous]
                                 改名、改描述、切换可见性
   practi collection delete <[owner/]name> --yes
                                 删除实践集——里面的实践保留
@@ -192,8 +194,9 @@ npm install -g @arshdelight/practi
   practi notifications [-n N] [--since D] [--until D] [--json]
                                 hub 信箱（最近 N 条，或 since/until 时间段；
                                 YYYY-MM-DD 或 ISO 日期时间）
-  practi visibility <owner>/<name> public|private
-                                把实例设为公开，或退回私有；还没审过的版本
+  practi visibility <owner>/<name> public|private|anonymous
+                                把实例设为公开、退回私有，或把账号藏到实例的
+                                匿名地址后面（需要头版本已过审）；还没审过的版本
                                 在通过审核前对他人不可见
   practi appeal submit <owner>/<name> --root <hash> --reason <text> | list <owner>/<name>
                                 为被拒版本提交申诉 / 列出你的申诉

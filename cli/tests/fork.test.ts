@@ -162,10 +162,11 @@ beforeAll(async () => {
       respond(res, 200, { results: rows });
       return;
     }
-    const forkMatch = /^\/api\/v1\/instances\/([^/]+)\/([^/]+)\/forks$/.exec(p);
+    const forkMatch = /^\/api\/v1\/instances\/([^/]+)\/([^/]+?)(?:\/(\d+))?\/forks$/.exec(p);
     if (forkMatch && req.method === 'POST') {
       const owner = decodeURIComponent(forkMatch[1]);
       const name = decodeURIComponent(forkMatch[2]);
+      const seq = forkMatch[3] !== undefined ? Number(forkMatch[3]) : undefined;
       forkPosts.push({ owner, name, body });
       // 上游不存在、或是他人的私密实例 → 同一个 404（不区分）；存在性判定先于「是不是自己的」
       const upstream = instances.get(`${owner}/${name}`);
@@ -206,7 +207,11 @@ beforeAll(async () => {
         name: createdName,
         visibility: created.visibility,
         owner: ME,
-        forked_from: { owner: upstream.owner, name: upstream.name },
+        forked_from: {
+          owner: upstream.owner,
+          name: upstream.name,
+          ref: seq !== undefined ? `anonymous/${upstream.name}/${seq}` : `${upstream.owner}/${upstream.name}`,
+        },
         mirror,
       });
       return;
@@ -413,6 +418,19 @@ describe('practi fork：POST /forks 的请求体与输出', () => {
     const r = await pop(anon, ['fork', 'alice/deploy']);
     expect(r.code).toBe(1);
     expect(r.stderr).toMatch(/not logged in/);
+  });
+
+  it('fork 匿名上游（三段地址）：请求路径三段、forked 行用 forked_from.ref 的匿名 ref', async () => {
+    resetHub();
+    seedUpstream({ name: 'origin', owner: 'anonymous' });
+    const home = await hubHome();
+    const r = await pop(home, ['fork', 'anonymous/origin/2']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(forkPosts).toHaveLength(1);
+    expect(forkPosts[0]!.owner).toBe('anonymous');
+    expect(forkPosts[0]!.name).toBe('origin');
+    expect(r.stdout).toContain('forked:  anonymous/origin/2 → tester/origin  (public)');
+    expect(r.stdout).toContain('`practi clone origin`');
   });
 });
 

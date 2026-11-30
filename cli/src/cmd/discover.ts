@@ -12,7 +12,11 @@ import { fetchAccountPractices, fetchMyInstances, fetchPublicInstances, type Rem
 const CLONE_HINT = 'get one down with `practi clone <owner>/<name>`';
 const LOGIN_NOTE = '(log in with `practi login` to include your own practices)';
 
-const key = (r: RemoteInstance): string => `${r.owner}/${r.name}`;
+/** 行地址一律用 ref：实名 `<owner>/<name>`、匿名 `anonymous/<name>/<seq>`（clone 的地址） */
+const key = (r: RemoteInstance): string => r.ref;
+
+/** 表格「name」列的地址：匿名实例打它的匿名 ref（只写名字丢了序号，没法 clone） */
+const label = (r: RemoteInstance): string => (r.owner === 'anonymous' ? r.ref : r.name);
 
 function clip(s: string, max: number): string {
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
@@ -28,6 +32,7 @@ function jsonRow(r: RemoteInstance, withFork = true): Record<string, unknown> {
   const row: Record<string, unknown> = {
     owner: r.owner,
     name: r.name,
+    ref: r.ref,
     visibility: r.visibility,
     title: r.title,
     description: r.excerpt,
@@ -44,7 +49,7 @@ function jsonRow(r: RemoteInstance, withFork = true): Record<string, unknown> {
 
 /** ls --remote 表格行末的 fork/mirror 标记；非 fork 一个字符都不加 */
 function forkTag(r: RemoteInstance): string {
-  const up = r.forkedFrom !== null ? `${r.forkedFrom.owner}/${r.forkedFrom.name}` : null;
+  const up = r.forkedFrom !== null ? r.forkedFrom.ref : null;
   if (r.mirror) return up !== null ? `  (mirror of ${up})` : '  (mirror — upstream unavailable)';
   if (r.isFork) return up !== null ? `  (fork of ${up})` : '  (fork — upstream unavailable)';
   return '';
@@ -76,11 +81,11 @@ export async function runLsRemote(opts: LsRemoteOpts): Promise<number> {
     console.log('no practices on the hub yet — `practi push` inside a practice folder creates one');
     return 0;
   }
-  const nameW = Math.min(Math.max(...rows.map((r) => r.name.length), 4), 40);
+  const nameW = Math.min(Math.max(...rows.map((r) => label(r).length), 4), 40);
   console.log(`${'name'.padEnd(nameW)}  visibility  revs  updated     head`);
   for (const r of rows) {
     console.log(
-      `${r.name.padEnd(nameW)}  ${r.visibility.toLowerCase().padEnd(10)}  ${String(r.revisions).padStart(4)}  ${day(r.updatedAt)}  ${clip(r.title ?? '(no revision yet)', 80)}${forkTag(r)}`
+      `${label(r).padEnd(nameW)}  ${r.visibility.toLowerCase().padEnd(10)}  ${String(r.revisions).padStart(4)}  ${day(r.updatedAt)}  ${clip(r.title ?? '(no revision yet)', 80)}${forkTag(r)}`
     );
   }
   console.log(`\n${rows.length} practice(s) on the hub as ${rows[0].owner} — get one down with \`practi clone <name>\``);

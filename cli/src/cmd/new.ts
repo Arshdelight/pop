@@ -4,7 +4,7 @@ import { createRepo, saveChain } from '../practice.js';
 import { printQualityHints } from '../quality.js';
 import { shortHash } from '../render.js';
 import { defaultDataDir, remoteUrl } from '../state.js';
-import { authedFetch, fetchMyUsername, hubErrorMessage } from '../client.js';
+import { authedFetch, fetchMyUsername, hubErrorMessage, hubRefPath } from '../client.js';
 import { stageRemoteDoc } from './commit.js';
 import { subtreeFiles } from '../workspace.js';
 
@@ -123,7 +123,7 @@ async function newOnHub(name: string, file: string, messageOpt: string | undefin
     const owner = mkBody.owner;
     const address = `${owner}/${name}`;
 
-    const res = await authedFetch(dataDir, remote, `/api/v1/instances/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/branches/main/revisions`, {
+    const res = await authedFetch(dataDir, remote, `/api/v1/instances/${hubRefPath(owner, name)}/branches/main/revisions`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ document, message, parent_hash: null }),

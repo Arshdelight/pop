@@ -1,8 +1,10 @@
-import { authedFetch, fetchRemoteDoc } from './client.js';
+import { authedFetch, fetchRemoteDoc, hubRefPath } from './client.js';
 
-/** 实例在 hub 侧的链上视图（GET /api/v1/instances/{o}/{n}?branch= 的 CLI 侧子集） */
+/** 实例在 hub 侧的链上视图（GET /api/v1/instances/<ref 路径>?branch= 的 CLI 侧子集） */
 export interface InstanceChainView {
   name: string;
+  /** 引用串：实名 `<owner>/<name>`、匿名 `anonymous/<name>/<seq>`（行缺失时回落地址段） */
+  ref: string;
   visibility: string;
   branch: string;
   /** 当前支 tip（null=尚无版本） */
@@ -11,22 +13,24 @@ export interface InstanceChainView {
   revisions: { seq: number; root_hash: string; missing: boolean }[];
 }
 
-/** GET 实例链视图（clone/pull 共用的口径） */
+/** GET 实例链视图（clone/pull 共用的口径）。seq 给了即匿名三段地址 */
 export async function fetchInstanceChain(
   dataDir: string,
   remote: string,
   owner: string,
   name: string,
+  seq: number | undefined,
   branch?: string
 ): Promise<InstanceChainView> {
   const q = branch !== undefined ? `?branch=${encodeURIComponent(branch)}` : '';
   const res = await authedFetch(
     dataDir,
     remote,
-    `/api/v1/instances/${encodeURIComponent(owner)}/${encodeURIComponent(name)}${q}`
+    `/api/v1/instances/${hubRefPath(owner, name, seq)}${q}`
   );
   const body = (await res.json().catch(() => ({}))) as {
     name?: string;
+    ref?: string;
     visibility?: string;
     branch?: string;
     branch_head_hash?: string | null;
@@ -38,8 +42,10 @@ export async function fetchInstanceChain(
     const detail = typeof body.message === 'string' ? body.message : typeof body.error === 'string' ? body.error : `HTTP ${res.status}`;
     throw new Error(detail);
   }
+  const viewName = body.name ?? name;
   return {
-    name: body.name ?? name,
+    name: viewName,
+    ref: typeof body.ref === 'string' && body.ref !== '' ? body.ref : hubRefPath(owner, viewName, seq),
     visibility: body.visibility ?? 'PRIVATE',
     branch: body.branch ?? branch ?? 'main',
     head: typeof body.branch_head_hash === 'string' ? body.branch_head_hash : null,
@@ -69,6 +75,7 @@ export async function syncInstanceObjects(
   remote: string,
   owner: string,
   name: string,
+  seq: number | undefined,
   view: InstanceChainView,
   hasObject: (hash: string) => boolean
 ): Promise<SyncResult> {
@@ -82,7 +89,7 @@ export async function syncInstanceObjects(
     }
     if (hasObject(rev.root_hash)) continue;
     try {
-      await fetchRemoteDoc(home, poolDir, remote, owner, name, rev.root_hash);
+      await fetchRemoteDoc(home, poolDir, remote, owner, name, seq, rev.root_hash);
       fetched++;
     } catch (e) {
       console.error(`pull failed: ${(e as Error).message}`);

@@ -15,6 +15,8 @@ const ROOT = 'sha256:' + 'a'.repeat(64);
 let server: http.Server;
 let baseUrl: string;
 let last: { method: string; path: string; body: Record<string, unknown> } | null = null;
+/** 一次性失败：下一次 PATCH 实例回这个状态与体（visibility anonymous 的错误码路径用） */
+let nextPatchError: { status: number; body: Record<string, unknown> } | null = null;
 
 function respond(res: http.ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'content-type': 'application/json' });
@@ -84,7 +86,14 @@ beforeAll(async () => {
         return;
       }
       if (req.method === 'PATCH' && p === '/api/v1/instances/liz/thing') {
-        respond(res, 200, { ok: true });
+        if (nextPatchError !== null) {
+          const fail = nextPatchError;
+          nextPatchError = null;
+          respond(res, fail.status, fail.body);
+          return;
+        }
+        // 转匿名成功：hub 回实例视图（带三段 ref）——CLI 从中取匿名地址
+        respond(res, 200, last?.body?.visibility === 'ANONYMOUS' ? { ok: true, ref: 'anonymous/thing/7' } : { ok: true });
         return;
       }
       if (req.method === 'DELETE' && p === '/api/v1/instances/liz/thing') {
@@ -159,6 +168,48 @@ describe('visibility（实例可见性，pop#1）', () => {
   it('非法模式拒绝', async () => {
     const home = await hubHome();
     expect((await pop(home, ['visibility', 'liz/thing', 'draft'])).code).toBe(1);
+  });
+
+  it('anonymous：PATCH {visibility:"ANONYMOUS"} + 匿名地址行与作者身份提示', async () => {
+    const home = await hubHome();
+    const rs = await pop(home, ['visibility', 'liz/thing', 'anonymous']);
+    expect(rs.code, `stdout=${rs.stdout} stderr=${rs.stderr}`).toBe(0);
+    expect(last?.method).toBe('PATCH');
+    expect(last?.path).toBe('/api/v1/instances/liz/thing');
+    expect(last?.body).toMatchObject({ visibility: 'ANONYMOUS' });
+    expect(rs.stdout).toContain('visibility set to ANONYMOUS');
+    expect(rs.stdout).toContain(`anonymous address: anonymous/thing/7  (${baseUrl}/u/anonymous/thing/7)`);
+    expect(rs.stdout).toContain(
+      'your account is no longer shown; forks and collections will show you as the author if you make it public again.'
+    );
+  });
+
+  it('E_ANONYMOUS_ADDRESS_TAKEN：提示重试；E_HEAD_NOT_PUBLIC：提示先让头版本过审', async () => {
+    const home = await hubHome();
+    nextPatchError = { status: 409, body: { error: 'anonymous address taken', code: 'E_ANONYMOUS_ADDRESS_TAKEN' } };
+    const taken = await pop(home, ['visibility', 'liz/thing', 'anonymous']);
+    expect(taken.code).toBe(1);
+    expect(taken.stderr).toContain('error: that anonymous address is taken — run the command again (the hub assigns the next free number)');
+
+    nextPatchError = { status: 422, body: { error: 'head not public', code: 'E_HEAD_NOT_PUBLIC' } };
+    const head = await pop(home, ['visibility', 'liz/thing', 'anonymous']);
+    expect(head.code).toBe(1);
+    expect(head.stderr).toContain(
+      'error: the head version of liz/thing has not passed review yet — a practice needs an approved head version to go anonymous; make it public and let the head through review first'
+    );
+  });
+
+  it('匿名地址不是合法目标（三段与两段都拒）：usage + 零请求', async () => {
+    const home = await hubHome();
+    last = null;
+    const threePart = await pop(home, ['visibility', 'anonymous/thing/7', 'anonymous']);
+    expect(threePart.code).toBe(1);
+    expect(threePart.stderr).toContain('usage: practi visibility');
+
+    const twoPart = await pop(home, ['visibility', 'anonymous/thing', 'anonymous']);
+    expect(twoPart.code).toBe(1);
+    expect(twoPart.stderr).toContain('usage: practi visibility');
+    expect(last).toBeNull();
   });
 });
 

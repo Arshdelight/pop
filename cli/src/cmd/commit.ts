@@ -6,9 +6,9 @@ import { appendChainCommit, chainHead, openPool, resolveRepo, saveChain, type Ch
 import { printQualityHints } from '../quality.js';
 import { shortHash } from '../render.js';
 import { defaultDataDir, remoteUrl } from '../state.js';
-import { authedFetch, fetchDirectInstance, HubApiError, hubErrorMessage, normalizeHashRef, type DirectInstanceView } from '../client.js';
+import { authedFetch, fetchDirectInstance, hubRefPath, HubApiError, hubErrorMessage, normalizeHashRef, type DirectInstanceView } from '../client.js';
 import { missingBlobsOf, stripAttachmentUrls } from './push.js';
-import { parseCloneRef } from './clone.js';
+import { cloneRefString, parseCloneRef } from './clone.js';
 import { mirrorStoppedNote } from './fork.js';
 import { subtreeFiles } from '../workspace.js';
 
@@ -205,10 +205,10 @@ async function commitRemote(opts: CommitOpts): Promise<number> {
     return 1;
   }
   const { owner, name } = parsed;
-  const address = `${owner}/${name}`;
+  const address = cloneRefString(parsed);
   const dataDir = opts.dataDir ?? defaultDataDir();
   const remote = remoteUrl(dataDir);
-  const base = `/api/v1/instances/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
+  const base = `/api/v1/instances/${hubRefPath(owner, name, parsed.seq)}`;
 
   const staged = stageRemoteDoc(opts.file);
   if (staged === null) return 1;
@@ -219,7 +219,7 @@ async function commitRemote(opts: CommitOpts): Promise<number> {
     // 实例视图；支不存在先建支再取（与本地 push 首推自动建支一致）
     let view: DirectInstanceView;
     try {
-      view = await fetchDirectInstance(dataDir, remote, owner, name, parsed.branch);
+      view = await fetchDirectInstance(dataDir, remote, owner, name, parsed.seq, parsed.branch);
     } catch (e) {
       if (e instanceof HubApiError && e.code === 'E_INSTANCE_NOT_FOUND') {
         console.error(`error: ${address} does not exist on the hub yet — create it with \`practi new ${name} --file <path|->\``);
@@ -236,7 +236,7 @@ async function commitRemote(opts: CommitOpts): Promise<number> {
         console.error(`error: creating branch "${parsed.branch}" on the hub — ${hubErrorMessage(mk.status, mkBody)}`);
         return 1;
       }
-      view = await fetchDirectInstance(dataDir, remote, owner, name, parsed.branch);
+      view = await fetchDirectInstance(dataDir, remote, owner, name, parsed.seq, parsed.branch);
     }
     const branch = view.branch;
     const ref = `${address}@${branch}`;
@@ -332,12 +332,12 @@ async function commitRemote(opts: CommitOpts): Promise<number> {
       const branchTable: Record<string, string | null> = { [branch]: root };
       for (const b of view.branches) {
         if (b.name === branch) continue;
-        const bv = await fetchDirectInstance(dataDir, remote, owner, name, b.name);
+        const bv = await fetchDirectInstance(dataDir, remote, owner, name, parsed.seq, b.name);
         addHistory(bv.revisions);
         branchTable[b.name] = b.head_hash === head ? headRev.parent_hash : b.head_hash;
       }
       // 复查支头：准备期间被别人动过就中止（防止替换掉别人刚推的版本），零写请求
-      const recheck = await fetchDirectInstance(dataDir, remote, owner, name, branch);
+      const recheck = await fetchDirectInstance(dataDir, remote, owner, name, parsed.seq, branch);
       if (recheck.branch_head_hash !== head) {
         console.error(
           `error: the head of ${ref} moved while this document was being prepared (now ` +

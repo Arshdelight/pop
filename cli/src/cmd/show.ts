@@ -74,7 +74,7 @@ async function showRemote(opts: ShowOpts): Promise<number> {
   }
   const dataDir = opts.dataDir ?? defaultDataDir();
   const remote = remoteUrl(dataDir);
-  const view = await fetchDirectInstance(dataDir, remote, parsed.owner, parsed.name, parsed.branch);
+  const view = await fetchDirectInstance(dataDir, remote, parsed.owner, parsed.name, parsed.seq, parsed.branch);
 
   // 定位要显示的修订：--rev（vN / 完整哈希 / 前缀）或支头
   let hash: string | null = null;
@@ -119,12 +119,16 @@ async function showRemote(opts: ShowOpts): Promise<number> {
     rev = view.revisions.find((r) => r.root_hash === hash) ?? null;
   }
 
-  const fetched = await fetchDirectRevision(dataDir, remote, parsed.owner, parsed.name, hash);
+  const fetched = await fetchDirectRevision(dataDir, remote, parsed.owner, parsed.name, parsed.seq, hash, { withSource: true });
   const doc = parseDocument(fetched.document);
   if (doc.rootHash !== hash) {
     console.error(`error: ${hash} — hash mismatch: the document the hub returned hashes to ${doc.rootHash} (refusing to render)`);
     return 1;
   }
+  // 出处（hub 的 source 登记）：source.ref 等于这个实践自己的 ref = 内容最初就登记在这里，
+  // 不打；否则正文前打一行出处（--json 并进输出对象，没有就 null）
+  const source =
+    fetched.source !== null && fetched.source.ref !== view.ref ? fetched.source : null;
 
   if (opts.doc) {
     // 支头给提交基准（写入门的 --base vN），旧版说明它不是头；不在可见列表里的版本
@@ -139,12 +143,16 @@ async function showRemote(opts: ShowOpts): Promise<number> {
     console.log(JSON.stringify(exportSubtree(doc.root, doc.nodeHashes), null, 2));
     return 0;
   }
-  return renderNode(hash, doc.nodeHashes, opts);
+  if (source !== null && !opts.json) {
+    console.log(`source:  ${source.owner}/${source.name}  (${source.ref})`);
+  }
+  return renderNode(hash, doc.nodeHashes, opts, { source: fetched.source });
 }
 
 /** 本地与远程共用的渲染出口：聚合视图（默认）、--json 机器视图、--doc 文档形态。
- *  nodes 是纯数据（本地=池索引，远程=parseDocument 的 nodeHashes），渲染不落盘。 */
-function renderNode(hash: string, nodes: Map<string, PNode>, opts: ShowOpts): number {
+ *  nodes 是纯数据（本地=池索引，远程=parseDocument 的 nodeHashes），渲染不落盘。
+ *  extraJson 只由远程模式给（--json 时并入输出对象，如出处 source）。 */
+function renderNode(hash: string, nodes: Map<string, PNode>, opts: ShowOpts, extraJson?: Record<string, unknown>): number {
   const node = nodes.get(hash)!;
 
   if (opts.doc) {
@@ -158,7 +166,7 @@ function renderNode(hash: string, nodes: Map<string, PNode>, opts: ShowOpts): nu
   // 人类文本在尾部追加 E_MISSING 块，退出码 1；--json 由消费方读 view.missing 自行处置
   const code = view.missing !== undefined ? 1 : 0;
   if (opts.json) {
-    console.log(JSON.stringify(view, null, 2));
+    console.log(JSON.stringify(extraJson !== undefined ? { ...view, ...extraJson } : view, null, 2));
     return code;
   }
 
