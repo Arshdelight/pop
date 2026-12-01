@@ -191,6 +191,23 @@ npm install -g @arshdelight/practi
   practi collection move <[owner/]collection> <[owner/]practice|#N> --to <N>
                                 移除条目 / 把条目移到第 N 位（#N = 条目在
                                 `collection show` 里的序号）
+  practi stack ls [--open|--closed] [--json]
+                                你的学习栈——记录学习与实践过程的完全私有的
+                                笔记本（需要 practihub v0.2.40 及以上）
+  practi stack new <name>       新建学习栈（closed 同名再建等于重开）
+  practi stack record <stack> [<file>|--file <path>|-] [--image <path>]...
+                                追加一条记录——正文来自文件或 stdin；--image
+                                上传截图并把 sha256 引用追加到正文
+  practi stack show <stack> [--json]
+                                整个栈，条目按序
+  practi stack edit <stack> #N [<file>|--file <path>|-]
+  practi stack rm-entry <stack> #N
+                                改写 / 删除一条记录（#N = 条目在 `stack show`
+                                里的序号）
+  practi stack close <stack> | practi stack reopen <stack>
+                                关掉记完的栈 / 日后重开
+  practi stack rm <stack> --yes
+                                删除栈及其条目（附件随之释放）
   practi notifications [-n N] [--since D] [--until D] [--json]
                                 hub 信箱（最近 N 条，或 since/until 时间段；
                                 YYYY-MM-DD 或 ISO 日期时间）
@@ -215,7 +232,7 @@ npm install -g @arshdelight/practi
 
 随 pops 登记簿退役的命令（2026-10-20）：`edit` `list` `remove` `claim` `unclaim` `publish` `fetch` `repair` `migrate` `instance` `practice`——各自会打印去向（`ls` 于 2026-11-18 以文件夹模型语义回归：跨实践概览）。`init` / `config` 于 2026-11-27 并入 `practi me`：hub 命令默认连 practihub.com，登录时配置家按需自建。
 
-一个实践文件夹对应 hub 上的一个**实例**——单 owner、GitHub 式的仓库，容纳一份 POP 的演进链与分支。`practi push` 在首次推送时在 hub 上创建它，`practi clone` 把整条链拉下来成为文件夹，`ls --remote` / `search --remote` 负责找到要克隆什么。内容寻址不受影响：hub 用同一份 SDK 在服务端重新推导哈希。`practi fork <owner>/<name>` 把别人的公开实践复制到自己名下——可以改的副本，或用 `--mirror` 做成跟随上游公开版本的镜像（`practi set <owner>/<name> --mirror on|off` 切换；往里提交自己的第一个版本后镜像就停了）。`practi collection new|add|show|remove|move` 用来打理有序的实践清单：每个实践按原样收藏，或收藏成一份 fork／镜像。`practi ls --remote <owner>` 与 `practi collection ls <owner>` 用来浏览别人的公开实践与实践集。
+一个实践文件夹对应 hub 上的一个**实例**——单 owner、GitHub 式的仓库，容纳一份 POP 的演进链与分支。`practi push` 在首次推送时在 hub 上创建它，`practi clone` 把整条链拉下来成为文件夹，`ls --remote` / `search --remote` 负责找到要克隆什么。内容寻址不受影响：hub 用同一份 SDK 在服务端重新推导哈希。`practi fork <owner>/<name>` 把别人的公开实践复制到自己名下——可以改的副本，或用 `--mirror` 做成跟随上游公开版本的镜像（`practi set <owner>/<name> --mirror on|off` 切换；往里提交自己的第一个版本后镜像就停了）。`practi collection new|add|show|remove|move` 用来打理有序的实践清单：每个实践按原样收藏，或收藏成一份 fork／镜像。`practi stack new|record|show|close` 维护**学习栈**——记录你学习和实践过程的完全私有的笔记本，是实践长出来的苗圃。`practi ls --remote <owner>` 与 `practi collection ls <owner>` 用来浏览别人的公开实践与实践集。
 
 从源码运行：
 
