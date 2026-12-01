@@ -201,6 +201,24 @@ anywhere
   practi collection move <[owner/]collection> <[owner/]practice|#N> --to <N>
                                 remove an item / move it to position N (#N = the item's
                                 number in `collection show`)
+  practi stack ls [--open|--closed] [--json]
+                                your learning stacks — private notebooks of what you
+                                are learning and practising (needs practihub
+                                v0.2.40 or later)
+  practi stack new <name>       start a stack (creating a closed name reopens it)
+  practi stack record <stack> [<file>|--file <path>|-] [--image <path>]...
+                                append an entry — body from a file or stdin; --image
+                                uploads screenshots and appends their sha256 links
+  practi stack show <stack> [--json]
+                                the whole stack, entries in order
+  practi stack edit <stack> #N [<file>|--file <path>|-]
+  practi stack rm-entry <stack> #N
+                                rewrite / delete one entry (#N = its number in
+                                `stack show`)
+  practi stack close <stack> | practi stack reopen <stack>
+                                close a finished stack / reopen it later
+  practi stack rm <stack> --yes
+                                delete the stack and its entries (attachments freed)
   practi notifications [-n N] [--since D] [--until D] [--json]
                                 mailbox from the hub (recent N, or a since/until range;
                                 YYYY-MM-DD or ISO datetime)
@@ -227,7 +245,7 @@ anywhere
 
 Retired with the pops registry (2026-10-20): `edit` `list` `remove` `claim` `unclaim` `publish` `fetch` `repair` `migrate` `instance` `practice` — each prints where it went (`ls` returned 2026-11-18 with folder-model semantics: cross-practice overview). `init` / `config` retired 2026-11-27 into `practi me`: hub commands default to practihub.com and the config home builds itself on login.
 
-A practice folder maps one-to-one onto a hub **instance** — a single-owner, GitHub-like home for one POP's revision chain with branches. `practi push` births the hub copy on first push, `practi clone` brings a full chain down as a folder, and `ls --remote` / `search --remote` find what to clone. Content addressing is untouched: the hub re-derives hashes server-side with the same SDK. `practi fork <owner>/<name>` copies someone's public practice into your account — as an editable copy, or with `--mirror` as a mirror that follows the upstream's public versions (`practi set <owner>/<name> --mirror on|off` switches it; the first version you commit into it stops the mirroring). `practi collection new|add|show|remove|move` curates ordered lists of practices, collecting each as it is or as a fork / mirror. `practi ls --remote <owner>` and `practi collection ls <owner>` list another account's public practices and collections.
+A practice folder maps one-to-one onto a hub **instance** — a single-owner, GitHub-like home for one POP's revision chain with branches. `practi push` births the hub copy on first push, `practi clone` brings a full chain down as a folder, and `ls --remote` / `search --remote` find what to clone. Content addressing is untouched: the hub re-derives hashes server-side with the same SDK. `practi fork <owner>/<name>` copies someone's public practice into your account — as an editable copy, or with `--mirror` as a mirror that follows the upstream's public versions (`practi set <owner>/<name> --mirror on|off` switches it; the first version you commit into it stops the mirroring). `practi collection new|add|show|remove|move` curates ordered lists of practices, collecting each as it is or as a fork / mirror. `practi stack new|record|show|close` keep **learning stacks** — completely private notebooks of what you are learning and practising, the seedbed that practices grow out of. `practi ls --remote <owner>` and `practi collection ls <owner>` list another account's public practices and collections.
 
 From source:
 

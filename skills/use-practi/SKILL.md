@@ -403,6 +403,27 @@ practi collection move <[owner/]collection> <[owner/]practice|#N> --to <N>
                                            # #N = the item's number in `collection show`
 ```
 
+### Learning stacks
+
+A learning stack is a **completely private notebook** on the hub for recording how you learn and practise a topic as it happens (needs practihub v0.2.40 or later) — not reviewed, not searchable, visible to no one else. It is the seedbed that practices grow out of:
+
+```bash
+practi stack new <name>                  # start a stack (creating a closed name reopens it)
+practi stack record <stack> [<file>|--file <path>|-] [--image <path>]...
+                                         # append an entry while you work: body from a file
+                                         # or stdin; --image uploads screenshots (png/jpeg/
+                                         # webp/gif, ≤10MB each) and appends ![name](sha256:…)
+                                         # links to the body
+practi stack ls [--open|--closed] [--json]   # your stacks, open and closed sections
+practi stack show <stack> [--json]       # the whole stack; entries are numbered #N
+practi stack edit <stack> #N [<file>|-]  # rewrite one entry (numbers are never reused)
+practi stack rm-entry <stack> #N         # delete one entry
+practi stack close <stack> | practi stack reopen <stack>   # done with the topic / back at it
+practi stack rm <stack> --yes            # delete the stack and its entries
+```
+
+The loop: **record while you learn, harvest into practices**. When a recorded route has proved itself, `practi stack show <stack>` reads the full picture back — then follow "From a session to a practice" above to write it as a POP (`practi new` / `commit` / `push`, or improve an existing instance), and `practi stack close <stack>` when the topic is done. Limits: an entry holds at most 32KB (UTF-8); attachments draw from a 1GB per-user storage quota (`E_STORAGE_QUOTA` reports the used/limit bytes); 100 stack creations and 300 records a day.
+
 - **The commit is repository state, the document is a snapshot.** History lives in `chain.json` (local) and the hub instance's commit chain (remote) — never in the document.
 - **The read-edit-write loop, straight on the hub** — no local folder needed: `practi show <owner>/<name> --doc > x.json` (it hints the `--base` for that revision), edit `x.json`, then `practi commit <owner>/<name> --file x.json -m "…" --base vN`. `--base` is verified against the branch head before anything is sent: a mismatch refuses with zero requests — re-read with `show --doc` and redo the edit on the latest output (if someone else moved the head first, the hub says so with `E_HEAD_MOVED`, same advice). `--amend` replaces the head revision in place — older revisions stay readable, and without `-m` the original message is kept; other branches pointing at the old head move back to its parent. `--force` replaces the whole chain with the one document: **every earlier version becomes unreachable** (the hub reports how many it dropped) — only to discard history on purpose. Attachment bytes must reach the hub first (`practi blob add <owner>/<name> <file>`); a commit naming missing bytes is refused with the hashes to upload.
 - **The hub never changes the content.** Pushes are re-hashed server-side with the same SDK; visibility follows the instance (a PUBLIC instance's chain is readable by anyone, PRIVATE only by its owner); `practi visibility` switches it.
@@ -476,3 +497,4 @@ practi skill import <dir>                # replay a `practi skill export` direct
 - **Reproduce someone's practice** — `practi clone <owner>/<name>` → follow the working file (or `practi web`) → pin notes as you learn.
 - **Follow someone's practice** — `practi fork <owner>/<name> --mirror` (add `--clone` to keep a local copy). It tracks the upstream's public versions on its own; commit your own version only when you want to diverge — that stops the mirroring.
 - **Curate a collection** — `practi collection new <name>` → `practi collection add <name> <owner>/<name>` for each practice (`--fork` / `--mirror` when the collection must keep working if an original disappears) → `practi collection show <name>` to check the order → `practi collection move <name> <practice> --to <N>` to fix it.
+- **Keep a learning stack** — while exploring a topic, `practi stack new <name>` then `practi stack record <stack> [--image shot.png]` as you go (body from a file or stdin; completely private — no review, no search) → when a route works, `practi stack show <stack>` and turn its entries into a practice via "From a session to a practice" → `practi stack close <stack>`.

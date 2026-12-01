@@ -744,6 +744,135 @@ export async function fetchCollection(dataDir: string, remote: string, owner: st
   };
 }
 
+// ── 学习栈（stack，hub v0.2.40 起）读取面：完全私有的学习/实践笔记本 ──
+
+/** 学习栈一行（hub 的 StackView 原样，camelCase）。时间字段是 ISO 串，没有给 null */
+export interface StackSummary {
+  id: string;
+  name: string;
+  /** open | closed */
+  status: string;
+  closedAt: string | null;
+  entryCount: number;
+  lastEntryAt: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+/** 学习栈条目（hub 的 EntryView 原样）；seq 栈内自增，删除不回收 */
+export interface StackEntry {
+  id: string;
+  seq: number;
+  body: string;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+/** 旧版 hub：还没有学习栈的接口（v0.2.39 及更早） */
+export class StackUnsupportedError extends Error {}
+
+/** 学习栈端点会回的 E_ 码全集（2026-12-01 hub 侧核）：404/405 但码不在其中 = 路由不存在（旧版 hub） */
+const STACK_ERROR_CODES = new Set([
+  'E_STACK_NAME',
+  'E_STACK_DUPLICATE',
+  'E_STACK_NOT_FOUND',
+  'E_STACK_CLOSED',
+  'E_ENTRY_NOT_FOUND',
+  'E_ENTRY_BODY',
+  'E_BLOB_MISSING',
+  'E_STORAGE_QUOTA',
+  'E_ENTRY_QUOTA',
+  'E_STACK_CREATE_QUOTA',
+]);
+
+/** 旧版 hub 的判定：404/405 且无 E_ 码（或码不属于学习栈）。读路径抛 StackUnsupportedError，
+ *  写路径（cmd/stack.ts 的统一出口）按同口径提示 */
+export function stackHubUnsupported(status: number, body: Record<string, unknown>): boolean {
+  if (status !== 404 && status !== 405) return false;
+  const code = text(body.code);
+  return code === null || !STACK_ERROR_CODES.has(code);
+}
+
+function stackSummaryOf(r: Record<string, unknown>): StackSummary | null {
+  const id = text(r.id);
+  const name = text(r.name);
+  if (id === null || name === null) return null;
+  return {
+    id,
+    name,
+    status: text(r.status) ?? 'open',
+    closedAt: text(r.closedAt),
+    entryCount: typeof r.entryCount === 'number' ? r.entryCount : 0,
+    lastEntryAt: text(r.lastEntryAt),
+    createdAt: text(r.createdAt),
+    updatedAt: text(r.updatedAt),
+  };
+}
+
+function stackEntryOf(r: Record<string, unknown>): StackEntry | null {
+  const id = text(r.id);
+  if (id === null || typeof r.seq !== 'number') return null;
+  return {
+    id,
+    seq: r.seq,
+    body: typeof r.body === 'string' ? r.body : '',
+    createdAt: text(r.createdAt),
+    updatedAt: text(r.updatedAt),
+  };
+}
+
+function stackSections(body: Record<string, unknown>): { open: StackSummary[]; closed: StackSummary[] } {
+  const section = (v: unknown): StackSummary[] =>
+    (Array.isArray(v) ? (v as Record<string, unknown>[]) : []).flatMap((r) => {
+      const s = stackSummaryOf(r);
+      return s ? [s] : [];
+    });
+  return { open: section(body.open), closed: section(body.closed) };
+}
+
+/** GET /api/v1/stacks：自己的全部栈（open/closed 两段；排序 hub 已给好，原样透传）。
+ *  404/405 无 E_ 码 → StackUnsupportedError；其余非 2xx 抛 HubApiError */
+export async function fetchStacks(
+  dataDir: string,
+  remote: string
+): Promise<{ open: StackSummary[]; closed: StackSummary[] }> {
+  const res = await authedFetch(dataDir, remote, '/api/v1/stacks');
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    if (stackHubUnsupported(res.status, body)) {
+      throw new StackUnsupportedError(hubErrorMessage(res.status, body));
+    }
+    throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body));
+  }
+  return stackSections(body);
+}
+
+/** GET /api/v1/stacks/{name}：一个栈与它的条目（hub 按 seq 正序给出，这里再稳一手排序）。
+ *  栈名可中文——路径段一律 encodeURIComponent。别人的栈与不存在一律 404 E_STACK_NOT_FOUND */
+export async function fetchStack(
+  dataDir: string,
+  remote: string,
+  name: string
+): Promise<{ stack: StackSummary; entries: StackEntry[] }> {
+  const res = await authedFetch(dataDir, remote, `/api/v1/stacks/${encodeURIComponent(name)}`);
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    if (stackHubUnsupported(res.status, body)) {
+      throw new StackUnsupportedError(hubErrorMessage(res.status, body));
+    }
+    throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body));
+  }
+  const raw = typeof body.stack === 'object' && body.stack !== null ? (body.stack as Record<string, unknown>) : {};
+  const stack = stackSummaryOf(raw);
+  if (stack === null) throw new Error(`hub returned an unreadable stack view for "${name}"`);
+  const entries = (Array.isArray(body.entries) ? (body.entries as Record<string, unknown>[]) : []).flatMap((r) => {
+    const e = stackEntryOf(r);
+    return e ? [e] : [];
+  });
+  entries.sort((a, b) => a.seq - b.seq);
+  return { stack, entries };
+}
+
 // ── blob 通道（hub 扩展端点 /api/v1/blobs/{hash}，spec §5/§8；hub 2026-11-18 正门） ──
 
 /** 递归收集文档树全部附件 hash（action-only，practice 无附件表；ChildRef 子树的字节
