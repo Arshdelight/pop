@@ -202,21 +202,22 @@ anywhere
                                 remove an item / move it to position N (#N = the item's
                                 number in `collection show`)
   practi stack ls [--open|--closed] [--json]
-                                your learning stacks — private notebooks of what you
-                                are learning and practising (needs practihub
-                                v0.2.40 or later)
+                                your learning stacks — private notebooks of what you are
+                                learning and practising (needs practihub v0.2.40 or later)
   practi stack new <name>       start a stack (creating a closed name reopens it)
   practi stack record <stack> [<file>|--file <path>|-] [--image <path>]...
                                 append an entry — body from a file or stdin; --image
-                                uploads screenshots and appends their sha256 links
+                                uploads images as the entry's attachments (an entry
+                                may be images only; images need practihub v0.2.42+)
   practi stack show <stack> [--json]
-                                the whole stack, entries in order
-  practi stack edit <stack> #N [<file>|--file <path>|-]
+                                the whole stack, entries in order (#N numbers)
+  practi stack edit <stack> #N [<file>|--file <path>|-] [--image <path>]... [--clear-images]
+                                rewrite one entry (#N = its number in `stack show`);
+                                --image adds images, --clear-images drops them
   practi stack rm-entry <stack> #N
-                                rewrite / delete one entry (#N = its number in
-                                `stack show`)
+                                delete one entry
   practi stack close <stack> | practi stack reopen <stack>
-                                close a finished stack / reopen it later
+                                close a stack you are done with / reopen it later
   practi stack rm <stack> --yes
                                 delete the stack and its entries (attachments freed)
   practi notifications [-n N] [--since D] [--until D] [--json]

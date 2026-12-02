@@ -411,12 +411,15 @@ A learning stack is a **completely private notebook** on the hub for recording h
 practi stack new <name>                  # start a stack (creating a closed name reopens it)
 practi stack record <stack> [<file>|--file <path>|-] [--image <path>]...
                                          # append an entry while you work: body from a file
-                                         # or stdin; --image uploads screenshots (png/jpeg/
-                                         # webp/gif, ≤10MB each) and appends ![name](sha256:…)
-                                         # links to the body
+                                         # or stdin; --image uploads pictures as the entry's
+                                         # attachments (stored apart from the body; an entry
+                                         # may be images only; needs practihub v0.2.42+)
 practi stack ls [--open|--closed] [--json]   # your stacks, open and closed sections
-practi stack show <stack> [--json]       # the whole stack; entries are numbered #N
-practi stack edit <stack> #N [<file>|-]  # rewrite one entry (numbers are never reused)
+practi stack show <stack> [--json]       # the whole stack; entries are numbered #N and
+                                         # each entry's images are listed
+practi stack edit <stack> #N [<file>|-] [--image <path>]... [--clear-images]
+                                         # rewrite one entry; --image adds images,
+                                         # --clear-images drops them
 practi stack rm-entry <stack> #N         # delete one entry
 practi stack close <stack> | practi stack reopen <stack>   # done with the topic / back at it
 practi stack rm <stack> --yes            # delete the stack and its entries
@@ -497,4 +500,4 @@ practi skill import <dir>                # replay a `practi skill export` direct
 - **Reproduce someone's practice** — `practi clone <owner>/<name>` → follow the working file (or `practi web`) → pin notes as you learn.
 - **Follow someone's practice** — `practi fork <owner>/<name> --mirror` (add `--clone` to keep a local copy). It tracks the upstream's public versions on its own; commit your own version only when you want to diverge — that stops the mirroring.
 - **Curate a collection** — `practi collection new <name>` → `practi collection add <name> <owner>/<name>` for each practice (`--fork` / `--mirror` when the collection must keep working if an original disappears) → `practi collection show <name>` to check the order → `practi collection move <name> <practice> --to <N>` to fix it.
-- **Keep a learning stack** — while exploring a topic, `practi stack new <name>` then `practi stack record <stack> [--image shot.png]` as you go (body from a file or stdin; completely private — no review, no search) → when a route works, `practi stack show <stack>` and turn its entries into a practice via "From a session to a practice" → `practi stack close <stack>`.
+- **Keep a learning stack** — while exploring a topic, `practi stack new <name>` then `practi stack record <stack> [--image shot.png]` as you go (body from a file or stdin; `--image` uploads pictures as the entry's attachments — an entry may be images only; completely private — no review, no search) → when a route works, `practi stack show <stack>` and turn its entries into a practice via "From a session to a practice" → `practi stack close <stack>`.

@@ -11,12 +11,14 @@ import { STACK_USAGE } from '../src/cmd/stack.js';
  *   practice:write 缺失（无码 403，本地预检拦下零请求 / 谎报 scope 时 hub 真回 403）
  * - 栈名规则（trim 后 1–50、无控制字符与斜杠 → 422 E_STACK_NAME）、open 同名 409
  *   E_STACK_DUPLICATE、closed 同名按 reopen（201 reopened: true）、找不到一律 404
- *   E_STACK_NOT_FOUND、closed 栈写条目 422 E_STACK_CLOSED、空/超 32KB 正文 422
- *   E_ENTRY_BODY、429 三种额度（E_STORAGE_QUOTA 带 used/limit 字节、E_ENTRY_QUOTA、
- *   E_STACK_CREATE_QUOTA）、#N 不存在 CLI 本地拦（零请求）
+ *   E_STACK_NOT_FOUND、closed 栈写条目 422 E_STACK_CLOSED、正文与图片都空 / 正文超
+ *   32KB / images 超过 9 张或非 sha256 全形 → 422 E_ENTRY_BODY、429 三种额度
+ *   （E_STORAGE_QUOTA 带 used/limit 字节、E_ENTRY_QUOTA、E_STACK_CREATE_QUOTA）、
+ *   #N 不存在 CLI 本地拦（零请求）
  * - 老 hub：/api/v1/stacks* 全部 404 空体 → StackUnsupportedError 的版本提示
- * - record --image 走 PUT /api/v1/blobs/<hash>（sha256 全形、段编码），正文追加
- *   ![名](sha256:..)、空行隔开；stdin 读正文；ls 三种输出；show 文本与 --json；
+ * - record --image 先 PUT /api/v1/blobs/<hash>（sha256 全形、段编码），图片随条目走
+ *   images 数组（hub v0.2.42 起图片与正文分开存，只有图没有字也成立）；stdin 读正文；
+ *   ls 三种输出；show 文本（images 行）与 --json；edit 的 --image/--clear-images/判空；
  *   rm 无 --yes 拒绝（本地，零请求）
  * 全部走 127.0.0.1，不碰真实网络。
  */
@@ -30,6 +32,8 @@ interface MockEntry {
   id: string;
   seq: number;
   body: string;
+  /** 图片附件 hash（hub v0.2.42 起与正文分开存） */
+  images: string[];
   createdAt: string;
   updatedAt: string;
 }
@@ -53,6 +57,8 @@ let stacks: MockStack[];
 let requests: { method: string; path: string; body?: Record<string, unknown> }[];
 /** true = 旧版 hub：/api/v1/stacks* 都不存在，回 404 空应答体 */
 let stacksUnsupported: boolean;
+/** true = 旧版 hub：条目视图不给 images 键（读侧兼容的镜子） */
+let omitEntryImages: boolean;
 /** 建栈计数（含 reopen；>=100 → 429 E_STACK_CREATE_QUOTA） */
 let createCount: number;
 /** 记录计数（>=300 → 429 E_ENTRY_QUOTA） */
@@ -64,14 +70,15 @@ function resetHub(): void {
   stacks = [];
   requests = [];
   stacksUnsupported = false;
+  omitEntryImages = false;
   createCount = 0;
   recordCount = 0;
   stackSeq = 0;
   entrySeq = 0;
 }
 
-function mkEntry(seq: number, body: string, createdAt = TS): MockEntry {
-  return { id: `entry-${++entrySeq}`, seq, body, createdAt, updatedAt: TS };
+function mkEntry(seq: number, body: string, createdAt = TS, images: string[] = []): MockEntry {
+  return { id: `entry-${++entrySeq}`, seq, body, images, createdAt, updatedAt: TS };
 }
 
 function mkStack(
@@ -135,7 +142,15 @@ async function readBody(req: http.IncomingMessage): Promise<string> {
 }
 
 function entryView(e: MockEntry): Record<string, unknown> {
-  return { id: e.id, seq: e.seq, body: e.body, createdAt: e.createdAt, updatedAt: e.updatedAt };
+  // hub v0.2.42 起条目带 images；omitEntryImages 模拟旧版 hub 不给这个键
+  return {
+    id: e.id,
+    seq: e.seq,
+    body: e.body,
+    ...(omitEntryImages ? {} : { images: e.images }),
+    createdAt: e.createdAt,
+    updatedAt: e.updatedAt,
+  };
 }
 
 function stackView(s: MockStack): Record<string, unknown> {
@@ -155,6 +170,18 @@ function stackView(s: MockStack): Record<string, unknown> {
 
 const validStackName = (name: string): boolean =>
   name.length >= 1 && name.length <= 50 && !/[\u0000-\u001f\u007f/\\]/.test(name);
+
+/** hub v0.2.42 的条目校验：body 是 ≤32KB 的字符串；images 给了才查（≤9 张、全是 sha256 全形）；
+ *  连同生效的图片（PATCH 省略 images = 沿用旧图）一起，正文与图片不能都空 */
+function entryWriteOk(body: Record<string, unknown>, effectiveImages: string[]): boolean {
+  const content = body.body;
+  if (typeof content !== 'string' || Buffer.byteLength(content, 'utf8') > 32 * 1024) return false;
+  if (body.images !== undefined) {
+    if (!Array.isArray(body.images) || body.images.length > 9) return false;
+    if (!(body.images as unknown[]).every((h) => typeof h === 'string' && /^sha256:[0-9a-f]{64}$/.test(h))) return false;
+  }
+  return !(content.trim().length === 0 && effectiveImages.length === 0);
+}
 
 const VALID_TOKENS = new Set(['mock-access', 'mock-limited', 'mock-scopeless']);
 const WRITE_TOKENS = new Set(['mock-access', 'mock-limited']);
@@ -313,15 +340,12 @@ beforeAll(async () => {
         respond(res, 422, { error: 'This stack is closed; reopen it to add entries', code: 'E_STACK_CLOSED' });
         return;
       }
-      const content = body.body;
-      if (
-        typeof content !== 'string' ||
-        content.trim().length === 0 ||
-        Buffer.byteLength(content, 'utf8') > 32 * 1024
-      ) {
+      const entryImages = Array.isArray(body.images) ? (body.images as string[]) : [];
+      if (!entryWriteOk(body, entryImages)) {
         respond(res, 422, { error: 'Entry body must be non-empty and at most 32KB', code: 'E_ENTRY_BODY' });
         return;
       }
+      const content = body.body as string;
       // 存储额度：正文带约定的记号时回 429（used/limit 是字节，1GB 打满）
       if (content.includes('STORAGE-QUOTA-PLEASE')) {
         respond(res, 429, {
@@ -338,7 +362,7 @@ beforeAll(async () => {
       }
       recordCount++;
       const seq = Math.max(0, ...s.entries.map((e) => e.seq)) + 1;
-      const created = mkEntry(seq, content);
+      const created = mkEntry(seq, content, TS, entryImages);
       s.entries.push(created);
       respond(res, 201, entryView(created));
       return;
@@ -368,16 +392,19 @@ beforeAll(async () => {
           respond(res, 404, { error: 'Entry not found', code: 'E_ENTRY_NOT_FOUND' });
           return;
         }
-        const content = body.body;
-        if (
-          typeof content !== 'string' ||
-          content.trim().length === 0 ||
-          Buffer.byteLength(content, 'utf8') > 32 * 1024
-        ) {
+        // 省略 images = 图片不动；给了就整体替换（照 hub v0.2.42）
+        const nextImages =
+          body.images === undefined
+            ? s.entries[idx]!.images
+            : Array.isArray(body.images)
+              ? (body.images as string[])
+              : [];
+        if (!entryWriteOk(body, nextImages)) {
           respond(res, 422, { error: 'Entry body must be non-empty and at most 32KB', code: 'E_ENTRY_BODY' });
           return;
         }
-        s.entries[idx]!.body = content;
+        const content = body.body as string;
+        s.entries[idx] = { ...s.entries[idx]!, body: content, images: nextImages };
         respond(res, 200, entryView(s.entries[idx]!));
         return;
       }
@@ -702,7 +729,7 @@ describe('practi stack record', () => {
     const r = await pop(home, ['stack', 'record', 'rust-notes', big]);
     expect(r.code).toBe(1);
     expect(r.stderr).toBe(
-      'error: the entry body must be non-empty and at most 32KB (UTF-8) — shorten it or split it into another entry (attached images add bytes too)\n'
+      'error: the entry needs text or images; the body is at most 32KB (UTF-8) and an entry has at most 9 images — shorten it or split it into another entry\n'
     );
     expect(findStack('rust-notes')!.entries).toHaveLength(0);
   });
@@ -717,7 +744,7 @@ describe('practi stack record', () => {
     expect(findStack('tea-log')!.entries).toHaveLength(0);
   });
 
-  it('--image 可重复：先 PUT /api/v1/blobs/<hash>（sha256 全形、段编码），正文追加 ![名](sha256:..) 空行隔开', async () => {
+  it('--image 可重复：每张先 PUT /api/v1/blobs/<hash>（sha256 全形、段编码），POST body 恰为 { body, images }，正文里没有 ![', async () => {
     fresh();
     stacks.push(mkStack('rust-notes'));
     const home = await hubHome();
@@ -731,20 +758,22 @@ describe('practi stack record', () => {
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     expect(requests.some((q) => q.method === 'PUT' && q.path === `/api/v1/blobs/${encodeURIComponent(h1)}`)).toBe(true);
     expect(requests.some((q) => q.method === 'PUT' && q.path === `/api/v1/blobs/${encodeURIComponent(h2)}`)).toBe(true);
-    expect(requests.find((q) => q.method === 'POST')!.body).toEqual({
-      body: `two screenshots\n\n![shot.png](${h1})\n\n![second shot.png](${h2})`,
-    });
+    expect(requests.find((q) => q.method === 'POST')!.body).toEqual({ body: 'two screenshots\n', images: [h1, h2] });
     expect(r.stdout).toBe('recorded #1 in rust-notes\n');
+    expect(findStack('rust-notes')!.entries[0]!.images).toEqual([h1, h2]);
   });
 
-  it('--image 且无正文：图片引用本身就是正文', async () => {
+  it('--image 且无正文：只有图也成立，POST body 恰为 { body: \'\', images: [hash] }', async () => {
     fresh();
     stacks.push(mkStack('rust-notes'));
     const home = await hubHome();
     const img = tempFile(path.dirname(home), 'only.png', Buffer.from([0x01, 0x02]));
+    const h = sha256(fs.readFileSync(img));
     const r = await pop(home, ['stack', 'record', 'rust-notes', '--image', img]);
-    expect(r.code).toBe(0);
-    expect(requests.find((q) => q.method === 'POST')!.body).toEqual({ body: `![only.png](${sha256(fs.readFileSync(img))})` });
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests.find((q) => q.method === 'POST')!.body).toEqual({ body: '', images: [h] });
+    expect(r.stdout).toBe('recorded #1 in rust-notes\n');
+    expect(findStack('rust-notes')!.entries[0]!.body).toBe('');
   });
 
   it('图片读不了：cannot read 提示、零请求', async () => {
@@ -843,10 +872,57 @@ describe('practi stack show', () => {
         updatedAt: TS,
       },
       entries: [
-        { id: 'entry-1', seq: 1, body: 'one', createdAt: '2026-11-30T04:30:00.000Z', updatedAt: TS },
-        { id: 'entry-2', seq: 2, body: 'two', createdAt: TS, updatedAt: TS },
+        { id: 'entry-1', seq: 1, body: 'one', images: [], createdAt: '2026-11-30T04:30:00.000Z', updatedAt: TS },
+        { id: 'entry-2', seq: 2, body: 'two', images: [], createdAt: TS, updatedAt: TS },
       ],
     });
+  });
+
+  it('条目带 images：正文之后出 images (N) 行（正文为空则不出正文行）；--json 的 entries 带 images', async () => {
+    fresh();
+    const h1 = `sha256:${'a'.repeat(64)}`;
+    const h2 = `sha256:${'b'.repeat(64)}`;
+    const h3 = `sha256:${'c'.repeat(64)}`;
+    const short = (h: string): string => `${h.slice(0, 'sha256:'.length + 12)}…`;
+    stacks.push(
+      mkStack('rust-notes', {
+        entries: [mkEntry(1, 'with picture', '2026-11-30T04:30:00.000Z', [h1]), mkEntry(2, '', TS, [h2, h3])],
+      })
+    );
+    const home = await hubHome();
+    const r = await pop(home, ['stack', 'show', 'rust-notes']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(r.stdout).toBe(
+      [
+        '# rust-notes  (open, 2 entries)',
+        '',
+        '## #1 — 2026-11-30 04:30',
+        'with picture',
+        `images (1): ${short(h1)}`,
+        '',
+        '## #2 — 2026-12-01 00:00',
+        `images (2): ${short(h2)} ${short(h3)}`,
+      ].join('\n') + '\n'
+    );
+
+    const json = await pop(home, ['stack', 'show', 'rust-notes', '--json']);
+    expect(json.code).toBe(0);
+    const parsed = JSON.parse(json.stdout) as { entries: { body: string; images: string[] }[] };
+    expect(parsed.entries.map((e) => e.images)).toEqual([[h1], [h2, h3]]);
+    expect(parsed.entries.map((e) => e.body)).toEqual(['with picture', '']);
+  });
+
+  it('旧版 hub 的条目没有 images 键：不出 images 行、不报错', async () => {
+    fresh();
+    omitEntryImages = true;
+    stacks.push(mkStack('rust-notes', { entries: [mkEntry(1, 'plain text')] }));
+    const home = await hubHome();
+    const r = await pop(home, ['stack', 'show', 'rust-notes']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(r.stdout).toBe(
+      ['# rust-notes  (open, 1 entries)', '', '## #1 — 2026-12-01 00:00', 'plain text'].join('\n') + '\n'
+    );
+    expect(r.stdout).not.toContain('images (');
   });
 
   it('不存在的栈与中文栈名：路径段百分号编码', async () => {
@@ -919,6 +995,107 @@ describe('practi stack edit', () => {
     expect(r.code).toBe(1);
     expect(r.stderr).toBe('error: empty entry body — give a file or pipe the new body on stdin\n');
     expect(requests.filter((q) => q.method === 'PATCH')).toHaveLength(0);
+  });
+
+  it('--image 追加：GET 全视图 → PUT 新图 → PATCH 恰为 { body, images: [原有, 新] }（原有图不重传）；与原有重复的 hash 去重', async () => {
+    fresh();
+    const hExisting = `sha256:${'1'.repeat(64)}`;
+    stacks.push(
+      mkStack('rust-notes', {
+        entries: [mkEntry(1, 'draft with picture', TS, [hExisting]), mkEntry(2, 'second draft')],
+      })
+    );
+    const home = await hubHome();
+    const newBody = tempFile(path.dirname(home), 'edit-body.txt', 'rewritten with a second picture');
+    const img = tempFile(path.dirname(home), 'extra.png', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x09]));
+    const hNew = sha256(fs.readFileSync(img));
+    const r = await pop(home, ['stack', 'edit', 'rust-notes', '#1', newBody, '--image', img]);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    const entryId = findStack('rust-notes')!.entries[0]!.id;
+    expect(requests.some((q) => q.method === 'PATCH' && q.path === `/api/v1/stacks/rust-notes/entries/${entryId}`)).toBe(true);
+    // 只 PUT 新图这一次（原有图没有再给文件，不重传）
+    expect(requests.filter((q) => q.method === 'PUT').map((q) => q.path)).toEqual([
+      `/api/v1/blobs/${encodeURIComponent(hNew)}`,
+    ]);
+    expect(requests.find((q) => q.method === 'PATCH')!.body).toEqual({
+      body: 'rewritten with a second picture',
+      images: [hExisting, hNew],
+    });
+    expect(findStack('rust-notes')!.entries[0]!.images).toEqual([hExisting, hNew]);
+
+    // 同一张图再给一次（hash 与已有重复）：字节仍会 PUT（hub 幂等），PATCH images 里只一份
+    const newBody2 = tempFile(path.dirname(home), 'edit-body2.txt', 'again');
+    const r2 = await pop(home, ['stack', 'edit', 'rust-notes', '#1', newBody2, '--image', img]);
+    expect(r2.code).toBe(0);
+    expect(requests.filter((q) => q.method === 'PUT').map((q) => q.path)).toEqual([
+      `/api/v1/blobs/${encodeURIComponent(hNew)}`,
+      `/api/v1/blobs/${encodeURIComponent(hNew)}`,
+    ]);
+    const patches = requests.filter((q) => q.method === 'PATCH');
+    expect(patches).toHaveLength(2);
+    expect(patches[1]!.body).toEqual({ body: 'again', images: [hExisting, hNew] });
+    expect(findStack('rust-notes')!.entries[0]!.images).toEqual([hExisting, hNew]);
+  });
+
+  it('--clear-images：PATCH 恰为 { body, images: [] }，零 PUT', async () => {
+    fresh();
+    const h1 = `sha256:${'2'.repeat(64)}`;
+    stacks.push(mkStack('rust-notes', { entries: [mkEntry(1, 'with picture', TS, [h1])] }));
+    const home = await hubHome();
+    const newBody = tempFile(path.dirname(home), 'edit-body.txt', 'picture removed');
+    const r = await pop(home, ['stack', 'edit', 'rust-notes', '#1', newBody, '--clear-images']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests.filter((q) => q.method === 'PUT')).toHaveLength(0);
+    expect(requests.find((q) => q.method === 'PATCH')!.body).toEqual({ body: 'picture removed', images: [] });
+    expect(findStack('rust-notes')!.entries[0]!.images).toEqual([]);
+  });
+
+  it('--clear-images --image：先清后加，PATCH images 恰为 [新图]', async () => {
+    fresh();
+    const h1 = `sha256:${'3'.repeat(64)}`;
+    stacks.push(mkStack('rust-notes', { entries: [mkEntry(1, 'with picture', TS, [h1])] }));
+    const home = await hubHome();
+    const newBody = tempFile(path.dirname(home), 'edit-body.txt', 'swap the picture');
+    const img = tempFile(path.dirname(home), 'replacement.png', Buffer.from([0x21, 0x22]));
+    const hNew = sha256(fs.readFileSync(img));
+    const r = await pop(home, ['stack', 'edit', 'rust-notes', '#1', newBody, '--clear-images', '--image', img]);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests.find((q) => q.method === 'PATCH')!.body).toEqual({ body: 'swap the picture', images: [hNew] });
+    expect(findStack('rust-notes')!.entries[0]!.images).toEqual([hNew]);
+  });
+
+  it('正文清空但条目有图：允许，PATCH 恰为 { body: \'\' }（不带 images 键）；正文清空且无图：本地报错、零 PATCH', async () => {
+    fresh();
+    const h1 = `sha256:${'4'.repeat(64)}`;
+    stacks.push(
+      mkStack('rust-notes', {
+        entries: [mkEntry(1, 'with picture', TS, [h1]), mkEntry(2, 'text only')],
+      })
+    );
+    const home = await hubHome();
+    const withPic = await pop(home, ['stack', 'edit', 'rust-notes', '#1']);
+    expect(withPic.code, `stdout=${withPic.stdout} stderr=${withPic.stderr}`).toBe(0);
+    expect(requests.find((q) => q.method === 'PATCH')!.body).toEqual({ body: '' });
+    expect(findStack('rust-notes')!.entries[0]!.images).toEqual([h1]);
+
+    const noPic = await pop(home, ['stack', 'edit', 'rust-notes', '#2']);
+    expect(noPic.code).toBe(1);
+    expect(noPic.stderr).toBe('error: empty entry body — give a file or pipe the new body on stdin\n');
+    expect(requests.filter((q) => q.method === 'PATCH')).toHaveLength(1);
+  });
+
+  it('#N 不存在且带 --image：不 PUT、零 PATCH（GET 有发是允许的）', async () => {
+    fresh();
+    stacks.push(mkStack('rust-notes', { entries: [mkEntry(1, 'a')] }));
+    const home = await hubHome();
+    const img = tempFile(path.dirname(home), 'ghost.png', Buffer.from([0x31, 0x32]));
+    const newBody = tempFile(path.dirname(home), 'edit-body.txt', 'whatever');
+    const r = await pop(home, ['stack', 'edit', 'rust-notes', '#9', newBody, '--image', img]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toBe('error: no entry #9 in rust-notes — see `practi stack show rust-notes`\n');
+    expect(requests.filter((q) => q.method === 'PUT')).toHaveLength(0);
+    expect(requests.filter((q) => q.method === 'PATCH')).toHaveLength(0);
+    expect(requests.some((q) => q.method === 'GET')).toBe(true);
   });
 });
 

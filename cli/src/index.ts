@@ -175,14 +175,15 @@ anywhere:
   practi stack new <name>        start a stack (creating a closed name reopens it)
   practi stack record <stack> [<file>|--file <path>|-] [--image <path>]...
                                  append an entry — body from a file or stdin; --image
-                                 uploads screenshots and appends their sha256 links
-                                 to the body
+                                 uploads images as the entry's attachments (an entry
+                                 may be images only; images need practihub v0.2.42+)
   practi stack show <stack> [--json]
                                  the whole stack, entries in order (#N numbers)
-  practi stack edit <stack> #N [<file>|--file <path>|-]
+  practi stack edit <stack> #N [<file>|--file <path>|-] [--image <path>]... [--clear-images]
+                                 rewrite one entry (#N = its number in \`stack show\`);
+                                 --image adds images, --clear-images drops them
   practi stack rm-entry <stack> #N
-                                 rewrite / delete one entry (#N = its number in
-                                 \`stack show\`)
+                                 delete one entry
   practi stack close <stack> | practi stack reopen <stack>
                                  close a stack you are done with / reopen it later
   practi stack rm <stack> --yes  delete the stack and its entries (attachments freed)
@@ -533,6 +534,7 @@ async function main(rawArgv: string[]): Promise<number> {
           closed: { type: 'boolean' as const },
           file: { type: 'string' as const },
           image: { type: 'string' as const, multiple: true },
+          'clear-images': { type: 'boolean' as const },
           yes: { type: 'boolean' as const },
         },
         allowPositionals: true,
@@ -558,6 +560,7 @@ async function main(rawArgv: string[]): Promise<number> {
         closed: values.closed === true,
         file: values.file,
         images: values.image ?? [],
+        clearImages: values['clear-images'] === true,
         yes: values.yes === true,
       });
     }
