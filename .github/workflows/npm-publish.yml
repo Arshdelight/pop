@@ -1,0 +1,66 @@
+name: npm publish
+
+# npm 受信发布（OIDC）：发布时 GitHub 给这个工作流签一个一次性身份，npm 认它——
+# 不需要 npm 令牌，也不触发账号的 2FA。前提：包在 npmjs.com 的
+# Settings → Trusted publishing 里登记了 Arshdelight / pop / npm-publish.yml，
+# 并打开 npm publish 这一项。只在 GitHub 托管的 runner 上有效。
+# 不在本机 publish：2FA 账号每次都要浏览器授权；npm 自 2027-01 起也不再允许令牌直发。
+# 用法：Actions → npm publish → Run workflow，选 package；或
+#   gh workflow run npm-publish.yml -f package=cli
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: "要发布的包：cli = @arshdelight/practi，sdk = @arshdelight/pop-sdk"
+        type: choice
+        options: [cli, sdk]
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # 受信发布要拿 OIDC 令牌
+    env:
+      PKG: ${{ inputs.package }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      # 受信发布自 npm 11.5.1 起支持；Node 24 自带的 npm 随小版本变，钉死下限
+      - name: Ensure npm >= 11.5.1
+        run: npm install -g npm@^11.5.1
+
+      - name: Install (npm workspaces)
+        run: npm ci
+
+      # 与 CI 同口径：两处逐字节一致性检查、测试、构建
+      - name: Spec sync (root ⇄ sdk/spec)
+        run: cmp pop-spec.md sdk/spec/pop-spec.md
+
+      - name: Skill sync (root ⇄ cli/skills)
+        run: diff -r skills/use-practi cli/skills/use-practi
+
+      - name: Test & build
+        run: |
+          npm test -w @arshdelight/pop-sdk
+          if [ "$PKG" = cli ]; then
+            npm test -w @arshdelight/practi
+            npm run build -w @arshdelight/practi
+          fi
+
+      # 把要发出去的文件清单留在日志里，便于核对包内容
+      - name: Show package contents
+        run: npm pack --dry-run -w "$PKG"
+
+      - name: Publish
+        run: npm publish -w "$PKG"
