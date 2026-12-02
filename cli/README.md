@@ -146,14 +146,15 @@ anywhere
   practi stack new <name>       start a stack (creating a closed name reopens it)
   practi stack record <stack> [<file>|--file <path>|-] [--image <path>]...
                                 append an entry — body from a file or stdin; --image
-                                uploads screenshots (png/jpeg/webp/gif, ≤10MB each) and
-                                appends their sha256 links to the body
+                                uploads images as the entry's attachments (an entry
+                                may be images only; images need practihub v0.2.42+)
   practi stack show <stack> [--json]
                                 the whole stack, entries in order (#N numbers)
-  practi stack edit <stack> #N [<file>|--file <path>|-]
+  practi stack edit <stack> #N [<file>|--file <path>|-] [--image <path>]... [--clear-images]
+                                rewrite one entry (#N = its number in `stack show`);
+                                --image adds images, --clear-images drops them
   practi stack rm-entry <stack> #N
-                                rewrite / delete one entry (#N = its number in
-                                `stack show`; numbers are never reused)
+                                delete one entry
   practi stack close <stack> | practi stack reopen <stack>
                                 close a stack you are done with / reopen it later
   practi stack rm <stack> --yes
@@ -196,7 +197,7 @@ A practice folder maps one-to-one onto a hub **instance** — a single-owner, Gi
 
 ### Learning stacks
 
-A **learning stack** is a completely private notebook on the hub for recording how you learn and practise a topic, jotted down as it happens (needs practihub v0.2.40 or later). Nothing in a stack is reviewed, searchable, or visible to anyone else — it is the seedbed that practices grow out of: `practi stack new <name>` starts one, `practi stack record <stack> [<file>|--file <path>|-] [--image <path>]...` appends an entry (body from a file or stdin; each `--image` uploads the picture — png/jpeg/webp/gif, ≤10MB — and appends its `![name](sha256:…)` link to the body), `practi stack show <stack>` reads the full picture back, and `edit` / `rm-entry` / `close` / `reopen` / `rm` keep it tidy (entries are numbered `#N`; numbers are never reused). When a recorded route has proved itself, turn its entries into a practice — write the POP following the skill's "From a session to a practice", then `practi new` / `commit` / `push` or improve an existing instance — and `practi stack close <stack>` when the topic is done. Limits: an entry holds at most 32KB of UTF-8; attachments draw from a 1GB per-user storage quota (`E_STORAGE_QUOTA` reports what is used); 100 stack creations and 300 records a day.
+A **learning stack** is a completely private notebook on the hub for recording how you learn and practise a topic, jotted down as it happens (needs practihub v0.2.40 or later). Nothing in a stack is reviewed, searchable, or visible to anyone else — it is the seedbed that practices grow out of: `practi stack new <name>` starts one, `practi stack record <stack> [<file>|--file <path>|-] [--image <path>]...` appends an entry (body from a file or stdin; each `--image` uploads the picture — png/jpeg/webp/gif, ≤10MB — as one of the entry's attachments, stored apart from the body; needs practihub v0.2.42 or later; an entry may be images only), `practi stack show <stack>` reads the full picture back, and `edit` / `rm-entry` / `close` / `reopen` / `rm` keep it tidy (entries are numbered `#N`; numbers are never reused). When a recorded route has proved itself, turn its entries into a practice — write the POP following the skill's "From a session to a practice", then `practi new` / `commit` / `push` or improve an existing instance — and `practi stack close <stack>` when the topic is done. Limits: an entry holds at most 32KB of UTF-8; attachments draw from a 1GB per-user storage quota (`E_STORAGE_QUOTA` reports what is used); 100 stack creations and 300 records a day.
 
 ## License
 

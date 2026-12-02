@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import path from 'node:path';
 import { createHash } from 'node:crypto';
 import {
   authedFetch,
@@ -18,8 +17,8 @@ import { defaultDataDir, remoteUrl } from '../state.js';
 
 /**
  * practi stack：学习栈（hub v0.2.40 起）的 CLI 面。学习栈是完全私有的笔记本——记录
- * 学与练的过程，随手 record（正文来自文件或 stdin，--image 先传字节再把
- * ![..](sha256:..) 追加到正文末尾），走通之后用栈里的条目写成 POP 实践，然后 close。
+ * 学与练的过程，随手 record（正文来自文件或 stdin，--image 先传字节，图片走条目的
+ * images 字段（hub v0.2.42 起图片与正文分开存）），走通之后用栈里的条目写成 POP 实践，然后 close。
  * 读走 GET（edit/rm-entry/rm 的条目定位都要先读全视图，#N = 条目的 seq，删除不回收），
  * 写走统一出口（写接口都要 practice:write，非 2xx 按 E_ 码换成能照着做的提示）。
  * 栈名可中文——路径段一律 encodeURIComponent。
@@ -37,8 +36,10 @@ export interface StackOpts {
   closed?: boolean;
   /** record / edit：--file <path|-> */
   file?: string;
-  /** record：--image <path>（可重复） */
+  /** record / edit：--image <path>（可重复） */
   images?: string[];
+  /** edit：--clear-images */
+  clearImages?: boolean;
   /** rm：--yes */
   yes?: boolean;
 }
@@ -47,12 +48,14 @@ export const STACK_USAGE = `usage: practi stack ls [--open|--closed] [--json]   
        practi stack new <name>
        practi stack record <stack> [<file>|--file <path>|-] [--image <path>]...
        practi stack show <stack> [--json]
-       practi stack edit <stack> #N [<file>|--file <path>|-]
+       practi stack edit <stack> #N [<file>|--file <path>|-] [--image <path>]... [--clear-images]
        practi stack rm-entry <stack> #N
        practi stack close <stack>
        practi stack reopen <stack>
        practi stack rm <stack> --yes
-       (#N = the entry's number in \`practi stack show\`; the entry body comes from a file, or stdin when no file is given)`;
+       (#N = the entry's number in \`practi stack show\`; the entry body comes from a file, or stdin when no file is given.
+        --image uploads images as the entry's attachments, --clear-images drops them; an entry may be images only.
+        Images need practihub v0.2.42 or later)`;
 
 const UNSUPPORTED =
   "error: this hub doesn't support learning stacks (needs practihub v0.2.40 or later)";
@@ -133,7 +136,7 @@ function writeErrorDetail(status: number, body: Record<string, unknown>, ctx: Wr
     case 'E_ENTRY_NOT_FOUND':
       return `no entry #${ctx.seq ?? '?'} in ${name} — see \`practi stack show ${name}\``;
     case 'E_ENTRY_BODY':
-      return 'the entry body must be non-empty and at most 32KB (UTF-8) — shorten it or split it into another entry (attached images add bytes too)';
+      return 'the entry needs text or images; the body is at most 32KB (UTF-8) and an entry has at most 9 images — shorten it or split it into another entry';
     case 'E_BLOB_MISSING':
       return 'the body references attachment bytes that are not on the hub — upload them with `practi blob add` first, then retry';
     case 'E_STORAGE_QUOTA':
@@ -215,10 +218,10 @@ function stackLine(s: StackSummary): string {
   return `${s.name}  ${s.entryCount} entries${last !== null ? `  last ${last}` : ''}`;
 }
 
-/** 条目正文的图片部分：字节算 sha256 → uploadBlob 上 hub → ![..](sha256:..)。
+/** 条目的图片：字节算 sha256 → uploadBlob 上 hub → 返回 hash（走条目的 images 字段）。
  *  任一张失败即停（返回 null；错误已打好） */
 async function uploadImages(dataDir: string, remote: string, images: string[]): Promise<string[] | null> {
-  const refs: string[] = [];
+  const hashes: string[] = [];
   for (const imgPath of images) {
     let bytes: Buffer;
     try {
@@ -233,10 +236,13 @@ async function uploadImages(dataDir: string, remote: string, images: string[]): 
       console.error(`error: ${failed}`);
       return null;
     }
-    refs.push(`![${path.basename(imgPath)}](${hash})`);
+    hashes.push(hash);
   }
-  return refs;
+  return hashes;
 }
+
+/** show 列图片用：sha256 全形截短（口径同 uploadBlob 失败消息里的截断） */
+const shortHash = (hash: string) => `${hash.slice(0, 'sha256:'.length + 12)}…`;
 
 export async function runStack(opts: StackOpts): Promise<number> {
   const dataDir = opts.dataDir ?? defaultDataDir();
@@ -329,16 +335,11 @@ export async function runStack(opts: StackOpts): Promise<number> {
         } else if (!process.stdin.isTTY) {
           text = fs.readFileSync(0, 'utf8');
         }
-        // 图片先上传（hub 只收 png/jpeg/webp/gif、单张 ≤10MB；正文引用 sha256 hash）
-        const refs = await uploadImages(dataDir, remote, opts.images ?? []);
-        if (refs === null) return 1;
-        // 正文拼装：没有图片原样发；有图片先收尾随空白，再把图片逐个追加到末尾（空行隔开）
-        let body = text;
-        if (refs.length > 0) {
-          body = body.replace(/\s+$/, '');
-          for (const ref of refs) body = body === '' ? ref : `${body}\n\n${ref}`;
-        }
-        if (body.trim() === '') {
+        // 图片先上传（hub 只收 png/jpeg/webp/gif、单张 ≤10MB）；图片走条目的 images 字段，与正文分开
+        const images = await uploadImages(dataDir, remote, opts.images ?? []);
+        if (images === null) return 1;
+        // 只有图没有字也成立（hub 同口径）；两者都没有才是空记录
+        if (text.trim() === '' && images.length === 0) {
           console.error('error: empty entry body — give a file, pipe text on stdin, or attach an image with --image');
           return 1;
         }
@@ -347,7 +348,8 @@ export async function runStack(opts: StackOpts): Promise<number> {
           remote,
           'POST',
           `/api/v1/stacks/${encodeURIComponent(name)}/entries`,
-          { body },
+          // 没有图片时不带 images 键（与旧版 hub、旧断言都兼容）
+          { body: text, ...(images.length > 0 ? { images } : {}) },
           { name }
         );
         if (!res.ok) return 1;
@@ -374,7 +376,8 @@ export async function runStack(opts: StackOpts): Promise<number> {
           entries.forEach((e, i) => {
             if (i > 0) out.push('');
             out.push(`## #${e.seq} — ${stampOf(e.createdAt)}`);
-            out.push(e.body);
+            if (e.body !== '') out.push(e.body);
+            if (e.images.length > 0) out.push(`images (${e.images.length}): ${e.images.map(shortHash).join(' ')}`);
           });
         }
         console.log(out.join('\n'));
@@ -399,10 +402,6 @@ export async function runStack(opts: StackOpts): Promise<number> {
         }
         const text = readBodyText(fileArg ?? '-');
         if (text === null) return 1;
-        if (text.trim() === '') {
-          console.error('error: empty entry body — give a file or pipe the new body on stdin');
-          return 1;
-        }
         const loaded = await loadStack(dataDir, remote, name);
         if (loaded === null) return 1;
         const entry = entryBySeq(loaded.entries, seq);
@@ -410,12 +409,27 @@ export async function runStack(opts: StackOpts): Promise<number> {
           console.error(noEntryMessage(loaded.stack.name, seq));
           return 1;
         }
+        // 图片：没给图片参数＝不动（只发正文）；--image 追加（先传字节，已有的不重传去重）；--clear-images 先清空
+        const addImages = opts.images ?? [];
+        const clearImages = opts.clearImages === true;
+        let images = clearImages ? [] : [...entry.images];
+        if (addImages.length > 0) {
+          const uploaded = await uploadImages(dataDir, remote, addImages);
+          if (uploaded === null) return 1;
+          images = [...new Set([...images, ...uploaded])];
+        }
+        // 改完的条目要还有文字或图片（hub 同口径）
+        if (text.trim() === '' && images.length === 0) {
+          console.error('error: empty entry body — give a file or pipe the new body on stdin');
+          return 1;
+        }
         const res = await writeStack(
           dataDir,
           remote,
           'PATCH',
           `/api/v1/stacks/${encodeURIComponent(name)}/entries/${encodeURIComponent(entry.id)}`,
-          { body: text },
+          // 没碰图片就不带 images 键＝hub 不动图片
+          { body: text, ...(addImages.length > 0 || clearImages ? { images } : {}) },
           { name, seq }
         );
         if (!res.ok) return 1;

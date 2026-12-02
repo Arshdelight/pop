@@ -196,14 +196,16 @@ npm install -g @arshdelight/practi
                                 笔记本（需要 practihub v0.2.40 及以上）
   practi stack new <name>       新建学习栈（closed 同名再建等于重开）
   practi stack record <stack> [<file>|--file <path>|-] [--image <path>]...
-                                追加一条记录——正文来自文件或 stdin；--image
-                                上传截图并把 sha256 引用追加到正文
+                                追加一条记录——正文来自文件或 stdin；--image 把图片
+                                作为条目的附件上传（图片与正文分开存，需要 practihub
+                                v0.2.42 及以上；只有图片的记录也可以）
   practi stack show <stack> [--json]
-                                整个栈，条目按序
-  practi stack edit <stack> #N [<file>|--file <path>|-]
+                                整个栈，条目按序（#N 序号），并列出每条的图片
+  practi stack edit <stack> #N [<file>|--file <path>|-] [--image <path>]... [--clear-images]
+                                改写一条记录（#N = 条目在 `stack show` 里的序号）；
+                                --image 加图片，--clear-images 清掉图片
   practi stack rm-entry <stack> #N
-                                改写 / 删除一条记录（#N = 条目在 `stack show`
-                                里的序号）
+                                删除一条记录
   practi stack close <stack> | practi stack reopen <stack>
                                 关掉记完的栈 / 日后重开
   practi stack rm <stack> --yes

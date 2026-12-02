@@ -764,6 +764,8 @@ export interface StackEntry {
   id: string;
   seq: number;
   body: string;
+  /** 图片附件 hash（`sha256:…`）；hub v0.2.42 起条目的图只存这里，旧版 hub 没有这个字段——读到就是空数组 */
+  images: string[];
   createdAt: string | null;
   updatedAt: string | null;
 }
@@ -816,6 +818,7 @@ function stackEntryOf(r: Record<string, unknown>): StackEntry | null {
     id,
     seq: r.seq,
     body: typeof r.body === 'string' ? r.body : '',
+    images: Array.isArray(r.images) ? r.images.filter((h): h is string => typeof h === 'string') : [],
     createdAt: text(r.createdAt),
     updatedAt: text(r.updatedAt),
   };
@@ -887,7 +890,8 @@ export function collectAttachmentHashes(node: unknown, out: Set<string> = new Se
   return out;
 }
 
-/** PUT 字节到 hub（登录 + practice:write；服务端 sha256 验真、Green 图片机审、幂等去重）。
+/** PUT 字节到 hub（登录 + practice:write；服务端 sha256 验真、Green 图片机审、幂等去重。
+ *  hub v0.2.42 起上传即应答、机审在后台；已知违规的哈希直接 400 `E_BLOB_REJECTED`）。
  *  返回 null = 成功；字符串 = 给用户看的失败原因 */
 export async function uploadBlob(
   home: string,
