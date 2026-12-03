@@ -403,40 +403,6 @@ practi collection move <[owner/]collection> <[owner/]practice|#N> --to <N>
                                            # #N = the item's number in `collection show`
 ```
 
-### Learning stacks
-
-A learning stack is a **completely private notebook** on the hub for recording how you learn and practise a topic as it happens (needs practihub v0.2.40 or later) — not reviewed, not searchable, visible to no one else. It is the seedbed that practices grow out of:
-
-```bash
-practi stack new <name>                  # start a stack (creating a closed name reopens it)
-practi stack record <stack> [<file>|--file <path>|-] [--image <path>]...
-                                         # append an entry while you work: body from a file
-                                         # or stdin; --image uploads pictures as the entry's
-                                         # attachments (stored apart from the body; an entry
-                                         # may be images only; needs practihub v0.2.42+)
-practi stack ls [--open|--closed] [--json]   # your stacks, open and closed sections
-practi stack show <stack> [--json]       # the whole stack; entries are numbered #N and
-                                         # each entry's images are listed
-practi stack edit <stack> #N [<file>|-] [--image <path>]... [--clear-images]
-                                         # rewrite one entry; --image adds images,
-                                         # --clear-images drops them
-practi stack rm-entry <stack> #N         # delete one entry
-practi stack close <stack> | practi stack reopen <stack>   # done with the topic / back at it
-practi stack rm <stack> --yes            # delete the stack and its entries
-```
-
-The loop: **record while you learn, harvest into practices**. When a recorded route has proved itself, `practi stack show <stack>` reads the full picture back — then follow "From a session to a practice" above to write it as a POP (`practi new` / `commit` / `push`, or improve an existing instance), and `practi stack close <stack>` when the topic is done. Limits: an entry holds at most 32KB (UTF-8); attachments draw from a 1GB per-user storage quota (`E_STORAGE_QUOTA` reports the used/limit bytes); 100 stack creations and 300 records a day.
-
-- **The commit is repository state, the document is a snapshot.** History lives in `chain.json` (local) and the hub instance's commit chain (remote) — never in the document.
-- **The read-edit-write loop, straight on the hub** — no local folder needed: `practi show <owner>/<name> --doc > x.json` (it hints the `--base` for that revision), edit `x.json`, then `practi commit <owner>/<name> --file x.json -m "…" --base vN`. `--base` is verified against the branch head before anything is sent: a mismatch refuses with zero requests — re-read with `show --doc` and redo the edit on the latest output (if someone else moved the head first, the hub says so with `E_HEAD_MOVED`, same advice). `--amend` replaces the head revision in place — older revisions stay readable, and without `-m` the original message is kept; other branches pointing at the old head move back to its parent. `--force` replaces the whole chain with the one document: **every earlier version becomes unreachable** (the hub reports how many it dropped) — only to discard history on purpose. Attachment bytes must reach the hub first (`practi blob add <owner>/<name> <file>`); a commit naming missing bytes is refused with the hashes to upload.
-- **The hub never changes the content.** Pushes are re-hashed server-side with the same SDK; visibility follows the instance (a PUBLIC instance's chain is readable by anyone, PRIVATE only by its owner); `practi visibility` switches it.
-- Deleting a practice folder removes the local copy only — the hub instance stays until `practi delete` removes it (permanent).
-- **A fork is your copy; a mirror follows.** `practi fork <owner>/<name>` puts a copy of a public practice's versions under your account — edit it like any practice of yours. A fork that has no versions of its own can instead **mirror** its upstream (`fork --mirror`, or `set <owner>/<name> --mirror on|off`): it shows the upstream's public versions as they change and stores nothing of its own. The first version you commit into it turns mirroring off — the command says so. When the upstream turns private or is deleted a mirror stays, on the last public content; it resumes when the upstream is public again. Forks and mirrors start with discussions off — `set <owner>/<name> --issues on` opens them.
-- **A collection is a curated, ordered list of practices** — yours or other people's. `collection add` collects a practice as it is (the item points at the original and goes unavailable if that one turns private or is deleted), or with `--fork` / `--mirror` collects a fork (a mirror) of it into your account, so the content stays. Items are numbered in `collection show`; `remove` and `move` take the practice's address or its `#N` — an unavailable item only by number. `collection delete` removes the list only; the practices it held stay, including forks it created.
-- **Anonymous publishing** — `practi visibility <owner>/<name> anonymous` moves the practice behind a three-part anonymous address `anonymous/<name>/<seq>` (`collection set --anonymous` does the same for a collection). The hub still knows the account internally and discussions show an anonymous author — but the address is the only public identity, and making it public again reveals the account, including on forks and collections that already hold copies.
-- **Refs address anonymous things** — an anonymous practice or collection is reachable only by its three-part ref `anonymous/<name>/<seq>`: `clone`, `show`, `fork`, and `collection add` all accept it. Named ones keep `<owner>/<name>`.
-- **Provenance** — `practi show <owner>/<name>` prints a `source:` line above the body when the shown content was first registered in a *different* practice on the hub (nothing printed when the practice itself is the original); `--json` always carries `source` (null when there is none). `practi source <hash>` answers it for any content hash — e.g. a step hash from `show --doc` — printing the registering practice and date, or `no public registration on the hub`.
-
 ## Finding things again
 
 `practi search` matches **every revision node in this practice** across `name`, `description`, `content`, declared `inputs`/`outputs` (so "which step produces boiling water" works), and loop prose. What to know before concluding "I never recorded that":
@@ -500,4 +466,3 @@ practi skill import <dir>                # replay a `practi skill export` direct
 - **Reproduce someone's practice** — `practi clone <owner>/<name>` → follow the working file (or `practi web`) → pin notes as you learn.
 - **Follow someone's practice** — `practi fork <owner>/<name> --mirror` (add `--clone` to keep a local copy). It tracks the upstream's public versions on its own; commit your own version only when you want to diverge — that stops the mirroring.
 - **Curate a collection** — `practi collection new <name>` → `practi collection add <name> <owner>/<name>` for each practice (`--fork` / `--mirror` when the collection must keep working if an original disappears) → `practi collection show <name>` to check the order → `practi collection move <name> <practice> --to <N>` to fix it.
-- **Keep a learning stack** — while exploring a topic, `practi stack new <name>` then `practi stack record <stack> [--image shot.png]` as you go (body from a file or stdin; `--image` uploads pictures as the entry's attachments — an entry may be images only; completely private — no review, no search) → when a route works, `practi stack show <stack>` and turn its entries into a practice via "From a session to a practice" → `practi stack close <stack>`.

@@ -140,25 +140,6 @@ anywhere
   practi collection move <[owner/]collection> <[owner/]practice|#N> --to <N>
                                 remove an item / move it to position N (#N = the item's
                                 number in `collection show`)
-  practi stack ls [--open|--closed] [--json]
-                                your learning stacks — private notebooks of what you are
-                                learning and practising (needs practihub v0.2.40 or later)
-  practi stack new <name>       start a stack (creating a closed name reopens it)
-  practi stack record <stack> [<file>|--file <path>|-] [--image <path>]...
-                                append an entry — body from a file or stdin; --image
-                                uploads images as the entry's attachments (an entry
-                                may be images only; images need practihub v0.2.42+)
-  practi stack show <stack> [--json]
-                                the whole stack, entries in order (#N numbers)
-  practi stack edit <stack> #N [<file>|--file <path>|-] [--image <path>]... [--clear-images]
-                                rewrite one entry (#N = its number in `stack show`);
-                                --image adds images, --clear-images drops them
-  practi stack rm-entry <stack> #N
-                                delete one entry
-  practi stack close <stack> | practi stack reopen <stack>
-                                close a stack you are done with / reopen it later
-  practi stack rm <stack> --yes
-                                delete the stack and its entries (attachments freed)
   practi notifications [-n N] [--since D] [--until D] [--json]
                                 mailbox from the hub (recent N, or a since/until range;
                                 YYYY-MM-DD or ISO datetime)
@@ -194,10 +175,6 @@ Editing is replacing: content addressing means a commit produces a **new root ha
 ### Hub (practihub, optional)
 
 A practice folder maps one-to-one onto a hub **instance** — a single-owner, GitHub-like home for one POP's revision chain with branches. `practi push` births the hub copy on first push; `practi clone <owner>/<name>` brings a full chain down as a folder. To find what to clone: `practi ls --remote` lists your practices on the hub, `practi search --remote [query]` browses or searches the public ones (plus your own), and `practi clone <name>` takes one of your own without the owner. Content addressing is untouched: the hub re-derives hashes server-side with the same SDK, and visibility follows the instance (PUBLIC chains readable by anyone, PRIVATE only by the owner). Hub commands default to practihub.com — `practi remote set` is only for pointing at another hub; whatever touches your account — and every clone — also needs `practi login` (browsing and searching public practices is the one thing that works anonymously). Reading a revision, its history, or editing instance metadata (`show` / `log` / `set` with an `<owner>/<name>` address) works straight against the hub, no local folder involved. A **fork** is your copy of someone's public practice: `practi fork <owner>/<name>` puts it under your account (public like its upstream unless `--private`; `--clone` also brings it down as a folder). A fork with no versions of its own can **mirror** its upstream instead (`fork --mirror`, or `practi set <owner>/<name> --mirror on|off`): it then shows the upstream's public versions as they change and stores nothing of its own — the first version you commit into it turns mirroring off, and the command says so. Forks and mirrors start with discussions off; `practi set <owner>/<name> --issues on|off` switches them on any practice. A **collection** is an ordered list of practices you curate: `practi collection new <name>`, then `practi collection add <collection> <owner>/<name>` collects a practice as it is, or with `--fork` / `--mirror` collects a fork (a mirror) of it into your account so the content stays even if the original disappears. `practi collection show <collection>` lists the items with their numbers; `remove` and `move` take a practice's address or its `#N`. Reading a collection's items needs practihub v0.2.33 or later. To look around someone's corner of the hub, `practi ls --remote <owner>` and `practi collection ls <owner>` list an account's public practices and collections — no login needed (the latter needs practihub v0.2.34 or later).
-
-### Learning stacks
-
-A **learning stack** is a completely private notebook on the hub for recording how you learn and practise a topic, jotted down as it happens (needs practihub v0.2.40 or later). Nothing in a stack is reviewed, searchable, or visible to anyone else — it is the seedbed that practices grow out of: `practi stack new <name>` starts one, `practi stack record <stack> [<file>|--file <path>|-] [--image <path>]...` appends an entry (body from a file or stdin; each `--image` uploads the picture — png/jpeg/webp/gif, ≤10MB — as one of the entry's attachments, stored apart from the body; needs practihub v0.2.42 or later; an entry may be images only), `practi stack show <stack>` reads the full picture back, and `edit` / `rm-entry` / `close` / `reopen` / `rm` keep it tidy (entries are numbered `#N`; numbers are never reused). When a recorded route has proved itself, turn its entries into a practice — write the POP following the skill's "From a session to a practice", then `practi new` / `commit` / `push` or improve an existing instance — and `practi stack close <stack>` when the topic is done. Limits: an entry holds at most 32KB of UTF-8; attachments draw from a 1GB per-user storage quota (`E_STORAGE_QUOTA` reports what is used); 100 stack creations and 300 records a day.
 
 ## License
 
