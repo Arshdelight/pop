@@ -25,7 +25,6 @@ import { runDelete } from './cmd/delete.js';
 import { runFork } from './cmd/fork.js';
 import { runSource } from './cmd/source.js';
 import { runCollection, COLLECTION_USAGE } from './cmd/collection.js';
-import { runStack, STACK_USAGE } from './cmd/stack.js';
 import { runSpec } from './cmd/spec.js';
 import { runLogin, runLogout, runMe } from './cmd/login.js';
 import { runRemote } from './cmd/remote.js';
@@ -168,25 +167,6 @@ anywhere:
   practi collection move <[owner/]collection> <[owner/]practice|#N> --to <N>
                                  remove an item / move it to position N
                                  (#N = the item's number in \`collection show\`)
-  practi stack ls [--open|--closed] [--json]
-                                 your learning stacks — private notebooks of what
-                                 you are learning and practising (needs practihub
-                                 v0.2.40 or later)
-  practi stack new <name>        start a stack (creating a closed name reopens it)
-  practi stack record <stack> [<file>|--file <path>|-] [--image <path>]...
-                                 append an entry — body from a file or stdin; --image
-                                 uploads images as the entry's attachments (an entry
-                                 may be images only; images need practihub v0.2.42+)
-  practi stack show <stack> [--json]
-                                 the whole stack, entries in order (#N numbers)
-  practi stack edit <stack> #N [<file>|--file <path>|-] [--image <path>]... [--clear-images]
-                                 rewrite one entry (#N = its number in \`stack show\`);
-                                 --image adds images, --clear-images drops them
-  practi stack rm-entry <stack> #N
-                                 delete one entry
-  practi stack close <stack> | practi stack reopen <stack>
-                                 close a stack you are done with / reopen it later
-  practi stack rm <stack> --yes  delete the stack and its entries (attachments freed)
   practi notifications [-n N] [--since D] [--until D] [--json]
                                  mailbox from the hub (recent N, or a since/until
                                  range; YYYY-MM-DD or ISO datetime)
@@ -521,47 +501,6 @@ async function main(rawArgv: string[]): Promise<number> {
         fork: values.fork === true,
         mirror: values.mirror === true,
         to: values.to,
-      });
-    }
-    case 'stack': {
-      const sub = rest[0];
-      const { values, positionals } = parseArgs({
-        args: rest.slice(1),
-        options: {
-          ...COMMON,
-          json: { type: 'boolean' as const },
-          open: { type: 'boolean' as const },
-          closed: { type: 'boolean' as const },
-          file: { type: 'string' as const },
-          image: { type: 'string' as const, multiple: true },
-          'clear-images': { type: 'boolean' as const },
-          yes: { type: 'boolean' as const },
-        },
-        allowPositionals: true,
-      });
-      const known = ['ls', 'new', 'record', 'show', 'edit', 'rm-entry', 'close', 'reopen', 'rm'] as const;
-      const action = known.find((k) => k === sub);
-      // --help/-h 落在子命令位时被 rest[0] 吃掉、parseArgs 看不到——补判 sub 才能让
-      // `practi stack --help` 走 stdout、退出 0 的约定
-      if (values.help || sub === '--help' || sub === '-h') {
-        console.log(STACK_USAGE);
-        return 0;
-      }
-      if (action === undefined) {
-        console.error(STACK_USAGE);
-        return 1;
-      }
-      return await runStack({
-        dataDir: str(values['data-dir']),
-        action,
-        positional: positionals,
-        json: values.json === true,
-        open: values.open === true,
-        closed: values.closed === true,
-        file: values.file,
-        images: values.image ?? [],
-        clearImages: values['clear-images'] === true,
-        yes: values.yes === true,
       });
     }
     case 'skill': {
