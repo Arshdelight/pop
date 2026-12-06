@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import { loadWorkspace, validateWorkspace } from '@arshdelight/pop-sdk';
 import { createRepo, saveChain } from '../practice.js';
-import { printQualityHints } from '../quality.js';
+import { printQualityHints, issuesToDetails } from '../quality.js';
 import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
-import { authedFetch, fetchMyUsername, hubRefPath } from '../client.js';
+import { authedFetch, fetchMyUsername, grantedScopes, hubRefPath } from '../client.js';
 import { CliError, EXIT, UsageError, hubFailure } from '../cli/errors.js';
 import { hint, printJson } from '../cli/output.js';
 import { stageRemoteDoc } from './commit.js';
@@ -68,11 +68,8 @@ export async function runNew(opts: NewOpts): Promise<number> {
       throw new CliError('E_JSON', (e as Error).message, EXIT.FAILED);
     }
   }
+  // 目录已存在 / base 文档不合法由 createRepo 抛具体的 CliError（统一错误出口），这里不再兜底转述
   const repo = createRepo(process.cwd(), name, baseDoc, opts.message);
-  if (repo === null) {
-    // createRepo 自己把具体原因打在 stderr（目录已存在 / base 文档不合法）——这里统一出口
-    throw new CliError('E_LOCAL', `could not birth the practice folder "${name}"`, EXIT.FAILED);
-  }
   if (baseDoc !== undefined) {
     const root = repo.chain.commits[0]!.root;
     // 与 new/edit 时代同口径的子树门禁：本次内容的 E_* 拦下（链已停在空仓库，
@@ -81,13 +78,17 @@ export async function runNew(opts: NewOpts): Promise<number> {
     const mine = subtreeFiles(loaded, root);
     const issues = validateWorkspace(loaded).filter((i) => mine.has(i.file));
     if (issues.length > 0) {
-      for (const i of issues) console.error(`  ${i.code}: ${i.message}${i.hint ? ` (${i.hint})` : ''}`);
       // 回滚诞生：链清空、工作文件撤掉——干净拒绝，不留「已上链却报未提交」的矛盾态
       repo.chain.commits = [];
       repo.chain.branches = { main: null };
       saveChain(repo);
       if (fs.existsSync(repo.filePath)) fs.unlinkSync(repo.filePath);
-      throw new CliError('E_LOCAL', 'not committed — the folder is born empty; fix the document and `practi commit -m "..."` inside it', EXIT.FAILED);
+      throw new CliError(
+        'E_LOCAL',
+        'not committed — the folder is born empty; fix the document and `practi commit -m "..."` inside it',
+        EXIT.FAILED,
+        issuesToDetails(issues),
+      );
     }
     printQualityHints(loaded, root);
   }
@@ -132,7 +133,7 @@ async function newOnHub(name: string, file: string, messageOpt: string | undefin
           `add to it with \`practi commit ${me}/${name} --file <path|->\``,
         );
       }
-      throw await hubFailure(mk);
+      throw await hubFailure(mk, undefined, grantedScopes(dataDir));
     }
     if (typeof mkBody.owner !== 'string' || mkBody.owner === '') {
       throw new CliError('E_HUB_ERROR', 'the hub accepted the instance but did not name its owner (hub version too old for the two-software model?)', EXIT.FAILED);

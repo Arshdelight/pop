@@ -84,7 +84,7 @@ export async function runDelete(opts: DeleteOpts): Promise<number> {
     `/api/v1/instances/${hubRefPath(owner, name)}`,
     { method: 'DELETE' }
   );
-  if (!res.ok) throw await hubFailure(res);
+  if (!res.ok) throw await hubFailure(res, undefined, grantedScopes(dir));
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (localPath) {
     fs.rmSync(localPath, { recursive: true, force: true });

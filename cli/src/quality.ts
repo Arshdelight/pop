@@ -1,6 +1,19 @@
 import { qualityWarnings, type QualityWarning, type Workspace } from '@arshdelight/pop-sdk';
 import { shortHash } from './render.js';
 
+/** E_* 拦截的问题清单 → 错误对象的 details（统一错误出口后不再往 stderr 打逐行） */
+export function issuesToDetails(
+  issues: readonly { code: string; message: string; hint?: string; file?: string; line?: number }[],
+): (Record<string, unknown> & { code: string; message: string })[] {
+  return issues.map((i) => ({
+    code: i.code,
+    message: i.message,
+    ...(i.file !== undefined ? { file: i.file } : {}),
+    ...(i.hint !== undefined ? { hint: i.hint } : {}),
+    ...(i.line !== undefined ? { line: i.line } : {}),
+  }));
+}
+
 /**
  * 打印本次子树的 W_* 提示。
  *

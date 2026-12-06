@@ -124,6 +124,7 @@ export async function cloneRepo(opts: CloneOpts): Promise<CloneResult> {
       'E_CLONE_INCOMPLETE',
       `clone incomplete: ${sync.failed.length} revision(s) failed to fetch — the partial folder is at ${dir}`,
       EXIT.FAILED,
+      sync.failed.map((f) => ({ code: 'E_CLONE_INCOMPLETE', message: f.message, hash: f.hash })),
     );
   }
 

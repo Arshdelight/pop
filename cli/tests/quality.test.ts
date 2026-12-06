@@ -73,7 +73,8 @@ describe('practi new --base: quality hints (W_*)', () => {
     const r = await runIn(parent, home, ['new', 'bad-p', '--base', writeDoc(parent, 'bad.json', { name: 'Bad doc', content: 'body', notAField: true })]);
 
     expect(r.code).toBe(1);
-    expect(r.stderr).toContain('E_SCHEMA');
+    // E_SCHEMA 进 stdout 的错误对象（4b-5：createRepo 抛 CliError，不再打 stderr）
+    expect(json(r.stdout).error.code).toBe('E_SCHEMA');
     expect(fs.existsSync(`${parent}/bad-p`)).toBe(false); // 干净拒绝，不留半截文件夹
     expect(r.stderr).not.toContain('quality hints'); // 拒收路径根本不走到体检
   });
@@ -89,9 +90,11 @@ describe('practi new --base: quality hints (W_*)', () => {
     })]);
 
     expect(r.code).toBe(1);
-    expect(r.stderr).toContain('E_BLOB_MISSING');
+    // E_BLOB_MISSING 进错误对象的 details（4b-5：拦截清单不再打 stderr）
+    const body = json(r.stdout);
+    expect((body.error.details as { code: string }[]).some((d) => d.code === 'E_BLOB_MISSING')).toBe(true);
     // 「not committed」走统一错误出口（4b-1：stdout JSON）；回滚诞生：链清空、工作文件撤掉
-    expect(json(r.stdout).error.message).toContain('not committed');
+    expect(body.error.message).toContain('not committed');
     expect(fs.existsSync(path.join(parent, 'ghost-p', 'ghost-p.json'))).toBe(false);
     expect(r.stderr).not.toContain('quality hints');
   });

@@ -38,9 +38,9 @@ function practicesHome(): string {
 
 export function runWeb(opts: WebOpts): number {
   if (opts.dir) {
-    // 显式 --dir 定位失败是硬错误（用户点名了一个文件夹）
+    // 显式 --dir 定位失败是硬错误（用户点名了一个文件夹）——resolveRepo 直接抛 E_LOCAL（统一错误出口）
     const repo = resolveRepo({ dir: opts.dir, verb: 'web' });
-    if (repo === null) return 1;
+    if (repo === null) return 1; // 类型收窄用：resolveRepo 现在失败即抛，运行时不会是 null
     return serve({ kind: 'repo', repo }, opts);
   }
   const fromCwd = findRepoFromCwd(process.cwd());

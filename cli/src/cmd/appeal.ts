@@ -1,4 +1,4 @@
-import { authedFetch, hubRefPath, normalizeHashRef } from '../client.js';
+import { authedFetch, grantedScopes, hubRefPath, normalizeHashRef } from '../client.js';
 import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
 import { UsageError, hubFailure } from '../cli/errors.js';
@@ -10,7 +10,6 @@ export interface AppealOpts {
   positional: string[];
   root?: string;
   reason?: string;
-  json?: boolean;
 }
 
 const APPEAL_USAGE = 'appeal submit <owner>/<name> --root <sha256|64hex> --reason <text>   |   appeal list <owner>/<name>';
@@ -43,7 +42,7 @@ export async function runAppeal(opts: AppealOpts): Promise<number> {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ rootHash: root, reason }),
     });
-    if (!res.ok) throw await hubFailure(res);
+    if (!res.ok) throw await hubFailure(res, undefined, grantedScopes(dir));
     const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     hint('the hub targets the offending pop automatically (direct or inherited rejection).');
     hint('outcome arrives as a hub notification — check `practi notifications`.');
@@ -53,7 +52,7 @@ export async function runAppeal(opts: AppealOpts): Promise<number> {
 
   if (opts.action === 'list') {
     const res = await authedFetch(dir, path);
-    if (!res.ok) throw await hubFailure(res);
+    if (!res.ok) throw await hubFailure(res, undefined, grantedScopes(dir));
     const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     printJson(body);
     return 0;

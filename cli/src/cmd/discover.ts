@@ -51,7 +51,6 @@ async function reachable<T>(remote: string, call: () => Promise<T>): Promise<T> 
 
 export interface LsRemoteOpts {
   dataDir?: string;
-  json?: boolean;
 }
 
 /** practi ls --remote：我在 hub 上的全部实践（私密/公开），按最近更新排 */
@@ -68,7 +67,6 @@ export async function runLsRemote(opts: LsRemoteOpts): Promise<number> {
 
 export interface LsRemoteAccountOpts {
   dataDir?: string;
-  json: boolean;
   owner: string;
 }
 
@@ -94,7 +92,6 @@ export interface SearchRemoteOpts {
   /** 查询词；多词 = AND（与本地 search 同约定），全空 = 浏览最近更新的公开实践 */
   positional: string[];
   limit: number;
-  json: boolean;
 }
 
 /** practi search --remote [query...]：公开实践（hub 排名）+ 我自己的（按名字/描述匹配，排前面） */

@@ -1,4 +1,4 @@
-import { authedFetch, hubRefPath } from '../client.js';
+import { authedFetch, grantedScopes, hubRefPath } from '../client.js';
 import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
 import { UsageError, hubFailure } from '../cli/errors.js';
@@ -7,7 +7,6 @@ import { printJson } from '../cli/output.js';
 export interface VisibilityOpts {
   dataDir?: string;
   positional: string[];
-  json?: boolean;
 }
 
 const VISIBILITY_USAGE = 'visibility <owner>/<name> public|private|anonymous';
@@ -46,12 +45,12 @@ export async function runVisibility(opts: VisibilityOpts): Promise<number> {
   const body = (await res.json().catch(() => ({}) as Record<string, unknown>)) as Record<string, unknown>;
   if (!res.ok) {
     if (body.code === 'E_ANONYMOUS_ADDRESS_TAKEN') {
-      throw await hubFailure(res, 'that anonymous address is taken — run the command again (the hub assigns the next free number)');
+      throw await hubFailure(res, 'that anonymous address is taken — run the command again (the hub assigns the next free number)', grantedScopes(dir));
     }
     if (body.code === 'E_HEAD_NOT_PUBLIC') {
-      throw await hubFailure(res, `the head version of ${owner}/${name} has not passed review yet — a practice needs an approved head version to go anonymous; make it public and let the head through review first`);
+      throw await hubFailure(res, `the head version of ${owner}/${name} has not passed review yet — a practice needs an approved head version to go anonymous; make it public and let the head through review first`, grantedScopes(dir));
     }
-    throw await hubFailure(res);
+    throw await hubFailure(res, undefined, grantedScopes(dir));
   }
   printJson(body);
   return 0;

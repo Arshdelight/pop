@@ -7,7 +7,6 @@ import { printJson } from '../cli/output.js';
 export interface SourceOpts {
   dataDir?: string;
   positional: string[];
-  json?: boolean;
 }
 
 const SOURCE_USAGE = 'source <hash> [--json]';

@@ -1,4 +1,4 @@
-import { authedFetch } from '../client.js';
+import { authedFetch, grantedScopes } from '../client.js';
 import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
 import { hubFailure, UsageError } from '../cli/errors.js';
@@ -17,7 +17,6 @@ export interface NotificationsOpts {
   limit?: number;
   since?: string;
   until?: string;
-  json?: boolean;
 }
 
 const NOTIFICATIONS_USAGE = 'notifications [-n <limit>] [--since YYYY-MM-DD|ISO] [--until YYYY-MM-DD|ISO] [--json]';
@@ -68,7 +67,7 @@ export async function runNotifications(opts: NotificationsOpts): Promise<number>
   const qs = params.toString();
 
   const res = await authedFetch(dataDir, `/api/v1/notifications${qs ? `?${qs}` : ''}`);
-  if (!res.ok) throw await hubFailure(res);
+  if (!res.ok) throw await hubFailure(res, undefined, grantedScopes(dataDir));
   const data = (await res.json()) as { items?: NotificationRow[]; unread?: number };
   printJson({ unread: data.unread ?? 0, items: data.items ?? [] });
   return 0;

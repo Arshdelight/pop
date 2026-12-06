@@ -15,7 +15,7 @@ import { UsageError } from '../errors.js';
 
 /**
  * hub：与 practihub 往来的命令。条目内容照抄原 index.ts 的 USAGE 与各 case 的 help 行；
- * run 里的调用原样搬运（含 limit 解析这类小胶水），输出本步一律不动。
+ * run 里的调用原样搬运（含 limit 解析这类小胶水）；输出已统一成 JSON（4b-3）。
  */
 
 /** collection 的 parseArgs 选项袋：原 case 对所有子命令一次解析，照原样给每个子命令都挂全（不收紧可接受的写法） */
@@ -40,7 +40,6 @@ function collectionRun(action: 'ls' | 'new' | 'show' | 'set' | 'delete' | 'add' 
       dataDir: str(args.values['data-dir']),
       action,
       positional: args.positionals,
-      json: args.values.json === true,
       name: args.values.name as string | undefined,
       description: args.values.description as string | undefined,
       public: args.values.public === true,
@@ -151,7 +150,7 @@ export const hubCommands: CommandSpec[] = [
     notes: ['provenance; a full hash — bare 64-hex is fine, prefixes are not'],
     options: { json: { type: 'boolean' as const } },
     run: (args) =>
-      runSource({ dataDir: str(args.values['data-dir']), positional: args.positionals, json: args.values.json === true }),
+      runSource({ dataDir: str(args.values['data-dir']), positional: args.positionals }),
   },
   {
     name: 'ls',
@@ -169,7 +168,6 @@ export const hubCommands: CommandSpec[] = [
     run: (args) =>
       runLs({
         dataDir: str(args.values['data-dir']),
-        json: args.values.json === true,
         remote: args.values.remote === true,
         positional: args.positionals,
       }),
@@ -261,7 +259,6 @@ export const hubCommands: CommandSpec[] = [
         limit,
         since: args.values.since as string | undefined,
         until: args.values.until as string | undefined,
-        json: args.values.json === true,
       });
     },
   },
@@ -283,7 +280,6 @@ export const hubCommands: CommandSpec[] = [
             positional: args.positionals,
             root: args.values.root as string | undefined,
             reason: args.values.reason as string | undefined,
-            json: args.values.json === true,
           }),
       },
       {
@@ -298,7 +294,6 @@ export const hubCommands: CommandSpec[] = [
             positional: args.positionals,
             root: args.values.root as string | undefined,
             reason: args.values.reason as string | undefined,
-            json: args.values.json === true,
           }),
       },
     ],
@@ -313,7 +308,7 @@ export const hubCommands: CommandSpec[] = [
     ],
     options: { json: { type: 'boolean' as const } },
     run: (args) =>
-      runVisibility({ dataDir: str(args.values['data-dir']), positional: args.positionals, json: args.values.json === true }),
+      runVisibility({ dataDir: str(args.values['data-dir']), positional: args.positionals }),
   },
   {
     name: 'delete',

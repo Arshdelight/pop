@@ -27,7 +27,20 @@ export async function dispatch(rawArgv: string[]): Promise<number> {
   // 全局 flag：--checkversion / --check-version 强制版本检测（任何命令可搭；正常态
   // 也可单独用来主动查更新）。剥掉再分发——各命令 parseArgs 不认识全局 flag。
   const forceCheck = rawArgv.includes('--checkversion') || rawArgv.includes('--check-version');
-  const argv = rawArgv.filter((a) => a !== '--checkversion' && a !== '--check-version');
+  let argv = rawArgv.filter((a) => a !== '--checkversion' && a !== '--check-version');
+
+  // `practi --as <账号> <命令>`：--as 写在命令前面也认（文档与提示里都是这个写法）。
+  // 写成命令后面的选项（`practi push --as <账号>`）照旧由各命令的 parseArgs 接，两种写法等价
+  let presetAs: string | undefined;
+  if (argv[0] === '--as' || argv[0]?.startsWith('--as=')) {
+    const inline = argv[0]!.startsWith('--as=');
+    presetAs = inline ? argv[0]!.slice('--as='.length) : argv[1];
+    if (presetAs === undefined || presetAs === '' || presetAs.startsWith('-')) {
+      throw new UsageError('--as needs an account name', '--as <account> <command>');
+    }
+    argv = inline ? argv.slice(1) : argv.slice(2);
+  }
+
   const cmd = argv[0] ?? 'help';
 
   // 命令前注入的版本检测（缓存 10 分钟；失败也缓存不重复触发；输出全走 stderr）。
@@ -116,7 +129,8 @@ export async function dispatch(rawArgv: string[]): Promise<number> {
     // 父命令没带子命令名已在上面拦下，这里只是类型收窄的兜底
     throw new UsageError(`${path} needs a subcommand`, entry.usage?.[0]);
   }
-  // 身份选型：--as 记下（一次进程只跑一条命令，进程级一份就够）；PRACTI_TOKEN 在 resolveIdentity 里优先
-  selectIdentity({ as: typeof values['as'] === 'string' ? values['as'] : undefined });
+  // 身份选型：--as 记下（一次进程只跑一条命令，进程级一份就够）；命令前后两种写法都认，
+  // 两处都写时以命令后面的为准；PRACTI_TOKEN 在 resolveIdentity 里优先
+  selectIdentity({ as: typeof values['as'] === 'string' ? values['as'] : presetAs });
   return await spec.run({ values, positionals, path });
 }

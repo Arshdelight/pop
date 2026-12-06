@@ -55,8 +55,11 @@ describe('practi basics: version, help, unknown commands', () => {
     await init(home);
     const r = await runIn(tempDataDir(), home, ['log']);
     expect(r.code).toBe(1);
-    expect(r.stderr).toContain('works inside a practice folder');
-    expect(r.stderr).toContain('practi new <name>');
+    // 统一错误出口（4b-5：定位失败也走 throw）——原 stderr 那两句进 stdout 的错误对象
+    const parsed = json(r.stdout);
+    expect(parsed.error.code).toBe('E_LOCAL');
+    expect(parsed.error.message).toContain('works inside a practice folder');
+    expect(parsed.error.message).toContain('practi new <name>');
   });
 
   it('unified error exit: `practi log` outside a practice folder → exit 1, one JSON error object on stdout', async () => {

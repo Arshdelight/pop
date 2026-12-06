@@ -8,7 +8,6 @@ import { runLsRemote, runLsRemoteAccount } from './discover.js';
 
 export interface LsOpts {
   dataDir?: string;
-  json?: boolean;
   /** 列 hub 上我的实例（owner 全量视角），不扫本地家目录 */
   remote?: boolean;
   /** --remote 后面可选的账号：给了就列那个账号的公开实践 */
@@ -32,7 +31,7 @@ export async function runLs(opts: LsOpts): Promise<number> {
     throw new UsageError('ls takes at most one owner name (with --remote)', LS_USAGE);
   }
   if (opts.remote === true) {
-    if (owner !== undefined) return runLsRemoteAccount({ dataDir: opts.dataDir, json: opts.json === true, owner });
+    if (owner !== undefined) return runLsRemoteAccount({ dataDir: opts.dataDir, owner });
     return runLsRemote(opts);
   }
   if (owner !== undefined) {

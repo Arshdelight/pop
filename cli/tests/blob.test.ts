@@ -108,7 +108,8 @@ describe('attachment pointers validate against the instance blob channel', () =>
     fs.writeFileSync(workingFile(repo), JSON.stringify(doc, null, 2) + '\n', 'utf8');
     const r = await runIn(repo, home, ['commit', '-m', 'ghost']);
     expect(r.code).toBe(1);
-    expect(r.stderr).toMatch(/E_BLOB_MISSING/); // 门禁行仍在 stderr
+    // 门禁清单进错误对象的 details（4b-5：拦截行不再打 stderr）
+    expect((json(r.stdout).error.details as { code: string }[]).some((d) => d.code === 'E_BLOB_MISSING')).toBe(true);
     // 「not committed」的失败原因走统一错误出口（4b-1：stdout JSON）
     expect(json(r.stdout).error.message).toContain('not committed');
 

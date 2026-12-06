@@ -220,6 +220,9 @@ export function createLoopbackSession(): LoopbackSession {
     settled = true;
     if (timer) clearTimeout(timer);
     server.close(() => {});
+    // 浏览器会把回调这条连接留着当 keep-alive：只关监听套接字的话，进程要等浏览器自己断开才退
+    // （实测几秒，别的浏览器可能更久）。应答已经发完，空闲连接直接收掉，命令拿到结果就走
+    server.closeIdleConnections();
     if (err) rejectCode?.(err);
     else resolveCode?.(code ?? '');
   }

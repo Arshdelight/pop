@@ -3,11 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { createFromDoc, loadWorkspace, validateWorkspace, type Workspace } from '@arshdelight/pop-sdk';
 import { appendChainCommit, chainHead, openPool, resolveRepo, saveChain, type ChainCommit, type Repo } from '../practice.js';
-import { printQualityHints } from '../quality.js';
+import { printQualityHints, issuesToDetails } from '../quality.js';
 import { shortHash } from '../render.js';
 import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
-import { authedFetch, fetchDirectInstance, hubRefPath, HubApiError, normalizeHashRef, type ApiReply, type DirectInstanceView } from '../client.js';
+import { authedFetch, fetchDirectInstance, grantedScopes, hubRefPath, HubApiError, normalizeHashRef, type ApiReply, type DirectInstanceView } from '../client.js';
 import { CliError, EXIT, UsageError, hubFailure } from '../cli/errors.js';
 import { printJson } from '../cli/output.js';
 import { missingBlobsOf, stripAttachmentUrls } from './push.js';
@@ -126,8 +126,7 @@ export async function runCommit(opts: CommitOpts): Promise<number> {
   const issues = validateWorkspace(loaded).filter((i) => mine.has(i.file));
   if (issues.length > 0) {
     rollbackCommit(repo, commit);
-    for (const i of issues) console.error(`  ${i.code}: ${i.message}${i.hint ? ` (${i.hint})` : ''}`);
-    throw new CliError('E_LOCAL', 'not committed — fix the document and try again', EXIT.FAILED);
+    throw new CliError('E_LOCAL', 'not committed — fix the document and try again', EXIT.FAILED, issuesToDetails(issues));
   }
   printQualityHints(loaded, root);
   printJson({
@@ -183,8 +182,7 @@ export function stageRemoteDoc(
     const mine = subtreeFiles(loaded, root);
     const issues = validateWorkspace(loaded).filter((i) => mine.has(i.file) && i.code !== 'E_BLOB_MISSING');
     if (issues.length > 0) {
-      for (const i of issues) console.error(`  ${i.code}: ${i.message}${i.hint ? ` (${i.hint})` : ''}`);
-      throw new CliError('E_LOCAL', 'not committed — fix the document and try again', EXIT.FAILED);
+      throw new CliError('E_LOCAL', 'not committed — fix the document and try again', EXIT.FAILED, issuesToDetails(issues));
     }
     return {
       root,
@@ -247,7 +245,7 @@ async function commitRemote(opts: CommitOpts): Promise<number> {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ name: parsed.branch }),
       });
-      if (!mk.ok) throw await hubFailure(mk);
+      if (!mk.ok) throw await hubFailure(mk, undefined, grantedScopes(dataDir));
       view = await fetchDirectInstance(dataDir, remote, owner, name, parsed.seq, parsed.branch);
     }
     const branch = view.branch;
@@ -333,7 +331,7 @@ async function commitRemote(opts: CommitOpts): Promise<number> {
           `upload each one with \`practi blob add ${address} <file-or-url>\`, then commit again`,
         );
       }
-      throw await hubFailure(res);
+      throw await hubFailure(res, undefined, grantedScopes(dataDir));
     };
 
     if (opts.amend === true) {

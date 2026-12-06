@@ -15,7 +15,6 @@ export interface SearchOpts {
   dir?: string;
   positional: string[]; // 查询词；多词 = AND（见 help），带引号可传整串
   limit: number;
-  json: boolean;
   /** 把本地笔记（.practi/notes.json）一并纳入索引文本；默认关，避免改变既有命中集合 */
   notes: boolean;
   /** 查 hub 上的实践（公开 + 我的）而不是这个实践的节点池；anywhere 命令 */

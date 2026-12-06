@@ -237,7 +237,8 @@ describe('new：实例文件夹诞生', () => {
 
     const again = await runIn(parent, home, ['new', 'my-practice']);
     expect(again.code).toBe(1);
-    expect(again.stderr).toMatch(/already exists/);
+    // 目录已存在的具体原因进 stdout 的错误对象（4b-5：createRepo 抛 CliError，不再打 stderr）
+    expect(json(again.stdout).error.message).toMatch(/already exists/);
   });
 
   it('new 空仓库：链空支 null，工作文件不存在时 commit 给指引', async () => {
@@ -922,9 +923,9 @@ describe('web：实例浏览器', () => {
       child.kill();
     }
 
-    // 显式 --dir 指向非实例文件夹仍是硬错误（用户点名了文件夹）
+    // 显式 --dir 指向非实例文件夹仍是硬错误（用户点名了文件夹；4b-5 起错误文本进 stdout 对象）
     const bad = await runIn(parent, home, ['web', '--dir', parent, '--no-open']);
     expect(bad.code).toBe(1);
-    expect(bad.stderr).toContain('not a practice folder');
+    expect(json(bad.stdout).error.message).toContain('not a practice folder');
   });
 });

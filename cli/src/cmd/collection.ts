@@ -36,8 +36,6 @@ export interface CollectionOpts {
   dataDir?: string;
   action: CollectionAction;
   positional: string[];
-  /** 兼容开关：--json 现在是唯一输出，传不传都一样 */
-  json?: boolean;
   /** set：--name */
   name?: string;
   /** new / set：--description */

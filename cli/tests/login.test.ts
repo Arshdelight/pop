@@ -446,6 +446,18 @@ describe('practi login（身份分账版）', () => {
     expect(lizBody.identity.username).toBe('liz');
     expect(lizBody.account.username).toBe('liz'); // hub 按 Bearer 令牌认出的是 liz
 
+    // 文档里的写法是 `practi --as <账号> <命令>`：--as 写在命令前面也认，`--as=<账号>` 同理
+    const asLizFront = await pop(home, ['--as', 'liz', 'me']);
+    expect(asLizFront.code).toBe(0);
+    expect(json(asLizFront.stdout).identity).toMatchObject({ source: 'named', username: 'liz' });
+    const asLizInline = await pop(home, ['--as=liz', 'me']);
+    expect(asLizInline.code).toBe(0);
+    expect(json(asLizInline.stdout).account.username).toBe('liz');
+    // --as 后面没给账号名 → 用法错
+    const asNobody = await pop(home, ['--as']);
+    expect(asNobody.code).toBe(64);
+    expect(json(asNobody.stdout).error.code).toBe('E_USAGE');
+
     const asCurrent = await pop(home, ['me']);
     expect(asCurrent.code).toBe(0);
     expect(json(asCurrent.stdout).identity.username).toBe('amy');

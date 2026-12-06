@@ -170,15 +170,6 @@ export function writeDoc(dir: string, name: string, doc: unknown): string {
   return file;
 }
 
-/** `practi commit`（含 --amend）结果对象里的 root_hash（2026-12-06 起 stdout 只有一个 JSON 值） */
-export function committedRoot(stdout: string): string {
-  const out = JSON.parse(stdout) as { root_hash?: string };
-  if (typeof out.root_hash !== 'string') {
-    throw new Error(`expected root_hash in CLI output:\n${stdout}\n--stderr--\n`);
-  }
-  return out.root_hash;
-}
-
 /* ── web server spawn helpers ── */
 
 export function freePort(): Promise<number> {

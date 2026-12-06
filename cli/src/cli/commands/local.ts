@@ -21,7 +21,7 @@ import { UsageError } from '../errors.js';
  * 本地实践：围绕实践文件夹本体（工作文件、链、池）的命令。
  * 条目内容照抄原 index.ts 的 USAGE 与各 case 的 help 行；run 里除个数检查（交给分发器）外的
  * 语义闸原样保留（commit 的两道前置闸本步起改抛 UsageError——统一错误出口）。
- * 本地组命令的输出已统一成 JSON（4b-1）；usage／summary／notes 帮助文字第 4c 步统一过。
+ * 本地组命令的输出已统一成 JSON（4b-1）；帮助文字里的 --json 提法与文本模式残留已在 4b-5 清理。
  */
 export const localCommands: CommandSpec[] = [
   {
@@ -123,7 +123,7 @@ export const localCommands: CommandSpec[] = [
     name: 'branch',
     usage: ['branch [name] [-d <name>] [--from <hash>]'],
     summary: 'list / create / delete branches',
-    notes: ['* marks the current one'],
+    notes: ['`current` is the branch you are on'],
     options: {
       from: { type: 'string' as const },
       delete: { type: 'string' as const, short: 'd' },
@@ -283,11 +283,10 @@ export const localCommands: CommandSpec[] = [
     },
     run: (args) => {
       const limit = args.values.limit ? Number(args.values.limit) : 20;
-      // json 留给 --remote 的半边（discover，4b-3 才统一）；本地半边不再看它
+      // --json 开关留在选项袋里（兼容，不报错）；输出统一 JSON 后不再往下传
       return runSearch({
         positional: args.positionals,
         limit: Number.isInteger(limit) && limit > 0 ? Math.min(limit, 50) : 20,
-        json: args.values.json === true,
         notes: args.values.notes === true,
         dir: args.values.dir as string | undefined,
         remote: args.values.remote === true,

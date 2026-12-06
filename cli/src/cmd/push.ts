@@ -1,7 +1,7 @@
 import { exportSubtree, createFromDoc, readBlob } from '@arshdelight/pop-sdk';
 import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
-import { authedFetch, collectAttachmentHashes, hubRefPath, uploadBlob, blobOnHub } from '../client.js';
+import { authedFetch, collectAttachmentHashes, grantedScopes, hubRefPath, uploadBlob, blobOnHub } from '../client.js';
 import { CliError, EXIT, hubFailure } from '../cli/errors.js';
 import { hint, printJson } from '../cli/output.js';
 import { mirrorStoppedNote } from './fork.js';
@@ -186,11 +186,11 @@ export async function pushRepo(
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ name: branch }),
     });
-    if (!mk.ok) throw await hubFailure(mk);
+    if (!mk.ok) throw await hubFailure(mk, undefined, grantedScopes(opts.dataDir));
     viewRes = await authedFetch(opts.dataDir, `${base}?branch=${encodeURIComponent(branch)}`);
     view = (await viewRes.json().catch(() => ({}))) as Record<string, unknown>;
   }
-  if (!viewRes.ok) throw await hubFailure(viewRes);
+  if (!viewRes.ok) throw await hubFailure(viewRes, undefined, grantedScopes(opts.dataDir));
   const hubHead = typeof view.branch_head_hash === 'string' ? view.branch_head_hash : null;
 
   if (hubHead === head) {
@@ -302,7 +302,7 @@ export async function pushRepo(
           res.status,
         );
       }
-      throw await hubFailure(res);
+      throw await hubFailure(res, undefined, grantedScopes(opts.dataDir));
     }
     parent = c.root;
     c.pushedAt = new Date().toISOString();
@@ -381,7 +381,7 @@ async function forcePush(
     body: JSON.stringify({ commits, documents, branches }),
   });
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) throw await hubFailure(res);
+  if (!res.ok) throw await hubFailure(res, undefined, grantedScopes(ctx.dataDir));
   const now = new Date().toISOString();
   for (const c of repo.chain.commits) c.pushedAt = now;
   saveChain(repo);
