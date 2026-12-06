@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parseDocument } from '@arshdelight/pop-sdk';
-import { freePort, init, pop, runIn, tempDataDir, chainOf, workingFile, writeDoc } from './helpers.js';
+import { freePort, init, json, pop, runIn, tempDataDir, chainOf, workingFile, writeDoc } from './helpers.js';
 
 /**
  * 直读面（2026-11-27）：带 `<owner>/<name>[@branch]` 地址直接操作 hub——
@@ -350,16 +350,18 @@ describe('配置面', () => {
     expect(me.stderr).toMatch(/not logged in — run `practi login` first/);
   });
 
-  it('init / config：退役指引 + 退出 1', async () => {
+  it('init / config：退役指引 + 退出 64（E_RETIRED JSON）', async () => {
     const bare = tempDataDir();
     const ir = await pop(bare, ['init']);
-    expect(ir.code).toBe(1);
-    expect(ir.stderr).toMatch(/`practi init` was retired/);
-    expect(ir.stderr).toMatch(/`practi me`/);
+    expect(ir.code).toBe(64);
+    const irBody = json(ir.stdout);
+    expect(irBody.error.code).toBe('E_RETIRED');
+    expect(irBody.error.message).toMatch(/`practi init` was retired/);
+    expect(irBody.error.message).toMatch(/`practi me`/);
 
     const cr = await pop(bare, ['config']);
-    expect(cr.code).toBe(1);
-    expect(cr.stderr).toMatch(/`practi config` was retired/);
+    expect(cr.code).toBe(64);
+    expect(json(cr.stdout).error.message).toMatch(/`practi config` was retired/);
   });
 
   it('clone 后工作文件在（直读不依赖本地文件夹的对照面）', async () => {

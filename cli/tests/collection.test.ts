@@ -2,7 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { freePort, init, pop, tempDataDir } from './helpers.js';
+import { freePort, init, json, pop, tempDataDir } from './helpers.js';
 import { COLLECTION_USAGE, parseHubRef } from '../src/cmd/collection.js';
 
 /**
@@ -1186,23 +1186,29 @@ describe('匿名 ref（2026-12-01）：三段地址与 --anonymous', () => {
 });
 
 describe('practi collection：usage 面', () => {
-  it('子命令不认识 / 什么都没给：stderr 是 usage、退出 1', async () => {
+  it('子命令不认识 / 什么都没给：退出 64，stdout 是 E_USAGE JSON', async () => {
     fresh();
     const home = await hubHome();
     const unknown = await pop(home, ['collection', 'bogus']);
-    expect(unknown.code).toBe(1);
-    expect(unknown.stderr).toBe(`${COLLECTION_USAGE}\n`);
+    expect(unknown.code).toBe(64);
+    const unknownBody = json(unknown.stdout);
+    expect(unknownBody.error.code).toBe('E_USAGE');
+    expect(unknownBody.error.message).toContain('unknown subcommand: collection bogus');
 
     const bare = await pop(home, ['collection']);
-    expect(bare.code).toBe(1);
-    expect(bare.stderr).toBe(`${COLLECTION_USAGE}\n`);
+    expect(bare.code).toBe(64);
+    const bareBody = json(bare.stdout);
+    expect(bareBody.error.code).toBe('E_USAGE');
+    expect(bareBody.error.message).toContain('collection needs a subcommand');
   });
 
-  it('--help：stdout 是 usage、退出 0', async () => {
+  it('--help：列出每个子命令、退出 0', async () => {
     fresh();
     const home = await hubHome();
     const r = await pop(home, ['collection', '--help']);
     expect(r.code).toBe(0);
-    expect(r.stdout).toBe(`${COLLECTION_USAGE}\n`);
+    for (const sub of ['ls', 'new', 'show', 'set', 'delete', 'add', 'remove', 'move']) {
+      expect(r.stdout).toContain(`collection ${sub}`);
+    }
   });
 });

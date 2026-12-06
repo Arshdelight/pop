@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { init, pop, tempDataDir } from './helpers.js';
+import { init, json, pop, tempDataDir } from './helpers.js';
 
 /**
  * 配置面（2026-11-27）：`practi init` / `practi config` 退役并入 `practi me`；
@@ -8,21 +8,24 @@ import { init, pop, tempDataDir } from './helpers.js';
  * `me` 未登录时的新输出（配置家 + remote 来源）。
  */
 describe('retired config surface: init/config → practi me', () => {
-  it('`practi init` is a retired stub: exit 1, points at `practi me`', async () => {
+  it('`practi init` is a retired stub: exit 64, E_RETIRED, points at `practi me`', async () => {
     const dir = tempDataDir();
     const r = await pop(dir, ['init']);
-    expect(r.code).toBe(1);
-    expect(r.stderr).toContain('`practi init` was retired');
-    expect(r.stderr).toMatch(/`practi me`/);
-    expect(r.stdout).toBe('');
+    expect(r.code).toBe(64);
+    const parsed = json(r.stdout);
+    expect(parsed.error.code).toBe('E_RETIRED');
+    expect(parsed.error.message).toContain('`practi init` was retired');
+    expect(parsed.error.message).toMatch(/`practi me`/);
   });
 
-  it('`practi config` is a retired stub: exit 1, points at `practi me`', async () => {
+  it('`practi config` is a retired stub: exit 64, E_RETIRED, points at `practi me`', async () => {
     const dir = tempDataDir();
     const r = await pop(dir, ['config']);
-    expect(r.code).toBe(1);
-    expect(r.stderr).toContain('`practi config` was retired');
-    expect(r.stderr).toMatch(/merged into `practi me`/);
+    expect(r.code).toBe(64);
+    const parsed = json(r.stdout);
+    expect(parsed.error.code).toBe('E_RETIRED');
+    expect(parsed.error.message).toContain('`practi config` was retired');
+    expect(parsed.error.message).toMatch(/merged into `practi me`/);
   });
 
   it('`practi me` unsigned-in: prints the config home (pinned to OUR dir) and the default remote, hints login', async () => {

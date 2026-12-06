@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { chainOf, init, runIn, tempDataDir, writeDoc, workingFile } from './helpers.js';
+import { chainOf, init, json, runIn, tempDataDir, writeDoc, workingFile } from './helpers.js';
 
 // similar：按内容找近邻（字面 bigram 相似度）。补的是中文「换个说法就搜不到」的短板。
 // 文件夹模型下搜索对象=本实例池：多篇文档以修订史共存于一个实例（v1/v2/v3），
@@ -121,7 +121,11 @@ describe('similar: content neighbours', () => {
     expect(ghost.code).toBe(1);
     expect(ghost.stderr).toContain('E_NOT_FOUND');
 
+    // 用法错改走分发器（2026-12-06 骨架）：个数不对 → 64 + stdout 的 E_USAGE JSON
     const noArg = await runIn(repo, home, ['similar']);
-    expect(noArg.code).toBe(1);
+    expect(noArg.code).toBe(64);
+    const noArgBody = json(noArg.stdout);
+    expect(noArgBody.error.code).toBe('E_USAGE');
+    expect(noArgBody.error.usage).toBe('practi similar <hash> [--limit N] [--json]');
   });
 });

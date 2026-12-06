@@ -102,6 +102,11 @@ export function tempDataDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'practi-test-'));
 }
 
+/** 命令输出是 JSON（2026-12-06 起） */
+export function json(stdout: string): any {
+  return JSON.parse(stdout);
+}
+
 /**
  * A config home for tests. `practi init` retired (2026-11-27): hub commands default
  * to practihub.com and login/remote set build the home on demand — so tests just

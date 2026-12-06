@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { init, pop, runIn, tempDataDir } from './helpers.js';
+import { init, json, pop, runIn, tempDataDir } from './helpers.js';
 
 describe('practi basics: version, help, unknown commands', () => {
   it('--version and `version` exit 0 and print CLI + spec versions', async () => {
@@ -23,19 +23,24 @@ describe('practi basics: version, help, unknown commands', () => {
     }
   });
 
-  it('unknown command → nonzero exit, named on stderr with the usage', async () => {
+  it('unknown command → exit 64, a JSON error object on stdout, pointer on stderr', async () => {
     const r = await pop(tempDataDir(), ['frobnicate']);
-    expect(r.code).toBe(1);
-    expect(r.stderr).toContain('unknown command: frobnicate');
-    expect(r.stderr).toContain('usage');
+    expect(r.code).toBe(64);
+    const parsed = json(r.stdout);
+    expect(parsed.error.code).toBe('E_USAGE');
+    expect(parsed.error.message).toContain('unknown command: frobnicate');
+    expect(r.stderr).toContain('practi --help');
   });
 
-  it('retired commands exit 1 and say where the work went', async () => {
+  it('retired commands exit 64 with an E_RETIRED error saying where the work went', async () => {
     // ls 已复活（2026-11-18 新语义：家目录跨实践概览，见 ls.test.ts），不在退役名单
     for (const cmd of ['edit', 'publish', 'migrate', 'instance']) {
       const r = await pop(tempDataDir(), [cmd]);
-      expect(r.code, cmd).toBe(1);
-      expect(r.stderr).toContain(`\`practi ${cmd}\` was retired`);
+      expect(r.code, cmd).toBe(64);
+      const parsed = json(r.stdout);
+      expect(parsed.error.code, cmd).toBe('E_RETIRED');
+      expect(parsed.error.message, cmd).toContain(`\`practi ${cmd}\` was retired`);
+      expect(parsed.error.message, cmd).toContain('—'); // 指路话跟着消息走
     }
   });
 
