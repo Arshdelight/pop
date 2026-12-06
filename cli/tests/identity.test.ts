@@ -327,7 +327,7 @@ describe('请求层：AK / 裸令牌 / oauth 续签', () => {
     const r = await pop(dir, ['ls', '--remote']); // authedFetch 路径：过期 → 续签 → 重发
 
     expect(r.code).toBe(0);
-    expect(r.stdout).toContain('no practices on the hub yet');
+    expect(r.stderr).toContain('no practices on the hub yet');
     expect(hub.tokenRequests).toBe(1);
 
     // 新的一对回写 liz 的身份文件

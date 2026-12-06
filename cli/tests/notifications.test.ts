@@ -8,6 +8,7 @@ import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl } from
  * practi notifications（2026-11-18）：hub 信箱查询（最近 N / since-until 时间窗 / --json）。
  * 本地 mock hub 打桩 /api/v1/notifications（捕获查询串），凭据直写配置家——与其他 hub 桥
  * 集成测试同构。只读命令：不断言已读状态变化（标记已读在 hub web 端）。
+ * 4b-3 起 stdout 只有一个 JSON 值（{unread, items}），文本表格退役。
  */
 
 interface NotificationRow {
@@ -86,20 +87,14 @@ function row(partial: Partial<NotificationRow>): NotificationRow {
 }
 
 describe('practi notifications：hub 信箱查询', () => {
-  it('human 输出：未读标记/kind 标签/name/reason；无参数不带头查询串', async () => {
+  it('输出 {unread, items}（hub 行原样：id/kind/payload/readAt/createdAt）；无参数不带头查询串', async () => {
     const home = await hubHome();
-    notificationsBody = {
-      unread: 1,
-      items: [
-        row({ id: 'a', kind: 'pop_rejected', payload: { name: 'My practice', reason: '命中违规描述' } }),
-        row({ id: 'b', kind: 'pop_approved', readAt: '2026-11-18T07:00:00.000Z' }),
-      ],
-    };
+    const a = row({ id: 'a', kind: 'pop_rejected', payload: { name: 'My practice', reason: '命中违规描述' } });
+    const b = row({ id: 'b', kind: 'pop_approved', readAt: '2026-11-18T07:00:00.000Z' });
+    notificationsBody = { unread: 1, items: [a, b] };
     const r = await pop(home, ['notifications']);
     expect(r.code, `stderr=${r.stderr}`).toBe(0);
-    expect(r.stdout).toContain('2 notification(s), unread: 1');
-    expect(r.stdout).toMatch(/\*\s+.*rejected\s+: My practice — 命中违规描述/);
-    expect(r.stdout).toContain('approved');
+    expect(json(r.stdout)).toEqual({ unread: 1, items: [a, b] }); // 行原样（kind 是 hub 原始值）
     expect(lastQuery).toBe('');
   });
 
@@ -112,25 +107,28 @@ describe('practi notifications：hub 信箱查询', () => {
     expect(q.get('limit')).toBe('5');
     expect(q.get('since')).toBe('2026-11-01T00:00:00.000Z');
     expect(q.get('until')).toBe('2026-11-04T00:00:00.000Z');
-    expect(r.stdout).toMatch(/no notifications in the given range/);
+    expect(json(r.stdout)).toEqual({ unread: 0, items: [] }); // 空窗 = 空数组
   });
 
-  it('--json 原样结构（unread + items）；空信箱零查询也有可读输出', async () => {
+  it('--json 传不传都一样（唯一形状）', async () => {
     const home = await hubHome();
     notificationsBody = { unread: 2, items: [row({ id: 'j1', kind: 'issue_created', payload: { name: 'X' } })] };
-    const r = await pop(home, ['notifications', '--json']);
-    expect(r.code).toBe(0);
-    const parsed = JSON.parse(r.stdout) as { unread: number; items: NotificationRow[] };
-    expect(parsed.unread).toBe(2);
-    expect(parsed.items).toHaveLength(1);
-    expect(parsed.items[0].kind).toBe('issue_created');
+    const plain = await pop(home, ['notifications']);
+    const flagged = await pop(home, ['notifications', '--json']);
+    expect(plain.code).toBe(0);
+    expect(flagged.code).toBe(0);
+    expect(json(flagged.stdout)).toEqual(json(plain.stdout));
+    expect((json(plain.stdout) as { unread: number; items: { kind: string }[] }).unread).toBe(2);
+    expect(json(plain.stdout).items[0].kind).toBe('issue_created');
   });
 
-  it('非法日期 → 1 + stderr 指引；未配置 remote 也先被未登录拦下（默认 practihub.com，不联网）', async () => {
+  it('非法日期 → 用法错 64（E_USAGE 带 usage）；未配置 remote 也先被未登录拦下（默认 practihub.com，不联网）', async () => {
     const home = await hubHome();
     const bad = await pop(home, ['notifications', '--since', 'not-a-date']);
-    expect(bad.code).toBe(1);
-    expect(bad.stderr).toMatch(/invalid --since/);
+    expect(bad.code).toBe(64);
+    expect(json(bad.stdout).error.code).toBe('E_USAGE');
+    expect(json(bad.stdout).error.message).toMatch(/invalid --since/);
+    expect(json(bad.stdout).error.usage).toMatch(/practi notifications/);
 
     // 2026-12-06 起未登录是 NotLoggedInError（JSON 错误、退出码 2）：身份解析在联网之前，
     // 裸配置家 + 无凭据在这里就被拦下，绝不真的去连 practihub.com

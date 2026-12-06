@@ -1,4 +1,4 @@
-import { authedFetch, fetchRemoteDoc, hubRefPath } from './client.js';
+import { authedFetch, fetchRemoteDoc, hubRefPath, HubApiError, hubErrorMessage } from './client.js';
 
 /** 实例在 hub 侧的链上视图（GET /api/v1/instances/<ref 路径>?branch= 的 CLI 侧子集） */
 export interface InstanceChainView {
@@ -34,12 +34,13 @@ export async function fetchInstanceChain(
     branch?: string;
     branch_head_hash?: string | null;
     revisions?: { seq?: number; root_hash?: string; missing?: boolean }[];
+    code?: string;
     error?: string;
     message?: string;
   };
   if (!res.ok) {
-    const detail = typeof body.message === 'string' ? body.message : typeof body.error === 'string' ? body.error : `HTTP ${res.status}`;
-    throw new Error(detail);
+    // pull/clone 的统一错误出口：带 hub 的 code 与 status（E_INSTANCE_NOT_FOUND 等透传）
+    throw new HubApiError(res.status, typeof body.code === 'string' && body.code !== '' ? body.code : null, hubErrorMessage(res.status, body));
   }
   const viewName = body.name ?? name;
   return {

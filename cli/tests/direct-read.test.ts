@@ -335,46 +335,43 @@ describe('log 直读 hub', () => {
 });
 
 describe('set：PATCH 实例元数据', () => {
-  it('body 只含给过的字段；成功打印改了什么；改名补打新地址', async () => {
+  it('body 只含给过的字段；输出=最后一次 PATCH 的 hub 应答原样', async () => {
     const home = await hubHome();
     patchBodies = [];
 
     const one = await pop(home, ['set', `${OWNER}/${NAME}`, '--description', 'fresh text']);
     expect(one.code, `stderr=${one.stderr}`).toBe(0);
-    expect(one.stdout).toMatch(/updated tester\/direct-p/);
-    expect(one.stdout).toMatch(/description → fresh text/);
-    expect(one.stdout).not.toMatch(/new address/);
+    expect(json(one.stdout)).toEqual({ ok: true });
     expect(patchBodies).toEqual([{ description: 'fresh text' }]);
 
     const two = await pop(home, ['set', `${OWNER}/${NAME}`, '--name', 'renamed-p', '--refines', r1]);
     expect(two.code).toBe(0);
-    expect(two.stdout).toMatch(/name → renamed-p/);
-    expect(two.stdout).toMatch(/new address: tester\/renamed-p/);
+    expect(json(two.stdout)).toEqual({ ok: true });
     expect(patchBodies[1]).toEqual({ name: 'renamed-p', refines: r1 });
 
     const clear = await pop(home, ['set', `${OWNER}/${NAME}`, '--description', '']);
     expect(clear.code).toBe(0);
-    expect(clear.stdout).toMatch(/description cleared/);
     expect(patchBodies[2]).toEqual({ description: '' });
     expect(patchBodies[2] && 'name' in patchBodies[2]).toBe(false);
 
     const clearEdge = await pop(home, ['set', `${OWNER}/${NAME}`, '--refines', '']);
     expect(clearEdge.code).toBe(0);
-    expect(clearEdge.stdout).toMatch(/refines cleared/);
     expect(patchBodies[3]).toEqual({ refines: null });
   });
 
-  it('一个字段都不给 → 用法 + 退出 1，不发请求', async () => {
+  it('一个字段都不给 → 用法错 64（E_USAGE 带 usage），不发请求', async () => {
     const home = await hubHome();
     patchBodies = [];
     const none = await pop(home, ['set', `${OWNER}/${NAME}`]);
-    expect(none.code).toBe(1);
-    expect(none.stderr).toMatch(/nothing to set/);
-    expect(none.stderr).toMatch(/usage: practi set/);
+    expect(none.code).toBe(64);
+    const body = json(none.stdout).error;
+    expect(body.code).toBe('E_USAGE');
+    expect(body.message).toMatch(/nothing to set/);
+    expect(body.usage).toMatch(/practi set <owner>\/<name>/);
     expect(patchBodies).toHaveLength(0);
   });
 
-  it('hub 404 → 统一错误出口（stdout JSON，退出 1）；裸 <name> 不是地址', async () => {
+  it('hub 404 → 统一错误出口（stdout JSON，退出 1）；裸 <name> 不是地址 → 用法错 64', async () => {
     const home = await hubHome();
     const nf = await pop(home, ['set', `${OWNER}/missing-p`, '--name', 'x']);
     expect(nf.code).toBe(1);
@@ -383,8 +380,9 @@ describe('set：PATCH 实例元数据', () => {
     expect(nfBody.error.message).toMatch(/HTTP 404/);
 
     const bare = await pop(home, ['set', NAME, '--name', 'x']);
-    expect(bare.code).toBe(1);
-    expect(bare.stderr).toMatch(/<owner>\/<name>/);
+    expect(bare.code).toBe(64);
+    expect(json(bare.stdout).error.code).toBe('E_USAGE');
+    expect(json(bare.stdout).error.message).toMatch(/<owner>\/<name>/);
   });
 });
 

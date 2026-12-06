@@ -1,7 +1,9 @@
-import { exportSubtree, resolveNodeRef, createFromDoc, readBlob } from '@arshdelight/pop-sdk';
+import { exportSubtree, createFromDoc, readBlob } from '@arshdelight/pop-sdk';
 import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
 import { authedFetch, collectAttachmentHashes, hubRefPath, uploadBlob, blobOnHub } from '../client.js';
+import { CliError, EXIT, hubFailure } from '../cli/errors.js';
+import { hint, printJson } from '../cli/output.js';
 import { mirrorStoppedNote } from './fork.js';
 import { shortHash } from '../render.js';
 import {
@@ -21,6 +23,20 @@ export interface PushOpts {
   force?: boolean;
 }
 
+/** push 的结果对象（契约第四节）：revisions=这次推上去的条数；blobs_uploaded 只在传过字节时带 */
+interface PushOutcome {
+  practice: string;
+  branch: string;
+  created: boolean;
+  action: 'up-to-date' | 'pushed' | 'forced';
+  revisions: number;
+  head: string;
+  seq?: number;
+  dropped?: number;
+  blobs_uploaded?: number;
+  warnings?: string[];
+}
+
 /**
  * hub 政策（2026-09-03）：hub 不收附件指针 url（E_ATTACH_URL 整篇拒收）——push 前置空。
  * url 不进哈希（§3.2 剥离），置空不改变 root_hash/文档身份；纯函数重建，本地原件保留 url。
@@ -36,14 +52,6 @@ export function stripAttachmentUrls<T>(node: T): T {
     out.children = (out.children as unknown[]).map(stripAttachmentUrls);
   }
   return out as unknown as T;
-}
-
-function detailOf(body: Record<string, unknown>, status: number): string {
-  return typeof body.message === 'string'
-    ? body.message
-    : typeof body.error === 'string'
-      ? body.error
-      : `HTTP ${status}`;
 }
 
 /** hub E_BLOB_MISSING 应答里的缺失 hash 列表（body.missing；非该错误/无数组 → null）。
@@ -67,28 +75,32 @@ function mirrorForkOf(view: Record<string, unknown>): { mirror_on: boolean; upst
 }
 
 /** 把本地池里的缺失 blob 逐个 PUT 上 hub（blob 正门，2026-11-18）。
- *  返回 null = 全部就绪；字符串 = 给用户看的失败原因（本地无字节/上传被拒）。 */
+ *  err = 给用户看的失败原因（本地无字节/上传被拒）；uploaded = 这次补传成功的个数 */
 async function ensureRemoteBlobs(
   hashes: string[],
   repo: Repo,
-  ctx: { dataDir: string; remote: string; verbose?: boolean }
-): Promise<string | null> {
+  ctx: { dataDir: string; remote: string }
+): Promise<{ err: string | null; uploaded: number }> {
+  let uploaded = 0;
   for (const hash of hashes) {
     const bytes = readBlob(repo.poolDir, hash);
     if (bytes === null) {
-      return `blob ${hash.slice(0, 13)}… is referenced by the document but has no local bytes — re-add it with \`practi blob add <file>\``;
+      return {
+        err: `blob ${hash.slice(0, 13)}… is referenced by the document but has no local bytes — re-add it with \`practi blob add <file>\``,
+        uploaded,
+      };
     }
     const err = await uploadBlob(ctx.dataDir, ctx.remote, hash, bytes);
-    if (err !== null) return err;
-    if (ctx.verbose) console.log(`  blob ${shortHash(hash)} uploaded`);
+    if (err !== null) return { err, uploaded };
+    uploaded++;
   }
-  return null;
+  return { err: null, uploaded };
 }
 
 /** 实例在 hub 侧不存在时创建（首次 push 诞生），回填 owner。
  *  幂等：hub 已有同名实例（换机器重推/上次创建后中断）→ owner=登录账号（实例名
- *  归属于本人命名空间）。 */
-async function ensureHubInstance(repo: Repo, dataDir: string, remote: string): Promise<string | null> {
+ *  归属于本人命名空间）。失败一律 throw（统一错误出口）。 */
+async function ensureHubInstance(repo: Repo, dataDir: string, remote: string): Promise<string> {
   const res = await authedFetch(dataDir, '/api/v1/instances', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -98,8 +110,12 @@ async function ensureHubInstance(repo: Repo, dataDir: string, remote: string): P
   if (res.ok) {
     const owner = typeof body.owner === 'string' && body.owner !== '' ? body.owner : null;
     if (owner === null) {
-      console.error('push failed: the hub accepted the instance but did not name its owner (hub version too old for the two-software model?)');
-      return null;
+      // 2xx 但应答读不懂（没有 owner）——按 hub 错误口径抛
+      throw new CliError(
+        'E_HUB_ERROR',
+        'push failed: the hub accepted the instance but did not name its owner (hub version too old for the two-software model?)',
+        EXIT.FAILED,
+      );
     }
     repo.chain.owner = owner;
     return owner;
@@ -112,11 +128,13 @@ async function ensureHubInstance(repo: Repo, dataDir: string, remote: string): P
       repo.chain.owner = meBody.username;
       return meBody.username;
     }
-    console.error('push failed: an instance with that name already exists and it is not yours — pick another practice name');
-    return null;
+    throw new CliError(
+      'E_DUPLICATE',
+      'push failed: an instance with that name already exists and it is not yours — pick another practice name',
+      EXIT.FAILED,
+    );
   }
-  console.error(`push failed: creating the instance on the hub — ${detailOf(body, res.status)}`);
-  return null;
+  throw await hubFailure(res);
 }
 
 /** 从实例节点池导出某 root 的完整文档（附件 url 剥离） */
@@ -132,27 +150,31 @@ function exportDoc(repo: Repo, root: string): unknown | null {
 }
 
 /**
- * 把实例仓库同步到 hub（push/publish 共用核心）：
+ * 把实例仓库同步到 hub（push 共用核心）：成功返回结果对象（调用方 printJson），失败一律 throw。
  * - 首推：hub 无此实例则创建（owner 回填）
  * - FF：待推路径=从本地支头沿 parent 走到 hub 头（反序逐条 POST revisions）
- * - 分叉：hub 头不在本地链 → 报错（--force 走 force 全链端点，hub 重建+清不可达）
+ * - 分叉：hub 头不在本地链 → 拒（--force 走 force 全链端点，hub 重建+清不可达）
  */
 export async function pushRepo(
   repo: Repo,
-  opts: { dataDir: string; remote: string; force?: boolean; verbose?: boolean }
-): Promise<number> {
-  // 首推：hub 无此实例 → 创建（owner 回填；publish/push 共用的诞生门）
+  opts: { dataDir: string; remote: string; force?: boolean }
+): Promise<PushOutcome> {
+  // 首推：hub 无此实例 → 创建（owner 回填；诞生门）
+  let created = false;
   if (repo.chain.owner === null) {
     const owner = await ensureHubInstance(repo, opts.dataDir, opts.remote);
-    if (owner === null) return 1;
+    created = true;
     saveChain(repo);
-    console.log(`created on the hub: ${owner}/${repo.chain.name}  (PRIVATE)`);
-    console.log(`  invisible to others — request publication with: practi visibility ${owner}/${repo.chain.name} public`);
+    hint(`invisible to others — request publication with: practi visibility ${owner}/${repo.chain.name} public`);
   }
   const { owner: bindOwner, name } = repo.chain;
+  const address = `${bindOwner}/${name}`;
   const base = `/api/v1/instances/${hubRefPath(bindOwner ?? '', name)}`;
   const branch = repo.chain.current;
   const head = chainHead(repo.chain);
+  // 结果对象里的 head/seq：链上查得到就带（全部成功路径都查得到）
+  const seqOf = (root: string | null): number | undefined =>
+    root === null ? undefined : repo.chain.commits.find((c) => c.root === root)?.seq;
 
   // 远端链视图（对账基准）。本地新建的支 hub 侧还没有支行，视图对显式未知支名
   // 诚实 404（E_BRANCH_NOT_FOUND）——分支先在本地诞生（本地链权威），据此建支后重取。
@@ -164,19 +186,11 @@ export async function pushRepo(
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ name: branch }),
     });
-    if (!mk.ok) {
-      const mkBody = (await mk.json().catch(() => ({}))) as Record<string, unknown>;
-      console.error(`push failed: creating branch "${branch}" on the hub — ${detailOf(mkBody, mk.status)}`);
-      return 1;
-    }
-    if (opts.verbose) console.log(`  branch created on the hub: ${branch}`);
+    if (!mk.ok) throw await hubFailure(mk);
     viewRes = await authedFetch(opts.dataDir, `${base}?branch=${encodeURIComponent(branch)}`);
     view = (await viewRes.json().catch(() => ({}))) as Record<string, unknown>;
   }
-  if (!viewRes.ok) {
-    console.error(`push failed: ${detailOf(view, viewRes.status)}`);
-    return 1;
-  }
+  if (!viewRes.ok) throw await hubFailure(viewRes);
   const hubHead = typeof view.branch_head_hash === 'string' ? view.branch_head_hash : null;
 
   if (hubHead === head) {
@@ -185,16 +199,24 @@ export async function pushRepo(
       // 头相同但本地链元数据被重写过（reword/squash 后清戳）——FF 推不上去；
       // --force 走 force 端点同步链元数据（root_hash 未变的内容幂等保留，只落新 message）
       if (opts.force !== true) {
-        console.error(
-          `push rejected: the head matches the hub, but your local chain was rewritten (history edit) —` +
-            ` \`practi push --force\` to sync the chain metadata (the hub drops unreachable objects)`
+        throw new CliError(
+          'E_LOCAL',
+          'push rejected: the head matches the hub, but your local chain was rewritten (history edit) —' +
+            ' `practi push --force` to sync the chain metadata (the hub drops unreachable objects)',
+          EXIT.FAILED,
         );
-        return 1;
       }
-      return forcePush(repo, { dataDir: opts.dataDir, remote: opts.remote, base, branch, hubHead, mirrorFork: mirrorForkOf(view) });
+      return forcePush(repo, { dataDir: opts.dataDir, remote: opts.remote, base, branch, hubHead, mirrorFork: mirrorForkOf(view), created, seqOfHead: seqOf(head) });
     }
-    console.log(`up to date — ${name}@${branch} → ${shortHash(head ?? '')}`);
-    return 0;
+    return {
+      practice: address,
+      branch,
+      created,
+      action: 'up-to-date',
+      revisions: 0,
+      head: head as string,
+      ...(seqOf(head) !== undefined ? { seq: seqOf(head)! } : {}),
+    };
   }
 
   // 待推路径：从支头沿 parent 回溯到 hubHead（hubHead=null=全链）
@@ -214,18 +236,26 @@ export async function pushRepo(
   if (cursor !== hubHead) diverged = true; // 走到链尾仍不是 hub 头 = 分叉（hub 有本地没有的历史）
   if (diverged) {
     if (opts.force !== true) {
-      console.error(
+      throw new CliError(
+        'E_LOCAL',
         `push rejected: the hub's ${name}@${branch} is at ${shortHash(hubHead ?? '')}, which is not in your local chain —` +
-          ` the histories have diverged. Rewrite to match, or force with \`practi push --force\` (the hub drops unreachable objects)`
+          ` the histories have diverged. Rewrite to match, or force with \`practi push --force\` (the hub drops unreachable objects)`,
+        EXIT.FAILED,
       );
-      return 1;
     }
-    return forcePush(repo, { dataDir: opts.dataDir, remote: opts.remote, base, branch, hubHead, mirrorFork: mirrorForkOf(view) });
+    return forcePush(repo, { dataDir: opts.dataDir, remote: opts.remote, base, branch, hubHead, mirrorFork: mirrorForkOf(view), created, seqOfHead: seqOf(head) });
   }
 
   if (path.length === 0) {
-    console.log(`up to date — ${name}@${branch} → ${shortHash(head ?? '')}`);
-    return 0;
+    return {
+      practice: address,
+      branch,
+      created,
+      action: 'up-to-date',
+      revisions: 0,
+      head: head as string,
+      ...(seqOf(head) !== undefined ? { seq: seqOf(head)! } : {}),
+    };
   }
 
   // FF 逐条推（每条带 parent_hash：第一条=推送开始时看到的 hub 头，空支为 null，
@@ -233,11 +263,11 @@ export async function pushRepo(
   // 附件字节缺失（E_BLOB_MISSING）时自动从本地池补传后重推一次——正常路径零额外
   // 请求，blob 已在 hub 的重复推送无感
   let parent: string | null = hubHead;
+  let blobsUploaded = 0;
   for (const c of path) {
     const doc = exportDoc(repo, c.root);
     if (doc === null) {
-      console.error(`push failed: node not found in the practice pool: ${c.root}`);
-      return 1;
+      throw new CliError('E_LOCAL', `push failed: node not found in the practice pool: ${c.root}`, EXIT.FAILED);
     }
     const post = () =>
       authedFetch(opts.dataDir, `${base}/branches/${encodeURIComponent(branch)}/revisions`, {
@@ -253,36 +283,44 @@ export async function pushRepo(
     let body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     const missing = res.ok ? null : missingBlobsOf(body);
     if (missing !== null) {
-      const err = await ensureRemoteBlobs(missing, repo, opts);
-      if (err !== null) {
-        console.error(`push failed at v${c.seq} (${shortHash(c.root)}): ${err}`);
-        return 1;
+      const up = await ensureRemoteBlobs(missing, repo, opts);
+      if (up.err !== null) {
+        throw new CliError('E_BLOB_MISSING', `push failed at v${c.seq} (${shortHash(c.root)}): ${up.err}`, EXIT.FAILED);
       }
+      blobsUploaded += up.uploaded;
       res = await post();
       body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     }
     if (!res.ok) {
       if (res.status === 409 && body.code === 'E_HEAD_MOVED') {
-        console.error(
+        throw new CliError(
+          'E_HEAD_MOVED',
           `push failed at v${c.seq} (${shortHash(c.root)}): the hub's head moved during the push (E_HEAD_MOVED)` +
-            ` — run \`practi pull\` to reconcile, then push again`
+            ` — run \`practi pull\` to reconcile, then push again`,
+          EXIT.FAILED,
+          undefined,
+          res.status,
         );
-        return 1;
       }
-      console.error(`push failed at v${c.seq} (${shortHash(c.root)}): ${detailOf(body, res.status)}`);
-      return 1;
+      throw await hubFailure(res);
     }
     parent = c.root;
     c.pushedAt = new Date().toISOString();
-    if (opts.verbose) console.log(`  v${c.seq}  ${shortHash(c.root)}  ${c.message}`);
   }
   saveChain(repo);
-  console.log(`pushed:  ${path.length} revision(s) — ${name}@${branch} → ${shortHash(head ?? '')}  (v${path[path.length - 1].seq})`);
   // 往镜像里写：hub 自动让实例退出镜像（变成有自己版本的普通 fork），明说这件事
-  const address = repo.chain.owner !== null ? `${repo.chain.owner}/${name}` : name;
   const mirrorNote = mirrorStoppedNote(mirrorForkOf(view), address);
-  if (mirrorNote !== null) console.log(mirrorNote);
-  return 0;
+  return {
+    practice: address,
+    branch,
+    created,
+    action: 'pushed',
+    revisions: path.length,
+    head: head as string,
+    seq: path[path.length - 1]!.seq,
+    ...(blobsUploaded > 0 ? { blobs_uploaded: blobsUploaded } : {}),
+    ...(mirrorNote !== null ? { warnings: [mirrorNote] } : {}),
+  };
 }
 
 /** force：本地全链+缺失文档一次性上传，hub 重建支链并清除不可达对象 */
@@ -296,8 +334,12 @@ async function forcePush(
     hubHead: string | null;
     /** 推送开始时视图里的 fork 镜像信息（null=非镜像）；成功后据此提示退出镜像 */
     mirrorFork: { mirror_on: boolean; upstream: { owner: string; name: string } | null } | null;
+    /** 本次 push 是否诞生了实例（结果对象透传） */
+    created: boolean;
+    /** 强推前本地支头的 seq（dirtyChain 强推时头不变，seq 就按它算） */
+    seqOfHead?: number;
   }
-): Promise<number> {
+): Promise<PushOutcome> {
   const commits = repo.chain.commits.map((c) => ({
     seq: c.seq,
     root_hash: c.root,
@@ -322,16 +364,16 @@ async function forcePush(
     try {
       if (!(await blobOnHub(ctx.remote, hash))) missing.push(hash);
     } catch (e) {
-      console.error(`force push failed: probing blob ${shortHash(hash)} — ${(e as Error).message}`);
-      return 1;
+      throw new CliError('E_HUB_UNREACHABLE', `force push failed: probing blob ${shortHash(hash)} — ${(e as Error).message}`, EXIT.FAILED);
     }
   }
+  let blobsUploaded = 0;
   if (missing.length > 0) {
-    const err = await ensureRemoteBlobs(missing, repo, { dataDir: ctx.dataDir, remote: ctx.remote, verbose: true });
-    if (err !== null) {
-      console.error(`force push failed: ${err}`);
-      return 1;
+    const up = await ensureRemoteBlobs(missing, repo, { dataDir: ctx.dataDir, remote: ctx.remote });
+    if (up.err !== null) {
+      throw new CliError('E_BLOB_MISSING', `force push failed: ${up.err}`, EXIT.FAILED);
     }
+    blobsUploaded = up.uploaded;
   }
   const res = await authedFetch(ctx.dataDir, `${ctx.base}/branches/${encodeURIComponent(ctx.branch)}/revisions?force=1`, {
     method: 'POST',
@@ -339,23 +381,27 @@ async function forcePush(
     body: JSON.stringify({ commits, documents, branches }),
   });
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) {
-    console.error(`force push failed: ${detailOf(body, res.status)}`);
-    return 1;
-  }
+  if (!res.ok) throw await hubFailure(res);
   const now = new Date().toISOString();
   for (const c of repo.chain.commits) c.pushedAt = now;
   saveChain(repo);
   const dropped = typeof body.dropped === 'number' ? body.dropped : 0;
-  console.log(
-    `forced:  ${repo.chain.commits.length} revision(s) — ${repo.chain.name}@${ctx.branch} → ${shortHash(repo.chain.branches[ctx.branch] ?? '')}` +
-      (dropped > 0 ? `  (hub dropped ${dropped} unreachable revision(s))` : '')
-  );
+  const address = `${repo.chain.owner}/${repo.chain.name}`;
   // 往镜像里写：hub 自动让实例退出镜像（变成有自己版本的普通 fork），明说这件事
-  const address = repo.chain.owner !== null ? `${repo.chain.owner}/${repo.chain.name}` : repo.chain.name;
   const mirrorNote = mirrorStoppedNote(ctx.mirrorFork, address);
-  if (mirrorNote !== null) console.log(mirrorNote);
-  return 0;
+  const head = repo.chain.branches[ctx.branch] ?? '';
+  return {
+    practice: address,
+    branch: ctx.branch,
+    created: ctx.created,
+    action: 'forced',
+    revisions: repo.chain.commits.length,
+    head,
+    ...(ctx.seqOfHead !== undefined ? { seq: ctx.seqOfHead } : { seq: repo.chain.commits.length }),
+    dropped,
+    ...(blobsUploaded > 0 ? { blobs_uploaded: blobsUploaded } : {}),
+    ...(mirrorNote !== null ? { warnings: [mirrorNote] } : {}),
+  };
 }
 
 /**
@@ -366,11 +412,13 @@ async function forcePush(
 export async function runPush(opts: PushOpts): Promise<number> {
   const dataDir = opts.dataDir ?? defaultDataDir();
   const repo = resolveRepo({ dir: opts.dir, verb: 'push' });
-  if (repo === null) return 1;
+  if (repo === null) {
+    throw new CliError('E_LOCAL', 'push works inside a practice folder — cd into one (or `practi new <name> --base <file>` / `practi clone <owner>/<name>`)', EXIT.FAILED);
+  }
   const head = chainHead(repo.chain);
   if (head === null) {
-    console.error(`error: practice "${repo.chain.name}" has no revisions yet — write the working file and \`practi commit -m "..."\` first`);
-    return 1;
+    throw new CliError('E_LOCAL', `practice "${repo.chain.name}" has no revisions yet — write the working file and \`practi commit -m "..."\` first`, EXIT.FAILED);
   }
-  return pushRepo(repo, { dataDir, remote: hubUrl(), force: opts.force, verbose: true });
+  printJson(await pushRepo(repo, { dataDir, remote: hubUrl(), force: opts.force }));
+  return 0;
 }

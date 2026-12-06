@@ -11,6 +11,7 @@ import { runAppeal } from '../../cmd/appeal.js';
 import { runVisibility } from '../../cmd/visibility.js';
 import { runDelete } from '../../cmd/delete.js';
 import { str, type CommandArgs, type CommandSpec } from '../command.js';
+import { UsageError } from '../errors.js';
 
 /**
  * hub：与 practihub 往来的命令。条目内容照抄原 index.ts 的 USAGE 与各 case 的 help 行；
@@ -250,8 +251,7 @@ export const hubCommands: CommandSpec[] = [
     run: (args) => {
       const limit = args.values.limit !== undefined ? Number(args.values.limit) : undefined;
       if (limit !== undefined && !Number.isFinite(limit)) {
-        console.error('error: --limit/-n expects a number');
-        return 1;
+        throw new UsageError('--limit/-n expects a number', 'notifications [-n <limit>] [--since YYYY-MM-DD|ISO] [--until YYYY-MM-DD|ISO] [--json]');
       }
       return runNotifications({
         dataDir: str(args.values['data-dir']),

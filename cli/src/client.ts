@@ -269,11 +269,12 @@ function toInstance(row: Record<string, unknown>, owner: string | null): RemoteI
   };
 }
 
-/** 我的实例全量（GET /api/v1/instances：owner 视角，私密/公开都在）。需登录。 */
+/** 我的实例全量（GET /api/v1/instances：owner 视角，私密/公开都在）。需登录。
+ *  hub 非 2xx 抛 HubApiError（4b-3：ls --remote / search --remote 的统一错误出口）。 */
 export async function fetchMyInstances(home: string, remote: string): Promise<RemoteInstance[]> {
   const res = await authedFetch(home, '/api/v1/instances');
   const body = await res.json().catch(() => ({}) as Record<string, unknown>);
-  if (!res.ok) throw new Error(hubError(res.status, body));
+  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body), grantedScopes(home));
   const results = Array.isArray(body.results) ? (body.results as Record<string, unknown>[]) : [];
   return results.flatMap((r) => {
     const instance = toInstance(r, text(r.owner_account));

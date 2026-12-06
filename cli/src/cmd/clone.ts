@@ -2,12 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
-import { hasIdentity } from '../cli/identity.js';
+import { hasIdentity, NotLoggedInError } from '../cli/identity.js';
 import { exportSubtree, initWorkspace, loadWorkspace } from '@arshdelight/pop-sdk';
 import { fetchInstanceChain, syncInstanceObjects, type InstanceChainView } from '../sync.js';
 import { fetchMyUsername } from '../client.js';
+import { CliError, EXIT, UsageError } from '../cli/errors.js';
+import { hint, printJson } from '../cli/output.js';
 import { chainHead, saveChain, workingFileFor, type ChainFile, type Repo } from '../practice.js';
-import { shortHash } from '../render.js';
 
 export interface CloneOpts {
   dataDir?: string;
@@ -48,30 +49,47 @@ export function cloneRefString(parsed: ParsedCloneRef): string {
   return parsed.seq !== undefined ? `anonymous/${parsed.name}/${parsed.seq}` : `${parsed.owner}/${parsed.name}`;
 }
 
+/** clone 的结果对象（契约第四节）；missing 只在 hub 有硬删痕迹的版本时带 */
+export interface CloneResult {
+  practice: string;
+  path: string;
+  visibility: string;
+  branch: string;
+  revisions: number;
+  head: string | null;
+  missing?: number;
+}
+
+const CLONE_USAGE = 'clone <owner>/<name>[@branch] [--dir <path>]   |   clone <name>   (one of your own)';
+
 /**
  * practi clone <owner>/<name>[@branch] [--dir <path>]：把一个实践实例克隆成本地
  * 实例文件夹——<name>.json 工作文件 + .practi/（全链历史，自包含）。此后的
- * commit/push/pull/log 都以 cwd 定位到它。
+ * commit/push/pull/log 都以 cwd 定位到它。成功 printJson 结果对象；失败一律 throw
+ * （核心在 cloneRepo，fork --clone 共用同一套门与结果形状）。
  */
 export async function runClone(opts: CloneOpts): Promise<number> {
+  printJson(await cloneRepo(opts));
+  return 0;
+}
+
+/** clone 的核心：定位、拉链、落文件夹；成功返回结果对象，失败一律 throw（fork --clone 共用） */
+export async function cloneRepo(opts: CloneOpts): Promise<CloneResult> {
   const dataDir = opts.dataDir ?? defaultDataDir();
   const remote = hubUrl();
   const ref = opts.positional[0];
   const parsed = ref ? parseCloneRef(ref) : null;
   if (!parsed) {
-    console.error('usage: practi clone <owner>/<name>[@branch] [--dir <path>]   |   practi clone <name>   (one of your own)');
-    return 1;
+    throw new UsageError('clone takes a hub practice address', CLONE_USAGE);
   }
   if (parsed.owner === undefined && !hasIdentity(dataDir)) {
-    console.error('error: `practi clone <name>` takes one of your own practices — run `practi login` first, or give the full <owner>/<name>');
-    return 1;
+    throw new NotLoggedInError('`practi clone <name>` takes one of your own practices — run `practi login` first, or give the full <owner>/<name>');
   }
   const { name, branch, seq } = parsed;
 
   const dir = path.resolve(opts.dir ?? path.join(process.cwd(), name));
   if (fs.existsSync(dir) && fs.readdirSync(dir).length > 0) {
-    console.error(`clone failed: ${dir} already exists and is not empty`);
-    return 1;
+    throw new CliError('E_LOCAL', `clone failed: ${dir} already exists and is not empty`, EXIT.FAILED);
   }
 
   // 先问 hub、后建目录：实例不存在时不留空文件夹（`clone <name>` 靠名字猜时常见的失败路径）
@@ -82,10 +100,15 @@ export async function runClone(opts: CloneOpts): Promise<number> {
     view = await fetchInstanceChain(dataDir, remote, owner, name, seq, branch);
   } catch (e) {
     if (parsed.owner !== undefined) throw e;
-    console.error(
-      `error: ${(e as Error).message} — looked under your account (${owner}/${name}); another owner's practice needs \`practi clone <owner>/<name>\``
+    // 裸名找不到：E_NOT_FOUND，hint 指全地址写法（原文不动）
+    throw new CliError(
+      'E_NOT_FOUND',
+      (e as Error).message,
+      EXIT.FAILED,
+      undefined,
+      e instanceof CliError ? e.status : undefined,
+      `looked under your account (${owner}/${name}); another owner's practice needs \`practi clone <owner>/<name>\``,
     );
-    return 1;
   }
   const poolDir = path.join(dir, '.practi');
   fs.mkdirSync(poolDir, { recursive: true });
@@ -97,8 +120,11 @@ export async function runClone(opts: CloneOpts): Promise<number> {
   const ws = loadWorkspace(poolDir);
   const sync = await syncInstanceObjects(dataDir, poolDir, remote, owner, name, seq, view, (h) => ws.nodes.has(h));
   if (sync.failed.length > 0) {
-    console.error(`clone incomplete: ${sync.failed.length} revision(s) failed to fetch`);
-    return 1;
+    throw new CliError(
+      'E_CLONE_INCOMPLETE',
+      `clone incomplete: ${sync.failed.length} revision(s) failed to fetch — the partial folder is at ${dir}`,
+      EXIT.FAILED,
+    );
   }
 
   // 链文件：视图 tip 在前 → 反转即链序；全部盖 pushedAt（与 hub 已同步）
@@ -129,11 +155,14 @@ export async function runClone(opts: CloneOpts): Promise<number> {
     }
   }
 
-  console.log(`cloned:  ${view.ref} → ${dir}  (${view.visibility}, branch ${view.branch}, ${view.revisions.length} revision(s))`);
-  if (sync.missing > 0) {
-    console.log(`note: ${sync.missing} revision(s) missing on the hub (history traces of hard-deleted documents)`);
-  }
-  console.log(`head:    ${view.head ? shortHash(view.head) : '(empty)'}`);
-  console.log(`next:    cd ${name} — edit ${name}.json, \`practi commit -m "..."\`, then \`practi push\``);
-  return 0;
+  hint(`next:    cd ${name} — edit ${name}.json, \`practi commit -m "..."\`, then \`practi push\``);
+  return {
+    practice: view.ref,
+    path: dir,
+    visibility: view.visibility,
+    branch: view.branch,
+    revisions: view.revisions.length,
+    head: view.head,
+    ...(sync.missing > 0 ? { missing: sync.missing } : {}),
+  };
 }
