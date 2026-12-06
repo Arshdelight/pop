@@ -12,8 +12,8 @@ import { init, json, pop, restoreHubUrl, tempDataDir, useHubUrl, type PopResult 
  * practi login（2026-12-06 身份分账版）：默认六项非危险范围；申请超出登记范围时重新登记；
  * 登录成功凭据落在 accounts/<账号名>.json 并成为当前身份；旧的单文件凭据在登录时迁走。
  * 本地 mock hub 打桩 OAuth 端点 + GET /api/auth/me（按 Bearer 令牌认账号）；浏览器一步由
- * 测试扮演：从 --no-open 打印的 { authorize_url } 里取 redirect_uri 与 state，直打 CLI
- * 自己起的 loopback 回调。登记数按“用例开始时快照 + 增量”断言，不靠等待。
+ * 测试扮演：从 --no-open 打到 stderr 的单行 JSON { authorize_url } 里取 redirect_uri 与
+ * state，直打 CLI 自己起的 loopback 回调。登记数按“用例开始时快照 + 增量”断言，不靠等待。
  */
 
 const require = createRequire(import.meta.url);
@@ -172,14 +172,15 @@ function spawnLogin(home: string, args: string[] = []): LoginRun {
 
   let out = '';
   let errOut = '';
-  // stderr 也收着：子进程在打印授权地址之前出错退出时，原因只在 stderr 里（只带 stdout 看不出是哪一步）
-  child.stderr?.on('data', (d: Buffer) => {
-    errOut += d.toString();
+  child.stdout?.on('data', (d: Buffer) => {
+    out += d.toString();
   });
   const url = new Promise<string>((resolve, reject) => {
-    child.stdout?.on('data', (d: Buffer) => {
-      out += d.toString();
-      const m = out.match(/"authorize_url":\s*"([^"]+)"/);
+    // --no-open 的授权网址走 stderr 的一行 JSON（2026-12-07 起 stdout 只留结果对象）；
+    // stderr 也收着：子进程在打印授权地址之前出错退出时，原因只在 stderr 里
+    child.stderr?.on('data', (d: Buffer) => {
+      errOut += d.toString();
+      const m = errOut.match(/"authorize_url":\s*"([^"]+)"/);
       if (m) resolve(m[1]);
     });
     child.on('exit', () =>
@@ -208,11 +209,6 @@ async function driveLogin(home: string, args: string[] = []): Promise<PopResult 
 }
 
 /* ── 断言用的小读盘/读出工具 ── */
-
-/** stdout 上的多个 JSON 值（printJson 一个接一个）摊成数组；混进非 JSON 文本会直接抛 */
-function jsonValues(stdout: string): any[] {
-  return JSON.parse('[' + stdout.trim().replace(/\}\s*\{/g, '},{') + ']');
-}
 
 function registryOf(home: string): { schema: number; clients: Record<string, { client_id: string; registered_at: string }> } {
   return JSON.parse(fs.readFileSync(path.join(home, 'practi.client.json'), 'utf8'));
@@ -301,11 +297,14 @@ describe('practi login（身份分账版）', () => {
     expect(identity.resource).toBe(`${hub.baseUrl}/cli`);
     expect(identity.access_token).toBe('access-1');
     expect(currentOf(home)).toBe('tester');
-    // stdout：{ authorize_url } 在前，登录结果在后
-    const values = jsonValues(rs.stdout);
-    expect(values[1]).toMatchObject({ username: 'tester', hub: hub.baseUrl });
-    expect(values[1].identity_file).toBe(identityPathOf(home, 'tester'));
-    expect(Array.isArray(values[1].scopes)).toBe(true);
+    // stdout：只有登录结果一个 JSON（--no-open 的授权网址在 stderr）
+    const result = json(rs.stdout);
+    expect(result).toMatchObject({ username: 'tester', hub: hub.baseUrl });
+    expect(result.identity_file).toBe(identityPathOf(home, 'tester'));
+    expect(Array.isArray(result.scopes)).toBe(true);
+    // 授权网址在 stderr 的一行 JSON 里
+    const urlLine = rs.stderr.split('\n').find((l) => l.includes('"authorize_url"'));
+    expect(urlLine).toBeDefined();
   });
 
   it('登出后再登录与 --reauth：不再登记，授权与换令牌都带已存的 client_id', async () => {
@@ -383,7 +382,7 @@ describe('practi login（身份分账版）', () => {
     const urlScope = (new URL(rs.authorizeUrl).searchParams.get('scope') ?? '').split(/\s+/).filter((s) => s !== '');
     expect(urlScope.sort()).toEqual([...DEFAULT_SIX].sort());
     // 实际拿到的范围 = mock hub 按登记给的（默认六项）
-    expect(jsonValues(rs.stdout)[1].scopes.sort()).toEqual([...DEFAULT_SIX].sort());
+    expect(json(rs.stdout).scopes.sort()).toEqual([...DEFAULT_SIX].sort());
   });
 
   it('--scopes 指定范围：DCR 与授权网址都用它；不认识的名字 → 退出 64', async () => {
@@ -399,6 +398,9 @@ describe('practi login（身份分账版）', () => {
     expect(bad.code).toBe(64);
     expect(json(bad.stdout).error.code).toBe('E_USAGE');
     expect(json(bad.stdout).error.message).toContain('not:a:scope');
+    // 断在授权之前：stdout 里没有半个对象——恰好只有这一个错误对象，两路都没有授权网址
+    expect(bad.stdout).not.toContain('authorize_url');
+    expect(bad.stderr).not.toContain('authorize_url');
   });
 
   it('登记范围不够：申请超出登记范围时重新登记并覆盖登记文件；够用则复用', async () => {
@@ -501,13 +503,20 @@ describe('practi login（身份分账版）', () => {
     expect(currentOf(home2)).toBe('tester');
   });
 
-  it('--no-open：stdout 打授权地址时只有 { authorize_url } 一个 JSON', async () => {
+  it('--no-open：stdout 只有登录结果一个 JSON；授权网址走 stderr 的一行 JSON', async () => {
     const home = freshHome(hub.baseUrl);
     const rs = await driveLogin(home);
-    const values = jsonValues(rs.stdout); // 混进任何非 JSON 文本都会抛
-    expect(values).toHaveLength(2);
-    expect(Object.keys(values[0])).toEqual(['authorize_url']);
-    expect(typeof values[0].authorize_url).toBe('string');
+    // stdout 恰好一个 JSON 值（混进任何别的都会抛），字段就是结果对象的四键
+    const result = json(rs.stdout);
+    expect(Object.keys(result)).toEqual(['username', 'hub', 'scopes', 'identity_file']);
+    expect(result.username).toBe('tester');
+    // 授权网址：stderr 上单行 JSON（逐行可读），stdout 不再有它
+    const line = rs.stderr.split('\n').find((l) => l.includes('"authorize_url"'));
+    expect(line).toBeDefined();
+    const parsed = JSON.parse(line!.trim()) as { authorize_url?: unknown };
+    expect(Object.keys(parsed)).toEqual(['authorize_url']);
+    expect(typeof parsed.authorize_url).toBe('string');
+    expect(rs.stdout).not.toContain('authorize_url');
   });
 
   it('logout --as <账号>：只删那一个身份文件，另一个账号照常能用', async () => {

@@ -11,7 +11,7 @@ export const accountCommands: CommandSpec[] = [
     notes: [
       'default scopes are the six non-dangerous ones; `practice:delete` and `sub-account:manage` must be asked for explicitly.',
       'Logs in one account; credentials are stored per account and it becomes the current identity.',
-      '`--no-open` prints `{ "authorize_url" }` and waits.',
+      'print the authorization URL to stderr instead of opening a browser.',
     ],
     options: {
       scopes: { type: 'string' as const },

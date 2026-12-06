@@ -38,7 +38,7 @@ import { openBrowser } from '../web.js';
 
 export interface LoginOpts {
   dataDir?: string;
-  /** 不自动开浏览器，只打印授权 URL（JSON：{ authorize_url }；适合无头环境/agent） */
+  /** 不自动开浏览器，授权 URL 走 stderr（单行 JSON：{ authorize_url }；适合无头环境/agent） */
   noOpen?: boolean;
   /** 保留兼容旧调用，不再做事——现在每次登录都是“给这个账号换一份凭据”，不需要先退出 */
   reauth?: boolean;
@@ -121,7 +121,8 @@ export async function runLogin(opts: LoginOpts): Promise<number> {
       scope: scopes,
     });
     if (opts.noOpen === true) {
-      printJson({ authorize_url: url });
+      // 授权网址走 stderr 的一行 JSON（方便逐行读）；stdout 只留最后的结果对象
+      process.stderr.write(JSON.stringify({ authorize_url: url }) + '\n');
     } else {
       openBrowser(url);
       hint(`opened ${hub} in the browser — waiting for the authorization…`);

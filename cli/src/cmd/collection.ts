@@ -5,25 +5,29 @@ import {
   fetchCollection,
   fetchMyCollections,
   fetchMyUsername,
+  grantedScopes,
   hubRefPath,
   HubApiError,
-  hubErrorMessage,
-  parseAnonymousRef,
   type CollectionItem,
   type CollectionListItem,
   type CollectionView,
 } from '../client.js';
-import { hasIdentity, resolveIdentity } from '../cli/identity.js';
+import { hasIdentity } from '../cli/identity.js';
 import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
+import { CliError, EXIT, NotLoggedInError, UsageError, hubFailure, scopeHint } from '../cli/errors.js';
+import { hint, printJson } from '../cli/output.js';
 
 /**
  * practi collection：实践集（hub v0.2.32 起）的 CLI 面。实践集是登录者自建的有序清单，
  * 把自己的或他人的实践收藏进去（reference 直接指向原实践；fork/mirror 会先在收藏者名下
  * 建一份再指向那一份）。读走 GET（show 与 remove/move 的条目定位都要先读全视图），
- * 写走统一出口（非 2xx 按 E_ 码换成能照着做的提示）。地址 `[owner/]name`（匿名实践集与
- * 匿名实践另有三段形 `anonymous/<名>/<序号>`）：只写名字 = 自己的，
+ * 写走统一出口 writeCollection（非 2xx 按码换成 hint 抛 hubFailure）。地址 `[owner/]name`
+ * （匿名实践集与匿名实践另有三段形 `anonymous/<名>/<序号>`）：只写名字 = 自己的，
  * owner 段经 /api/auth/me 补全；路径一律走 hubRefPath 拼接（实践集名可中文）。
+ * 输出契约（4b-4）：成功时 stdout 恰一个 JSON 值——ls/show 是各自的映射形状，其余子命令
+ * 是 hub 应答原样；remove 的后果提示进同一对象上的 warnings；失败一律 throw（统一错误
+ * 出口），stderr 只留空态提示这类给人看的行。
  */
 
 export type CollectionAction = 'ls' | 'new' | 'show' | 'set' | 'delete' | 'add' | 'remove' | 'move';
@@ -32,6 +36,7 @@ export interface CollectionOpts {
   dataDir?: string;
   action: CollectionAction;
   positional: string[];
+  /** 兼容开关：--json 现在是唯一输出，传不传都一样 */
   json?: boolean;
   /** set：--name */
   name?: string;
@@ -53,15 +58,14 @@ export interface CollectionOpts {
   to?: string;
 }
 
-export const COLLECTION_USAGE = `usage: practi collection ls [<owner>] [--json]   (your collections on the hub, or another account's public ones)
-       practi collection new <name> [--description <text>] [--public]
-       practi collection show <[owner/]name> [--json]
-       practi collection set <[owner/]name> [--name <n>] [--description <text>] [--public|--private|--anonymous]
-       practi collection delete <[owner/]name> --yes
-       practi collection add <[owner/]collection> <[owner/]practice> [--fork|--mirror]
-       practi collection remove <[owner/]collection> <[owner/]practice|#N>
-       practi collection move <[owner/]collection> <[owner/]practice|#N> --to <N>
-       (a bare name is one of your own; #N = the item's number in \`practi collection show\`)`;
+const LS_USAGE = 'collection ls [<owner>] [--json]';
+const NEW_USAGE = 'collection new <name> [--description <text>] [--public]';
+const SHOW_USAGE = 'collection show <[owner/]name> [--json]';
+const SET_USAGE = 'collection set <[owner/]name> [--name <n>] [--description <text>] [--public|--private|--anonymous]';
+const DELETE_USAGE = 'collection delete <[owner/]name> --yes';
+const ADD_USAGE = 'collection add <[owner/]collection> <[owner/]practice> [--fork|--mirror]';
+const REMOVE_USAGE = 'collection remove <[owner/]collection> <[owner/]practice|#N>';
+const MOVE_USAGE = 'collection move <[owner/]collection> <[owner/]practice|#N> --to <N>';
 
 /** 实践集与实践共用的地址：`<owner>/<name>`、匿名三段 `anonymous/<name>/<seq>`（序号纯数字），
  *  或只写 `<name>`（= 自己的）。实践集名可以是中文，字符规则由 hub 把关——这里只看结构 */
@@ -82,18 +86,6 @@ function hubRefString(parsed: { owner?: string; name: string; seq?: number }): s
   return parsed.seq !== undefined ? `anonymous/${parsed.name}/${parsed.seq}` : `${parsed.owner}/${parsed.name}`;
 }
 
-function text(v: unknown): string | null {
-  return typeof v === 'string' && v !== '' ? v : null;
-}
-
-function clip(s: string, max: number): string {
-  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
-}
-
-function day(iso: string | null): string {
-  return iso === null || Number.isNaN(Date.parse(iso)) ? '-' : iso.slice(0, 10);
-}
-
 /** 实践集地址（owner 补全后的全形）：address = ref（匿名 `anonymous/<名>/<序号>`、实名
  *  `owner/name`），请求路径与提示共用 */
 interface CollectionAddress {
@@ -103,11 +95,11 @@ interface CollectionAddress {
   address: string;
 }
 
-async function collectionAddress(dataDir: string, remote: string, ref: string): Promise<CollectionAddress | null> {
+/** 地址格式不对抛 UsageError（usage 指回所在子命令）；owner 段缺省经 /api/auth/me 补全 */
+async function collectionAddress(dataDir: string, remote: string, ref: string, usage: string): Promise<CollectionAddress> {
   const parsed = parseHubRef(ref);
   if (parsed === null) {
-    console.error('error: not a collection address — `practi collection <sub> <[owner/]name>`');
-    return null;
+    throw new UsageError('not a collection address — `practi collection <sub> <[owner/]name>`', usage);
   }
   const owner = parsed.owner ?? (await fetchMyUsername(dataDir, remote));
   return { owner, name: parsed.name, seq: parsed.seq, address: hubRefString({ ...parsed, owner }) };
@@ -117,26 +109,27 @@ interface LoadedCollection extends CollectionAddress {
   view: CollectionView;
 }
 
-/** 读一个实践集的全视图（show 与 remove/move 的条目定位都要先读）。三类错误换成能照着做
- *  的提示；网络类错误原样上抛，交给 runCollection 的统一出口 */
-async function loadCollection(dataDir: string, remote: string, ref: string): Promise<LoadedCollection | null> {
-  const addr = await collectionAddress(dataDir, remote, ref);
-  if (addr === null) return null;
+/** 读一个实践集的全视图（show 与 remove/move 的条目定位都要先读）。旧 hub 没有这个接口
+ *  的提示换成专文（仍是 E_HUB_UNSUPPORTED）；hub 的 404（别人的私密与不存在同一码）把能
+ *  照着做的提示带上（hint），message 保持 hub 的口径；其余错误原样上抛，交给统一错误出口 */
+async function loadCollection(dataDir: string, remote: string, ref: string, usage: string): Promise<LoadedCollection> {
+  const addr = await collectionAddress(dataDir, remote, ref, usage);
   try {
     const view = await fetchCollection(dataDir, remote, addr.owner, addr.name, addr.seq);
     return { ...addr, view };
   } catch (e) {
     if (e instanceof CollectionUnsupportedError) {
-      console.error('error: this hub cannot read collections yet — it needs practihub v0.2.33 or later');
-      return null;
+      throw new CliError(e.code, 'this hub cannot read collections yet — it needs practihub v0.2.33 or later', e.exitCode);
     }
-    if (e instanceof HubApiError) {
-      console.error(
-        e.code === 'E_COLLECTION_NOT_FOUND'
-          ? `error: collection not found — ${addr.address} does not exist or is not visible to you`
-          : `error: ${e.message}`
+    if (e instanceof HubApiError && e.code === 'E_COLLECTION_NOT_FOUND') {
+      throw new CliError(
+        e.code,
+        e.message,
+        e.exitCode,
+        undefined,
+        e.status,
+        `collection not found — ${addr.address} does not exist or is not visible to you`,
       );
-      return null;
     }
     throw e;
   }
@@ -153,8 +146,9 @@ interface WriteContext {
   address?: string;
 }
 
-/** hub 的 E_ 码 → 提示（不带 error: 前缀）；没有对应码回落 hub 原话 */
-function writeErrorDetail(status: number, body: Record<string, unknown>, ctx: WriteContext): string {
+/** hub 的 E_ 码 → 能照着做的提示（进 error.hint）；没有专项提示的返回 null，交给
+ *  hubFailure 按契约给 message（403 E_SCOPE 时再补重登命令） */
+function writeErrorHint(status: number, body: Record<string, unknown>, ctx: WriteContext): string | null {
   const code = typeof body.code === 'string' ? body.code : '';
   switch (code) {
     case 'E_COLLECTION_DUPLICATE':
@@ -189,12 +183,13 @@ function writeErrorDetail(status: number, body: Record<string, unknown>, ctx: Wr
       return `you have no practice named "${ref?.name ?? ctx.practice ?? ''}" on the hub`;
     }
     default:
-      return hubErrorMessage(status, body);
+      return null;
   }
 }
 
-/** 写请求的统一出口：发 authedFetch，成功回应答体；非 2xx 按码换成提示、返回失败。
- *  stdout 只在成功时写——失败提示统一在这里打 stderr */
+/** 写请求的统一出口：发 authedFetch，成功回 hub 应答体（原样输出）；非 2xx 抛
+ *  hubFailure——专项提示当 hint，第三参带上当前身份已有的范围（E_SCOPE 的重登命令
+ *  才不会弄丢人已有的范围）。命令里不再打失败提示，统一走错误出口 */
 async function writeCollection(
   dataDir: string,
   remote: string,
@@ -202,7 +197,7 @@ async function writeCollection(
   path: string,
   body: Record<string, unknown> | undefined,
   ctx: WriteContext
-): Promise<{ ok: true; body: Record<string, unknown> } | { ok: false }> {
+): Promise<Record<string, unknown>> {
   const res = await authedFetch(dataDir, path, {
     method,
     ...(body !== undefined
@@ -211,10 +206,10 @@ async function writeCollection(
   });
   const resBody = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
-    console.error(`error: ${writeErrorDetail(res.status, resBody, ctx)}`);
-    return { ok: false };
+    // 应答体已在内存（ApiReply 的 json() 可重读），原样交给 hubFailure 提码与 message
+    throw await hubFailure(res, writeErrorHint(res.status, resBody, ctx) ?? undefined, grantedScopes(dataDir));
   }
-  return { ok: true, body: resBody };
+  return resBody;
 }
 
 /** remove/move 的条目定位：`#N` 按序号（1 起，超出条目数算找不到）；其余按实践地址——
@@ -236,14 +231,13 @@ function locateItem(view: CollectionView, arg: string): { item: CollectionItem; 
     : null;
 }
 
-function printNoItem(arg: string, collectionArg: string, loaded: LoadedCollection): void {
+/** remove/move 找不到条目的错误话术（E_LOCAL 的 message）；有不可用条目时补 #N 提醒 */
+function noItemMessage(arg: string, collectionArg: string, loaded: LoadedCollection): string {
   const unavailable = loaded.view.items.some((it) => it.instance === null);
-  console.error(
-    `error: no item ${arg} in ${loaded.address} — see \`practi collection show ${collectionArg}\`${unavailable ? '; unavailable items can only be picked by number (#N)' : ''}`
-  );
+  return `no item ${arg} in ${loaded.address} — see \`practi collection show ${collectionArg}\`${unavailable ? '; unavailable items can only be picked by number (#N)' : ''}`;
 }
 
-/** show --json 的条目摊平：不可用的条目 owner/name/ref/visibility/head 为 null、fork/mirror false */
+/** show 的条目摊平：不可用的条目 owner/name/ref/visibility/head 为 null、fork/mirror false */
 function jsonItem(it: CollectionItem): Record<string, unknown> {
   return {
     position: it.position,
@@ -262,377 +256,270 @@ export async function runCollection(opts: CollectionOpts): Promise<number> {
   const dataDir = opts.dataDir ?? defaultDataDir();
   const remote = hubUrl();
   const positional = opts.positional;
-  try {
-    switch (opts.action) {
-      case 'ls': {
-        if (positional.length > 1) {
-          console.error(COLLECTION_USAGE);
-          return 1;
-        }
-        const owner = positional[0];
-        let list: CollectionListItem[];
-        if (owner === undefined) {
-          list = await fetchMyCollections(dataDir, remote);
-        } else {
-          // 带账号 = 那个人公开的实践集（匿名请求，不需要登录）
-          let rows: CollectionListItem[] | null;
-          try {
-            rows = await fetchAccountCollections(remote, owner);
-          } catch (e) {
-            if (e instanceof CollectionUnsupportedError) {
-              console.error("error: this hub cannot list another account's collections yet — it needs practihub v0.2.34 or later");
-              return 1;
-            }
-            throw e;
+  switch (opts.action) {
+    case 'ls': {
+      if (positional.length > 1) {
+        throw new UsageError('ls takes at most one positional: the owner', LS_USAGE);
+      }
+      const owner = positional[0];
+      let list: CollectionListItem[];
+      if (owner === undefined) {
+        list = await fetchMyCollections(dataDir, remote);
+      } else {
+        // 带账号 = 那个人公开的实践集（匿名请求，不需要登录）
+        let rows: CollectionListItem[] | null;
+        try {
+          rows = await fetchAccountCollections(remote, owner);
+        } catch (e) {
+          if (e instanceof CollectionUnsupportedError) {
+            throw new CliError(
+              e.code,
+              "this hub cannot list another account's collections yet — it needs practihub v0.2.34 or later",
+              e.exitCode,
+            );
           }
-          if (rows === null) {
-            console.error(`error: no account named "${owner}" on the hub`);
-            return 1;
-          }
-          list = rows;
+          throw e;
         }
-        if (opts.json === true) {
-          console.log(
-            JSON.stringify(
-              list.map((r) => ({
-                ...(owner !== undefined ? { owner } : {}),
-                name: r.name,
-                visibility: r.visibility,
-                description: r.description,
-                items: r.items,
-                updated: r.updated,
-              })),
-              null,
-              2
-            )
-          );
-          return 0;
+        if (rows === null) {
+          throw new CliError('E_NOT_FOUND', `no account named "${owner}" on the hub`, EXIT.FAILED);
         }
-        if (list.length === 0) {
-          console.log(
-            owner === undefined
-              ? 'no collections on the hub yet — create one with `practi collection new <name>`'
-              : `${owner} has no public collections on the hub`
-          );
-          return 0;
-        }
-        const nameW = Math.min(Math.max(...list.map((r) => r.name.length), 4), 40);
-        if (owner !== undefined) console.log(`public collections of ${owner}`);
-        console.log(`${'name'.padEnd(nameW)}  visibility  items  updated     description`);
-        for (const r of list) {
-          console.log(
-            `${r.name.padEnd(nameW)}  ${r.visibility.toLowerCase().padEnd(10)}  ${String(r.items).padStart(4)}  ${day(r.updated)}  ${clip(r.description ?? '', 80)}`
-          );
-        }
-        console.log(
+        list = rows;
+      }
+      // 空态提示给人看，走 stderr；stdout 恰一个 JSON 值（空是 []）
+      if (list.length === 0) {
+        hint(
           owner === undefined
-            ? `\n${list.length} collection(s) on the hub — add to one with \`practi collection add <collection> <owner>/<name>\``
-            : `\n${list.length} collection(s) — open one with \`practi collection show ${owner}/<name>\``
+            ? 'no collections on the hub yet — create one with `practi collection new <name>`'
+            : `${owner} has no public collections on the hub`
         );
-        return 0;
       }
-      case 'new': {
-        if (positional.length !== 1 || positional[0] === undefined) {
-          console.error(COLLECTION_USAGE);
-          return 1;
-        }
-        const name = positional[0];
-        if (name.includes('/')) {
-          console.error('error: a new collection is created under your account — give just the name');
-          return 1;
-        }
-        const body: Record<string, unknown> = { name };
-        if (opts.description !== undefined) body.description = opts.description;
-        if (opts.public === true) body.visibility = 'PUBLIC';
-        const res = await writeCollection(dataDir, remote, 'POST', '/api/v1/collections', body, { name });
-        if (!res.ok) return 1;
-        const createdName = text(res.body.name) ?? name;
-        const createdOwner = text(res.body.owner) ?? '';
-        const createdVis = (text(res.body.visibility) ?? 'PRIVATE').toLowerCase();
-        console.log(`created: ${createdOwner}/${createdName}  (${createdVis})`);
-        console.log(`next:    add practices with \`practi collection add ${createdName} <owner>/<name>\``);
-        return 0;
+      printJson(
+        list.map((r) => ({
+          ...(owner !== undefined ? { owner } : {}),
+          name: r.name,
+          visibility: r.visibility,
+          description: r.description,
+          items: r.items,
+          updated: r.updated,
+        }))
+      );
+      return 0;
+    }
+    case 'new': {
+      if (positional.length !== 1 || positional[0] === undefined) {
+        throw new UsageError('give the collection name', NEW_USAGE);
       }
-      case 'show': {
-        if (positional.length !== 1 || positional[0] === undefined) {
-          console.error(COLLECTION_USAGE);
-          return 1;
-        }
-        const loaded = await loadCollection(dataDir, remote, positional[0]);
-        if (loaded === null) return 1;
-        const { view, address } = loaded;
-        if (opts.json === true) {
-          console.log(
-            JSON.stringify(
-              {
-                owner: view.owner,
-                name: view.name,
-                ref: view.ref,
-                visibility: view.visibility,
-                description: view.description,
-                mine: view.mine,
-                created: view.created,
-                updated: view.updated,
-                items: view.items.map(jsonItem),
-              },
-              null,
-              2
-            )
-          );
-          return 0;
-        }
-        console.log(`${address}  ${view.visibility.toLowerCase()}  ${view.items.length} item(s)  updated ${day(view.updated)}`);
-        if (view.description !== null) {
-          console.log('');
-          console.log(`description: ${view.description}`);
-        }
-        console.log('');
-        console.log('items:');
-        if (view.items.length === 0) {
-          console.log('  (none)');
-          return 0;
-        }
-        for (const it of view.items) {
-          if (it.instance === null) {
-            console.log(`  ${it.position}  (unavailable)`);
-            continue;
-          }
-          // 条目标记：private → mirror → fork（fork 且 mirror 只标 mirror）；没有标记一个字符都不加
-          const tags: string[] = [];
-          if (it.instance.visibility === 'PRIVATE') tags.push('private');
-          if (it.instance.mirror) tags.push('mirror');
-          if (it.instance.isFork && !it.instance.mirror) tags.push('fork');
-          const tagStr = tags.length > 0 ? `  ${tags.join(', ')}` : '';
-          console.log(`  ${it.position}  ${it.instance.ref}${tagStr}`);
-        }
-        return 0;
+      const name = positional[0];
+      if (name.includes('/')) {
+        throw new UsageError('a new collection is created under your account — give just the name', NEW_USAGE);
       }
-      case 'set': {
-        if (positional.length !== 1 || positional[0] === undefined) {
-          console.error(COLLECTION_USAGE);
-          return 1;
-        }
-        if (opts.name === undefined && opts.description === undefined && opts.public !== true && opts.private !== true && opts.anonymous !== true) {
-          console.error('error: nothing to set — give at least one of --name/--description/--public/--private/--anonymous');
-          return 1;
-        }
-        if (
-          (opts.public === true && opts.private === true) ||
-          (opts.public === true && opts.anonymous === true) ||
-          (opts.private === true && opts.anonymous === true)
-        ) {
-          console.error('error: --public, --private and --anonymous are mutually exclusive');
-          return 1;
-        }
-        const addr = await collectionAddress(dataDir, remote, positional[0]);
-        if (addr === null) return 1;
-        const body: Record<string, unknown> = {};
-        if (opts.name !== undefined) body.name = opts.name;
-        if (opts.description !== undefined) body.description = opts.description;
-        if (opts.public === true) body.visibility = 'PUBLIC';
-        if (opts.private === true) body.visibility = 'PRIVATE';
-        if (opts.anonymous === true) body.visibility = 'ANONYMOUS';
-        const res = await writeCollection(
+      const body: Record<string, unknown> = { name };
+      if (opts.description !== undefined) body.description = opts.description;
+      if (opts.public === true) body.visibility = 'PUBLIC';
+      printJson(await writeCollection(dataDir, remote, 'POST', '/api/v1/collections', body, { name }));
+      return 0;
+    }
+    case 'show': {
+      if (positional.length !== 1 || positional[0] === undefined) {
+        throw new UsageError('give the collection address <[owner/]name>', SHOW_USAGE);
+      }
+      const loaded = await loadCollection(dataDir, remote, positional[0], SHOW_USAGE);
+      printJson({
+        owner: loaded.view.owner,
+        name: loaded.view.name,
+        ref: loaded.view.ref,
+        visibility: loaded.view.visibility,
+        description: loaded.view.description,
+        mine: loaded.view.mine,
+        created: loaded.view.created,
+        updated: loaded.view.updated,
+        items: loaded.view.items.map(jsonItem),
+      });
+      return 0;
+    }
+    case 'set': {
+      if (positional.length !== 1 || positional[0] === undefined) {
+        throw new UsageError('give the collection address <[owner/]name>', SET_USAGE);
+      }
+      if (
+        (opts.public === true && opts.private === true) ||
+        (opts.public === true && opts.anonymous === true) ||
+        (opts.private === true && opts.anonymous === true)
+      ) {
+        throw new UsageError('--public, --private and --anonymous are mutually exclusive', SET_USAGE);
+      }
+      if (opts.name === undefined && opts.description === undefined && opts.public !== true && opts.private !== true && opts.anonymous !== true) {
+        // 缺必填的改动项：是用法错，与实例级 practi set 同口径
+        throw new UsageError('nothing to set — give at least one of --name/--description/--public/--private/--anonymous', SET_USAGE);
+      }
+      const addr = await collectionAddress(dataDir, remote, positional[0], SET_USAGE);
+      const body: Record<string, unknown> = {};
+      if (opts.name !== undefined) body.name = opts.name;
+      if (opts.description !== undefined) body.description = opts.description;
+      if (opts.public === true) body.visibility = 'PUBLIC';
+      if (opts.private === true) body.visibility = 'PRIVATE';
+      if (opts.anonymous === true) body.visibility = 'ANONYMOUS';
+      printJson(
+        await writeCollection(
           dataDir,
           remote,
           'PATCH',
           `/api/v1/collections/${hubRefPath(addr.owner, addr.name, addr.seq)}`,
           body,
           { name: opts.name }
-        );
-        if (!res.ok) return 1;
-        console.log(`updated ${addr.address}`);
-        if (body.name !== undefined) console.log(`  name → ${body.name as string}`);
-        if (body.description !== undefined) {
-          console.log(body.description === '' ? '  description cleared' : `  description → ${body.description as string}`);
-        }
-        if (body.visibility !== undefined) console.log(`  visibility → ${(body.visibility as string).toLowerCase()}`);
-        if (body.visibility === 'ANONYMOUS') {
-          const anon = parseAnonymousRef(res.body.ref);
-          if (anon !== null) {
-            console.log(`anonymous address: anonymous/${anon.name}/${anon.seq}  (${remote}/u/anonymous/collections/${anon.name}/${anon.seq})`);
-          }
-        }
-        if (body.name !== undefined) console.log(`new address: ${addr.owner}/${body.name as string}`);
-        return 0;
+        )
+      );
+      return 0;
+    }
+    case 'delete': {
+      if (positional.length !== 1 || positional[0] === undefined) {
+        throw new UsageError('give the collection address <[owner/]name>', DELETE_USAGE);
       }
-      case 'delete': {
-        if (positional.length !== 1 || positional[0] === undefined) {
-          console.error(COLLECTION_USAGE);
-          return 1;
-        }
-        // 本地预检照 practi delete：登录态与 practice:delete scope 在任何联网之前把关
-        const parsed = parseHubRef(positional[0]);
-        if (parsed === null) {
-          console.error('error: not a collection address — `practi collection <sub> <[owner/]name>`');
-          return 1;
-        }
-        if (!hasIdentity(dataDir)) {
-          console.error('error: not logged in — run `practi login` first');
-          return 1;
-        }
-        const who = resolveIdentity(dataDir);
-        const grantedScope =
-          (who.identity && who.identity.kind === 'oauth' ? who.identity.scope : who.legacy?.scope) ?? '';
-        if (!grantedScope.split(/\s+/).includes('practice:delete')) {
-          console.error("error: this login has no `practice:delete` scope — run `practi login --reauth` and tick the delete scope");
-          return 1;
-        }
-        const owner = parsed.owner ?? (await fetchMyUsername(dataDir, remote));
-        const address = hubRefString({ ...parsed, owner });
-        if (opts.yes !== true) {
-          console.log(`this permanently deletes the collection ${address} (the practices in it stay, including forks it created).`);
-          console.log('re-run with --yes to confirm.');
-          return 1;
-        }
-        const res = await writeCollection(
+      const raw = positional[0];
+      const parsed = parseHubRef(raw);
+      if (parsed === null) {
+        throw new UsageError('not a collection address — `practi collection <sub> <[owner/]name>`', DELETE_USAGE);
+      }
+      if (opts.yes !== true) {
+        throw new UsageError(
+          `this permanently deletes the collection ${raw} (the practices in it stay, including forks it created).\nre-run with --yes to confirm.`,
+          DELETE_USAGE
+        );
+      }
+      // 危险范围本地预检照 practi delete：没有身份不发请求。范围预检只对范围已知的凭据做
+      // ——AK 与 PRACTI_TOKEN 不带范围，本地判不了，请求照发、由 hub 判
+      if (!hasIdentity(dataDir)) {
+        throw new NotLoggedInError('not logged in — run `practi login` first');
+      }
+      const grantedScope = grantedScopes(dataDir);
+      if (grantedScope !== null && !grantedScope.split(/\s+/).includes('practice:delete')) {
+        throw new CliError(
+          'E_SCOPE',
+          'this credential has no practice:delete scope',
+          EXIT.FORBIDDEN,
+          undefined,
+          undefined,
+          scopeHint(grantedScope, ['practice:delete'])
+        );
+      }
+      const owner = parsed.owner ?? (await fetchMyUsername(dataDir, remote));
+      printJson(
+        await writeCollection(
           dataDir,
           remote,
           'DELETE',
           `/api/v1/collections/${hubRefPath(owner, parsed.name, parsed.seq)}`,
           undefined,
-          { address }
-        );
-        if (!res.ok) return 1;
-        console.log(`deleted: ${address} — the collection is gone; the practices it held are untouched`);
-        return 0;
+          { address: hubRefString({ ...parsed, owner }) }
+        )
+      );
+      return 0;
+    }
+    case 'add': {
+      if (positional.length !== 2 || positional[0] === undefined || positional[1] === undefined) {
+        throw new UsageError('give the collection and the practice to collect', ADD_USAGE);
       }
-      case 'add': {
-        if (positional.length !== 2 || positional[0] === undefined || positional[1] === undefined) {
-          console.error(COLLECTION_USAGE);
-          return 1;
-        }
-        const [colRef, practiceArg] = positional;
-        if (/^#\d+$/.test(practiceArg)) {
-          console.error('error: add takes a practice address, not an item number');
-          return 1;
-        }
-        if (opts.fork === true && opts.mirror === true) {
-          console.error('error: --fork and --mirror are mutually exclusive');
-          return 1;
-        }
-        const practiceRef = parseHubRef(practiceArg);
-        if (practiceRef === null) {
-          console.error('error: not a practice address — `practi collection add <[owner/]collection> <[owner/]practice>`');
-          return 1;
-        }
-        const addr = await collectionAddress(dataDir, remote, colRef);
-        if (addr === null) return 1;
-        // body：只带命令里给了的字段。匿名实践只有三段 ref 一种写法——发 `ref`（hub 侧
-        // ref 优先于旧的 owner/name）；实名两段沿用 owner/name（owner 省略 = 自己的实践）。
-        // mode 缺省 reference（不发）
-        const body: Record<string, unknown> =
-          practiceRef.seq !== undefined
-            ? { ref: hubRefString(practiceRef) }
-            : { name: practiceRef.name };
-        if (practiceRef.seq === undefined && practiceRef.owner !== undefined) body.owner = practiceRef.owner;
-        if (opts.fork === true) body.mode = 'fork';
-        if (opts.mirror === true) body.mode = 'mirror';
-        const res = await writeCollection(
+      const [colRef, practiceArg] = positional;
+      if (/^#\d+$/.test(practiceArg)) {
+        throw new UsageError('add takes a practice address, not an item number', ADD_USAGE);
+      }
+      if (opts.fork === true && opts.mirror === true) {
+        throw new UsageError('--fork and --mirror are mutually exclusive', ADD_USAGE);
+      }
+      const practiceRef = parseHubRef(practiceArg);
+      if (practiceRef === null) {
+        throw new UsageError('not a practice address — `practi collection add <[owner/]collection> <[owner/]practice>`', ADD_USAGE);
+      }
+      const addr = await collectionAddress(dataDir, remote, colRef, ADD_USAGE);
+      // body：只带命令里给了的字段。匿名实践只有三段 ref 一种写法——发 `ref`（hub 侧
+      // ref 优先于旧的 owner/name）；实名两段沿用 owner/name（owner 省略 = 自己的实践）。
+      // mode 缺省 reference（不发）
+      const body: Record<string, unknown> =
+        practiceRef.seq !== undefined
+          ? { ref: hubRefString(practiceRef) }
+          : { name: practiceRef.name };
+      if (practiceRef.seq === undefined && practiceRef.owner !== undefined) body.owner = practiceRef.owner;
+      if (opts.fork === true) body.mode = 'fork';
+      if (opts.mirror === true) body.mode = 'mirror';
+      printJson(
+        await writeCollection(
           dataDir,
           remote,
           'POST',
           `/api/v1/collections/${hubRefPath(addr.owner, addr.name, addr.seq)}/items`,
           body,
           { practice: practiceArg, practiceRef, address: addr.address }
-        );
-        if (!res.ok) return 1;
-        const inst =
-          typeof res.body.instance === 'object' && res.body.instance !== null
-            ? (res.body.instance as Record<string, unknown>)
-            : null;
-        const instOwner = inst !== null ? (text(inst.owner) ?? '') : '';
-        const instName = inst !== null ? (text(inst.name) ?? '') : '';
-        const asNote =
-          opts.fork === true
-            ? `  (as a fork: ${instOwner}/${instName})`
-            : opts.mirror === true
-              ? `  (as a mirror: ${instOwner}/${instName})`
-              : '';
-        console.log(`added:   ${practiceArg} → ${addr.address}${asNote}`);
+        )
+      );
+      return 0;
+    }
+    case 'remove': {
+      if (positional.length !== 2 || positional[0] === undefined || positional[1] === undefined) {
+        throw new UsageError('give the collection and the item to remove', REMOVE_USAGE);
+      }
+      const [colRef, itemArg] = positional;
+      const loaded = await loadCollection(dataDir, remote, colRef, REMOVE_USAGE);
+      const found = locateItem(loaded.view, itemArg);
+      if (found === null) {
+        throw new CliError('E_LOCAL', noItemMessage(itemArg, colRef, loaded), EXIT.FAILED);
+      }
+      const res = await writeCollection(
+        dataDir,
+        remote,
+        'DELETE',
+        `/api/v1/collections/${hubRefPath(loaded.owner, loaded.name, loaded.seq)}/items/${encodeURIComponent(found.item.id)}`,
+        undefined,
+        { address: loaded.address }
+      );
+      // fork／镜像收藏在收藏者名下建了一份实践——移除条目不动它，指个删除的门（契约：
+      // 后果提示进同一对象上的 warnings，不动 hub 的键）。普通收藏进来的别人的 fork
+      // 不算（那是人家名下的实践，不在这句话里）
+      const forked = found.item.instance;
+      const warnings =
+        forked !== null && forked.isFork && forked.owner === loaded.view.owner
+          ? [`${forked.ref} stays under your account — delete it with \`practi delete ${forked.ref} --yes\` if you no longer want it`]
+          : [];
+      printJson(warnings.length > 0 ? { ...res, warnings } : res);
+      return 0;
+    }
+    case 'move': {
+      if (positional.length !== 2 || positional[0] === undefined || positional[1] === undefined) {
+        throw new UsageError('give the collection, the item and the target position', MOVE_USAGE);
+      }
+      const [colRef, itemArg] = positional;
+      const to = opts.to;
+      if (to === undefined || !/^\d+$/.test(to)) {
+        throw new UsageError('move needs a target position — --to <N>', MOVE_USAGE);
+      }
+      const target = Number(to);
+      const loaded = await loadCollection(dataDir, remote, colRef, MOVE_USAGE);
+      const found = locateItem(loaded.view, itemArg);
+      if (found === null) {
+        throw new CliError('E_LOCAL', noItemMessage(itemArg, colRef, loaded), EXIT.FAILED);
+      }
+      const count = loaded.view.items.length;
+      if (found.item.position === target) {
+        // 已经在目标位置：不连 hub 写（同一个排列 hub 会拒），契约给 { position, moved: false }
+        printJson({ position: target, moved: false });
         return 0;
       }
-      case 'remove': {
-        if (positional.length !== 2 || positional[0] === undefined || positional[1] === undefined) {
-          console.error(COLLECTION_USAGE);
-          return 1;
-        }
-        const [colRef, itemArg] = positional;
-        const loaded = await loadCollection(dataDir, remote, colRef);
-        if (loaded === null) return 1;
-        const found = locateItem(loaded.view, itemArg);
-        if (found === null) {
-          printNoItem(itemArg, colRef, loaded);
-          return 1;
-        }
-        const res = await writeCollection(
-          dataDir,
-          remote,
-          'DELETE',
-          `/api/v1/collections/${hubRefPath(loaded.owner, loaded.name, loaded.seq)}/items/${encodeURIComponent(found.item.id)}`,
-          undefined,
-          { address: loaded.address }
-        );
-        if (!res.ok) return 1;
-        console.log(`removed: ${found.label} from ${loaded.address}`);
-        // fork／镜像收藏在收藏者名下建了一份实践——移除条目不动它，指个删除的门。
-        // 普通收藏进来的别人的 fork 不算（那是人家名下的实践，不在这句话里）
-        if (
-          found.item.instance !== null &&
-          found.item.instance.isFork &&
-          found.item.instance.owner === loaded.view.owner
-        ) {
-          const forked = found.item.instance.ref;
-          console.log(`note: ${forked} stays under your account — delete it with \`practi delete ${forked} --yes\` if you no longer want it`);
-        }
-        return 0;
+      if (target < 1 || target > count) {
+        throw new CliError('E_LOCAL', `${loaded.address} has only ${count} item(s) — --to must be 1..${count}`, EXIT.FAILED);
       }
-      case 'move': {
-        if (positional.length !== 2 || positional[0] === undefined || positional[1] === undefined) {
-          console.error(COLLECTION_USAGE);
-          return 1;
-        }
-        const [colRef, itemArg] = positional;
-        const to = opts.to;
-        if (to === undefined || !/^\d+$/.test(to) || Number(to) < 1) {
-          console.error('error: move needs a target position — --to <N>');
-          return 1;
-        }
-        const target = Number(to);
-        const loaded = await loadCollection(dataDir, remote, colRef);
-        if (loaded === null) return 1;
-        const found = locateItem(loaded.view, itemArg);
-        if (found === null) {
-          printNoItem(itemArg, colRef, loaded);
-          return 1;
-        }
-        const count = loaded.view.items.length;
-        if (found.item.position === target) {
-          console.log(`already at position ${target}`);
-          return 0;
-        }
-        if (target > count) {
-          console.error(`error: ${loaded.address} has only ${count} item(s) — --to must be 1..${count}`);
-          return 1;
-        }
-        // 全量排列回传（PUT { ids }）：该条目从现序列抽出、插到目标位置
-        const ids = loaded.view.items.map((it) => it.id).filter((id) => id !== found.item.id);
-        ids.splice(target - 1, 0, found.item.id);
-        const res = await writeCollection(
+      // 全量排列回传（PUT { ids }）：该条目从现序列抽出、插到目标位置
+      const ids = loaded.view.items.map((it) => it.id).filter((id) => id !== found.item.id);
+      ids.splice(target - 1, 0, found.item.id);
+      printJson(
+        await writeCollection(
           dataDir,
           remote,
           'PUT',
           `/api/v1/collections/${hubRefPath(loaded.owner, loaded.name, loaded.seq)}/items`,
           { ids },
           { address: loaded.address }
-        );
-        if (!res.ok) return 1;
-        console.log(`moved:   ${found.label} → position ${target} in ${loaded.address}`);
-        return 0;
-      }
+        )
+      );
+      return 0;
     }
-  } catch (e) {
-    console.error(`error: ${(e as Error).message}`);
-    return 1;
   }
 }
