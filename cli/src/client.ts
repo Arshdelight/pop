@@ -10,12 +10,26 @@ import {
 import { refreshAccessToken } from './oauth.js';
 import { fetchUrl, type FetchUrlResult } from './net.js';
 import { NotLoggedInError, resolveIdentity, type ResolvedIdentity } from './cli/identity.js';
+import { CliError, hubErrorMessage, missingScopesOf, scopeHint } from './cli/errors.js';
+import { EXIT } from './cli/exit.js';
 import { createFromDoc, loadWorkspace, parseDocument, readBlob, storeBlob } from '@arshdelight/pop-sdk';
 
-/** refresh 被服务端拒绝（token 端点有应答但 HTTP 报错）——凭据已死，需重新 login */
-export class RefreshRejectedError extends Error {}
-/** token 端点不可达（网络/超时）——凭据生死未知，报"连不上"而非"已过期" */
-export class HubUnreachableError extends Error {}
+// hubErrorMessage 的定义挪到了 cli/errors.ts（hubFailure 与错误出口共用）；cmd/collection.ts
+// 仍从这里 import，re-export 保住旧引法（本步不动 collection）
+export { hubErrorMessage };
+
+/** refresh 被服务端拒绝（token 端点有应答但 HTTP 报错）——凭据已死，需重新 login（退出 2） */
+export class RefreshRejectedError extends CliError {
+  constructor(message: string) {
+    super('E_NOT_LOGGED_IN', message, EXIT.NOT_LOGGED_IN);
+  }
+}
+/** token 端点不可达（网络/超时）——凭据生死未知，报"连不上"而非"已过期"（退出 1） */
+export class HubUnreachableError extends CliError {
+  constructor(message: string) {
+    super('E_HUB_UNREACHABLE', message, EXIT.FAILED);
+  }
+}
 
 /**
  * authedFetch 的返回面：旧 Response 形状的极简子集（ok/status/json/text），
@@ -58,6 +72,19 @@ function toReply(r: FetchUrlResult): ApiReply {
 /** 同步解析身份，不续签（只要令牌本体或“登录了没有”的判断用） */
 export function requireIdentity(dataDir: string): ResolvedIdentity {
   return resolveIdentity(dataDir);
+}
+
+/** 当前身份已获的范围（空格分隔）。PRACTI_TOKEN、AK 这类不带范围的身份、或没登录 → null
+ *  （给 hubFailure 生成 E_SCOPE 的 hint 用：重登命令要带上人已有的范围，不能弄丢） */
+export function grantedScopes(dataDir: string): string | null {
+  try {
+    const id = resolveIdentity(dataDir);
+    if (id.identity && id.identity.kind === 'oauth') return id.identity.scope ?? null;
+    if (id.legacy) return id.legacy.scope ?? null;
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 /** 身份文件里的 oauth 形（有 refresh_token 可续签）；ak 身份不可续签 */
@@ -366,7 +393,7 @@ function sourceRow(v: unknown): PopSourceRow | null {
 export async function fetchPopSource(dataDir: string, remote: string, hash: string): Promise<{ hash: string; source: PopSourceRow | null }> {
   const res = await authedFetch(dataDir, `/api/v1/pop/source/${encodeURIComponent(hash)}`);
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body));
+  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body), grantedScopes(dataDir));
   return { hash: text(body.hash) ?? hash, source: sourceRow(body.source) };
 }
 
@@ -461,21 +488,25 @@ export interface DirectInstanceView {
 /** hub 应答的非 2xx：带 status 与 E_ 码，写路径按码给可执行的下一步
  *  （E_INSTANCE_NOT_FOUND → 提示 new、E_BRANCH_NOT_FOUND → 建支、E_HEAD_MOVED → 重读）。
  *  message 与 hubErrorMessage 同形——`hub returned HTTP <s> (<code>) — <detail>`；
- *  读路径（show/log/set）只透传 message，行为不变。 */
-export class HubApiError extends Error {
+ *  并进 CliError 体系（4b-1）：code 是 hub 的码（缺省 E_HUB_ERROR）、status 带上，
+ *  退出码 401→2、403→3、其余 1；403 且 E_SCOPE 时 hint 按 scopeHint 生成（调用处拿得到配置家的传 currentScope，hint 里才带得上人已有的范围）。 */
+export class HubApiError extends CliError {
   constructor(
     readonly status: number,
-    readonly code: string | null,
-    message: string
+    code: string | null,
+    message: string,
+    currentScope?: string | null,
   ) {
-    super(message);
+    // code 归一后交给基类（继承的 .code 即生效码：应答没给 → E_HUB_ERROR）
+    super(
+      code ?? 'E_HUB_ERROR',
+      message,
+      status === 401 ? EXIT.NOT_LOGGED_IN : status === 403 ? EXIT.FORBIDDEN : EXIT.FAILED,
+      undefined,
+      status,
+      status === 403 && code === 'E_SCOPE' ? scopeHint(currentScope ?? null, missingScopesOf(message)) : undefined,
+    );
   }
-}
-
-export function hubErrorMessage(status: number, body: Record<string, unknown>): string {
-  const code = text(body.code);
-  const detail = text(body.message) ?? text(body.error) ?? 'failed';
-  return `hub returned HTTP ${status}${code ? ` (${code})` : ''} — ${detail}`;
 }
 
 /** GET 实例视图（show/log 直读共用口径）。authedFetch 先验凭据后联网——未登录在请求前就被拦下 */
@@ -493,7 +524,7 @@ export async function fetchDirectInstance(
     `/api/v1/instances/${hubRefPath(owner, name, seq)}${q}`
   );
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body));
+  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body), grantedScopes(dataDir));
   const revisions = Array.isArray(body.revisions) ? (body.revisions as Record<string, unknown>[]) : [];
   // fork 字段：不是对象就给 null；upstream 不是带两个非空字符串的对象就给 null；四个布尔缺省 false
   const forkRaw = typeof body.fork === 'object' && body.fork !== null ? (body.fork as Record<string, unknown>) : null;
@@ -564,7 +595,7 @@ export async function fetchDirectRevision(
     `/api/v1/instances/${hubRefPath(owner, name, seq)}/revisions/${encodeURIComponent(hash)}${opts?.withSource === true ? '?source=1' : ''}`
   );
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body));
+  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body), grantedScopes(dataDir));
   if (body.document === undefined || body.document === null) {
     throw new Error(`${hash} — response missing document`);
   }
@@ -595,7 +626,7 @@ export async function patchInstanceMetadata(
     }
   );
   const body = (await res.json().catch(() => ({})) as Record<string, unknown>);
-  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body));
+  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body), grantedScopes(dataDir));
   return body;
 }
 
@@ -635,7 +666,7 @@ export async function forkInstanceOnHub(
     }
   );
   const resBody = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) throw new HubApiError(res.status, text(resBody.code), hubErrorMessage(res.status, resBody));
+  if (!res.ok) throw new HubApiError(res.status, text(resBody.code), hubErrorMessage(res.status, resBody), grantedScopes(dataDir));
   return resBody as unknown as ForkResult;
 }
 
@@ -684,8 +715,12 @@ export interface CollectionView {
   updated: string | null;
 }
 
-/** 旧版 hub：还没有读单个实践集的接口（v0.2.32 及更早） */
-export class CollectionUnsupportedError extends Error {}
+/** 旧版 hub：还没有读单个实践集的接口（v0.2.32 及更早）——退出 1（CliError 体系） */
+export class CollectionUnsupportedError extends CliError {
+  constructor(message: string) {
+    super('E_HUB_UNSUPPORTED', message, EXIT.FAILED);
+  }
+}
 
 /** 实践集列表应答体 → 条目行（自己的列表与某账号的公开列表共用同一映射） */
 function collectionList(body: Record<string, unknown>): CollectionListItem[] {
@@ -709,7 +744,7 @@ function collectionList(body: Record<string, unknown>): CollectionListItem[] {
 export async function fetchMyCollections(dataDir: string, remote: string): Promise<CollectionListItem[]> {
   const res = await authedFetch(dataDir, '/api/v1/collections');
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body));
+  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body), grantedScopes(dataDir));
   return collectionList(body);
 }
 
@@ -746,7 +781,7 @@ export async function fetchCollection(dataDir: string, remote: string, owner: st
   if (res.status === 405 || (res.status === 404 && code !== 'E_COLLECTION_NOT_FOUND')) {
     throw new CollectionUnsupportedError(hubErrorMessage(res.status, body));
   }
-  if (!res.ok) throw new HubApiError(res.status, code, hubErrorMessage(res.status, body));
+  if (!res.ok) throw new HubApiError(res.status, code, hubErrorMessage(res.status, body), grantedScopes(dataDir));
   // 条目按 position 升序；instance 是对象且 owner/name 都非空才映射，否则按「已不可用」null；
   // 文本字段缺失给 null、布尔缺省 false
   const rawItems = Array.isArray(body.items) ? (body.items as Record<string, unknown>[]) : [];

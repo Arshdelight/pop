@@ -37,6 +37,8 @@ let chain: Revision[];
 let patchBodies: Record<string, unknown>[];
 /** 非空时修订端点返回这份冒名文档（验根失败路径） */
 let tamperDoc: unknown;
+/** 置真时实例视图回 403 E_SCOPE（统一错误出口的 scope hint 路径） */
+let scopeReject = false;
 
 const OWNER = 'tester';
 const NAME = 'direct-p';
@@ -67,6 +69,7 @@ beforeAll(async () => {
   ];
   patchBodies = [];
   tamperDoc = null;
+  scopeReject = false;
   server = http.createServer(async (req, res) => {
     const auth = req.headers.authorization ?? '';
     if (!auth.startsWith('Bearer mock-')) {
@@ -114,6 +117,11 @@ beforeAll(async () => {
         return;
       }
       if (req.method === 'GET') {
+        if (scopeReject) {
+          // 真 hub 的 403 话术：Requires scope: X（scopeHint 从这里取缺的范围）
+          respond(res, 403, { code: 'E_SCOPE', message: 'this token cannot read this practice — Requires scope: practice:write' });
+          return;
+        }
         const wanted = url.searchParams.get('branch');
         if (wanted !== null && wanted !== 'main') {
           respond(res, 404, { error: `Branch "${wanted}" not found`, code: 'E_BRANCH_NOT_FOUND' });
@@ -235,36 +243,37 @@ describe('show 直读 hub', () => {
     expect(out.stderr).not.toMatch(/branch head/);
   });
 
-  it('实例不存在 → hub 404 透传', async () => {
+  it('实例不存在 → hub 404 透传（统一错误出口：stdout JSON 带 status/code）', async () => {
     const home = await hubHome();
     const out = await pop(home, ['show', `${OWNER}/no-such`]);
     expect(out.code).toBe(1);
-    expect(out.stdout).toBe('');
-    expect(out.stderr).toMatch(/HTTP 404/);
+    const body = json(out.stdout);
+    expect(body.error.code).toBe('E_INSTANCE_NOT_FOUND');
+    expect(body.error.status).toBe(404);
+    expect(body.error.message).toMatch(/HTTP 404/);
   });
 });
 
 describe('log 直读 hub', () => {
-  it('人类输出沿用本地行格式、行尾日期；--limit 截断提示', async () => {
+  it('tip 在先，行带 created_at/status（输出统一成 JSON，--limit 不再截断）', async () => {
     const home = await hubHome();
     const out = await pop(home, ['log', `${OWNER}/${NAME}`]);
     expect(out.code, `stderr=${out.stderr}`).toBe(0);
-    expect(out.stdout).toMatch(new RegExp(`v2\\s+${r2.slice(7, 19)}\\s+second revision\\s+2026-11-26`));
-    expect(out.stdout).toMatch(new RegExp(`v1\\s+${r1.slice(7, 19)}\\s+first revision\\s+2026-11-25`));
-
-    const lim = await pop(home, ['log', `${OWNER}/${NAME}`, '--limit', '1']);
-    expect(lim.code).toBe(0);
-    expect(lim.stdout).toMatch(/v2\s+\S+\s+second revision/);
-    expect(lim.stdout).not.toMatch(/v1/);
-    // 截断行报的是还剩几条（2 条里只显示 1 条）
-    expect(lim.stdout).toMatch(/\.\.\. 1 more \(use --limit\)/);
+    const parsed = json(out.stdout) as { practice: string; branch: string; revisions: { seq: number; message: string; created_at: string }[] };
+    expect(parsed.practice).toBe(`${OWNER}/${NAME}`);
+    expect(parsed.branch).toBe('main');
+    expect(parsed.revisions.map((r) => r.seq)).toEqual([2, 1]); // tip 在先
+    expect(parsed.revisions[0]).toMatchObject({ message: 'second revision', created_at: '2026-11-26T10:00:00.000Z' });
+    expect(parsed.revisions[1]).toMatchObject({ message: 'first revision', created_at: '2026-11-25T09:00:00.000Z' });
   });
 
-  it('--json 出 practice/branch/revisions（seq/root_hash/parent_hash/message/created_at/status）', async () => {
+  it('--json 与默认输出一致（唯一形状：practice/branch/revisions 六字段）', async () => {
     const home = await hubHome();
+    const plain = await pop(home, ['log', `${OWNER}/${NAME}`]);
     const js = await pop(home, ['log', `${OWNER}/${NAME}`, '--json']);
+    expect(plain.code).toBe(0);
     expect(js.code).toBe(0);
-    expect(JSON.parse(js.stdout)).toEqual({
+    const expected = {
       practice: `${OWNER}/${NAME}`,
       branch: 'main',
       revisions: chain.map((c) => ({
@@ -275,14 +284,52 @@ describe('log 直读 hub', () => {
         created_at: c.created_at,
         status: c.status,
       })),
-    });
+    };
+    expect(json(plain.stdout)).toEqual(expected);
+    expect(json(js.stdout)).toEqual(json(plain.stdout));
   });
 
-  it('位置参数不带 / → 报错（不再静默忽略）', async () => {
+  it('hub 回 403 E_SCOPE → 退出 3，error.code 是 E_SCOPE，hint 是完整的重登命令', async () => {
+    // 旧单文件凭据，scope 只含 practice:read（hubFailure 不读身份——当前范围未知，hint 全列）
+    const home = tempDataDir();
+    await init(home);
+    useHubUrl(baseUrl);
+    fs.writeFileSync(
+      path.join(home, 'practi.auth.json'),
+      JSON.stringify({
+        schema: 1,
+        client_id: 'mock-client',
+        resource: `${baseUrl}/cli`,
+        scope: 'practice:read',
+        client_name: 'practi cli',
+        access_token: 'mock-access',
+        refresh_token: 'mock-refresh',
+        expires_at: Date.now() + 3_600_000,
+      }),
+    );
+    scopeReject = true;
+    try {
+      const out = await pop(home, ['log', `${OWNER}/${NAME}`]);
+      expect(out.code).toBe(3);
+      const body = json(out.stdout);
+      expect(body.error.code).toBe('E_SCOPE');
+      expect(body.error.status).toBe(403);
+      expect(body.error.hint).toContain('practi login --scopes "');
+      // 补上了缺的 practice:write；危险范围 sub-account:manage 不自动加
+      expect(body.error.hint).toContain('practice:write');
+      expect(body.error.hint).not.toContain('sub-account:manage');
+    } finally {
+      scopeReject = false;
+    }
+  });
+
+  it('位置参数不带 / → 用法错（64，stdout 的 E_USAGE 带 usage）', async () => {
     const home = await hubHome();
     const bad = await pop(home, ['log', 'nope']);
-    expect(bad.code).toBe(1);
-    expect(bad.stderr).toMatch(/usage: practi log/);
+    expect(bad.code).toBe(64);
+    const body = json(bad.stdout);
+    expect(body.error.code).toBe('E_USAGE');
+    expect(body.error.usage).toMatch(/practi log/);
   });
 });
 
@@ -326,11 +373,13 @@ describe('set：PATCH 实例元数据', () => {
     expect(patchBodies).toHaveLength(0);
   });
 
-  it('hub 404 → 报错退出 1；裸 <name> 不是地址', async () => {
+  it('hub 404 → 统一错误出口（stdout JSON，退出 1）；裸 <name> 不是地址', async () => {
     const home = await hubHome();
     const nf = await pop(home, ['set', `${OWNER}/missing-p`, '--name', 'x']);
     expect(nf.code).toBe(1);
-    expect(nf.stderr).toMatch(/HTTP 404/);
+    const nfBody = json(nf.stdout);
+    expect(nfBody.error.status).toBe(404);
+    expect(nfBody.error.message).toMatch(/HTTP 404/);
 
     const bare = await pop(home, ['set', NAME, '--name', 'x']);
     expect(bare.code).toBe(1);

@@ -7,7 +7,9 @@ import { printQualityHints } from '../quality.js';
 import { shortHash } from '../render.js';
 import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
-import { authedFetch, fetchDirectInstance, hubRefPath, HubApiError, hubErrorMessage, normalizeHashRef, type DirectInstanceView } from '../client.js';
+import { authedFetch, fetchDirectInstance, hubRefPath, HubApiError, normalizeHashRef, type ApiReply, type DirectInstanceView } from '../client.js';
+import { CliError, EXIT, UsageError, hubFailure } from '../cli/errors.js';
+import { printJson } from '../cli/output.js';
 import { missingBlobsOf, stripAttachmentUrls } from './push.js';
 import { cloneRefString, parseCloneRef } from './clone.js';
 import { mirrorStoppedNote } from './fork.js';
@@ -29,54 +31,58 @@ export interface CommitOpts {
   dataDir?: string;
 }
 
+/** 结果对象里的 practice 段：推过（owner 回填）后是 <owner>/<name>，没推就是裸名 */
+function practiceName(chain: Repo['chain']): string {
+  return chain.owner === null ? chain.name : `${chain.owner}/${chain.name}`;
+}
+
 /**
  * practi commit [-m <msg>] [--amend]：快照工作文件 → 当前支新修订（本地，不碰网络）。
- * - 工作文件与 head 相同 → nothing to commit；说明缺省用 pop 名
+ * - 工作文件与 head 相同 → action "none"；说明缺省用 pop 名
  * - --amend：替换支头而非追加（git 同款）；内容相同只给 -m = 改说明
  * - 已推送的链被 amend 后与 hub 分叉，push 时对账报错，--force 覆盖
- * 位置参数带 `<owner>/<name>`（含 `@branch`）= 不经本地文件夹直接写 hub（--file 给文档）
+ * 位置参数带 `<owner>/<name>`（含 `@branch`）= 不经本地文件夹直接写 hub（--file 给文档）。
+ * 成功 printJson 结果对象；失败一律 throw（统一错误出口）。
  */
 export async function runCommit(opts: CommitOpts): Promise<number> {
   if (opts.positional.length > 0 && opts.positional[0].includes('/')) {
     return commitRemote(opts);
   }
   const repo = resolveRepo({ dir: opts.dir, verb: 'commit' });
-  if (repo === null) return 1;
+  if (repo === null) {
+    throw new CliError('E_LOCAL', 'commit works inside a practice folder — cd into one (or `practi new <name> --base <file>` / `practi clone <owner>/<name>`)', EXIT.FAILED);
+  }
   const chain = repo.chain;
 
   let text: string;
   try {
     text = fs.readFileSync(repo.filePath, 'utf8');
   } catch {
-    console.error(
-      `error: working file ${chain.name}.json not found in ${repo.dir} — write it first` +
-        (chainHead(chain) ? ` or restore it with \`practi export ${chainHead(chain)!.slice(7, 19)}\`` : '')
+    throw new CliError(
+      'E_LOCAL',
+      `working file ${chain.name}.json not found in ${repo.dir} — write it first`,
+      EXIT.FAILED,
+      undefined,
+      undefined,
+      chainHead(chain) !== null ? `restore it with \`practi export ${chainHead(chain)!.slice(7, 19)}\`` : undefined,
     );
-    return 1;
   }
   let doc: unknown;
   try {
     doc = JSON.parse(text);
   } catch (e) {
-    console.error(`error [E_JSON]: ${(e as Error).message}`);
-    return 1;
+    throw new CliError('E_JSON', (e as Error).message, EXIT.FAILED);
   }
 
   const ws = openPool(repo);
-  let root: string;
-  try {
-    root = createFromDoc(ws, doc as Record<string, unknown>).root;
-  } catch (e) {
-    console.error(`error [E_SCHEMA]: ${(e as Error).message}`);
-    return 1;
-  }
+  // createFromDoc 抛的 PracticeError（E_SCHEMA 等，带 hint）原样上抛——reportFatal 出 JSON
+  const root = createFromDoc(ws, doc as Record<string, unknown>).root;
 
   if (opts.amend === true) {
     const head = chainHead(chain);
     const tip = chain.commits.find((c) => c.root === head);
     if (head === null || !tip) {
-      console.error('error: the practice has no revisions to amend');
-      return 1;
+      throw new CliError('E_LOCAL', 'the practice has no revisions to amend', EXIT.FAILED);
     }
     const oldRoot = tip.root;
     tip.root = root;
@@ -90,13 +96,26 @@ export async function runCommit(opts: CommitOpts): Promise<number> {
       chain.branches[chain.current] = root;
     }
     saveChain(repo);
-    console.log(`amended: ${chain.name}@${chain.current} v${tip.seq}  ${shortHash(root)}  ${tip.message}`);
     printQualityHints(loadWorkspace(repo.poolDir), root);
+    printJson({
+      practice: practiceName(chain),
+      branch: chain.current,
+      action: 'amend',
+      seq: tip.seq,
+      root_hash: root,
+      message: tip.message,
+    });
     return 0;
   }
 
   if (root === chainHead(chain)) {
-    console.log(`nothing to commit — working file matches ${chain.name}@${chain.current} (${shortHash(root)})`);
+    printJson({
+      practice: practiceName(chain),
+      branch: chain.current,
+      action: 'none',
+      root_hash: root,
+      message: `nothing to commit — working file matches ${chain.name}@${chain.current} (${shortHash(root)})`,
+    });
     return 0;
   }
   const message = opts.message ?? (typeof (doc as { name?: unknown }).name === 'string' ? (doc as { name: string }).name : '');
@@ -108,11 +127,17 @@ export async function runCommit(opts: CommitOpts): Promise<number> {
   if (issues.length > 0) {
     rollbackCommit(repo, commit);
     for (const i of issues) console.error(`  ${i.code}: ${i.message}${i.hint ? ` (${i.hint})` : ''}`);
-    console.error('error:  not committed — fix the document and try again');
-    return 1;
+    throw new CliError('E_LOCAL', 'not committed — fix the document and try again', EXIT.FAILED);
   }
-  console.log(`committed: ${chain.name}@${chain.current} v${commit.seq}  ${shortHash(root)}  ${commit.message}`);
   printQualityHints(loaded, root);
+  printJson({
+    practice: practiceName(chain),
+    branch: chain.current,
+    action: 'commit',
+    seq: commit.seq,
+    root_hash: root,
+    message: commit.message,
+  });
   return 0;
 }
 
@@ -124,51 +149,42 @@ function rollbackCommit(repo: Repo, commit: ChainCommit): void {
   saveChain(repo);
 }
 
+/** usage 进错误对象（reportFatal 补 "usage: practi " 前缀后与旧的 stderr 用法行同形） */
 const DIRECT_USAGE =
-  'usage: practi commit <owner>/<name>[@branch] --file <path|-> [-m <msg>] [--base <hash|vN>] [--amend] [--force]   |   practi commit [-m <msg>] [--amend]   (local)';
+  'commit <owner>/<name>[@branch] --file <path|-> [-m <msg>] [--base <hash|vN>] [--amend] [--force]   |   practi commit [-m <msg>] [--amend]   (local)';
 
-/** 读文档文件（- 读 stdin）+ 临时 workspace 跑与本地 commit 同一套校验。失败打错返回
- *  null（临时目录就地删掉）。成功返回根哈希、workspace（成功后打 W 提示用）与剥好
- *  附件 url 的文档（hub 不收 url，与本地 push 同款）。E_BLOB_MISSING 例外：远程模式
- *  下附件字节本就不在本地，交给 hub 判（400 缺什么补什么）。
+/** 读文档文件（- 读 stdin）+ 临时 workspace 跑与本地 commit 同一套校验。失败抛
+ *  CliError/PracticeError（临时目录就地删掉）。成功返回根哈希、workspace（成功后打
+ *  W 提示用）与剥好附件 url 的文档（hub 不收 url，与本地 push 同款）。E_BLOB_MISSING
+ *  例外：远程模式下附件字节本就不在本地，交给 hub 判（400 缺什么补什么）。
  *  commit <ref> --file 与 new <name> --file 共用——两处必须是同一套门。 */
 export function stageRemoteDoc(
   file: string
-): { root: string; ws: Workspace; document: Record<string, unknown>; dispose(): void } | null {
+): { root: string; ws: Workspace; document: Record<string, unknown>; dispose(): void } {
   let text: string;
   try {
     text = file === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(file, 'utf8');
   } catch (e) {
-    console.error(`error: cannot read ${file === '-' ? 'stdin' : file} (${(e as Error).message})`);
-    return null;
+    throw new CliError('E_LOCAL', `cannot read ${file === '-' ? 'stdin' : file} (${(e as Error).message})`, EXIT.FAILED);
   }
   let doc: Record<string, unknown>;
   try {
     doc = JSON.parse(text) as Record<string, unknown>;
   } catch (e) {
-    console.error(`error [E_JSON]: ${(e as Error).message}`);
-    return null;
+    throw new CliError('E_JSON', (e as Error).message, EXIT.FAILED);
   }
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'practi-direct-'));
   try {
     const ws = loadWorkspace(tmp);
-    let root: string;
-    try {
-      root = createFromDoc(ws, doc).root;
-    } catch (e) {
-      console.error(`error [E_SCHEMA]: ${(e as Error).message}`);
-      fs.rmSync(tmp, { recursive: true, force: true });
-      return null;
-    }
+    // createFromDoc 的 PracticeError（E_SCHEMA 等）原样上抛（临时目录由下面的 catch 收拾）
+    const root = createFromDoc(ws, doc).root;
     // createFromDoc 只落盘不回填内存索引——与本地 commit 同款重载后再校验
     const loaded = loadWorkspace(tmp);
     const mine = subtreeFiles(loaded, root);
     const issues = validateWorkspace(loaded).filter((i) => mine.has(i.file) && i.code !== 'E_BLOB_MISSING');
     if (issues.length > 0) {
       for (const i of issues) console.error(`  ${i.code}: ${i.message}${i.hint ? ` (${i.hint})` : ''}`);
-      console.error('error:  not committed — fix the document and try again');
-      fs.rmSync(tmp, { recursive: true, force: true });
-      return null;
+      throw new CliError('E_LOCAL', 'not committed — fix the document and try again', EXIT.FAILED);
     }
     return {
       root,
@@ -190,20 +206,14 @@ export function stageRemoteDoc(
  */
 async function commitRemote(opts: CommitOpts): Promise<number> {
   if (opts.amend === true && opts.force === true) {
-    console.error('error: --amend and --force are mutually exclusive — amend replaces the head revision, --force replaces the whole chain');
-    console.error(DIRECT_USAGE);
-    return 1;
+    throw new UsageError('--amend and --force are mutually exclusive — amend replaces the head revision, --force replaces the whole chain', DIRECT_USAGE);
   }
   const parsed = parseCloneRef(opts.positional[0]);
   if (!parsed || parsed.owner === undefined) {
-    console.error('error: a hub practice needs its owner — `practi commit <owner>/<name>[@branch] --file <path|->` (a bare name is ambiguous with a local commit)');
-    console.error(DIRECT_USAGE);
-    return 1;
+    throw new UsageError('a hub practice needs its owner — `practi commit <owner>/<name>[@branch] --file <path|->` (a bare name is ambiguous with a local commit)', DIRECT_USAGE);
   }
   if (opts.file === undefined) {
-    console.error('error: commit with an address needs the document — pass --file <path|-> (- reads stdin)');
-    console.error(DIRECT_USAGE);
-    return 1;
+    throw new UsageError('commit with an address needs the document — pass --file <path|-> (- reads stdin)', DIRECT_USAGE);
   }
   const { owner, name } = parsed;
   const address = cloneRefString(parsed);
@@ -212,7 +222,6 @@ async function commitRemote(opts: CommitOpts): Promise<number> {
   const base = `/api/v1/instances/${hubRefPath(owner, name, parsed.seq)}`;
 
   const staged = stageRemoteDoc(opts.file);
-  if (staged === null) return 1;
   const { root, ws, document, dispose } = staged;
   try {
     const message = opts.message ?? (typeof document.name === 'string' ? document.name : '');
@@ -223,8 +232,14 @@ async function commitRemote(opts: CommitOpts): Promise<number> {
       view = await fetchDirectInstance(dataDir, remote, owner, name, parsed.seq, parsed.branch);
     } catch (e) {
       if (e instanceof HubApiError && e.code === 'E_INSTANCE_NOT_FOUND') {
-        console.error(`error: ${address} does not exist on the hub yet — create it with \`practi new ${name} --file <path|->\``);
-        return 1;
+        throw new CliError(
+          e.code,
+          `${address} does not exist on the hub yet`,
+          EXIT.FAILED,
+          undefined,
+          e.status,
+          `create it with \`practi new ${name} --file <path|->\``,
+        );
       }
       if (!(e instanceof HubApiError && e.code === 'E_BRANCH_NOT_FOUND') || parsed.branch === undefined) throw e;
       const mk = await authedFetch(dataDir, `${base}/branches`, {
@@ -232,11 +247,7 @@ async function commitRemote(opts: CommitOpts): Promise<number> {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ name: parsed.branch }),
       });
-      if (!mk.ok) {
-        const mkBody = (await mk.json().catch(() => ({}))) as Record<string, unknown>;
-        console.error(`error: creating branch "${parsed.branch}" on the hub — ${hubErrorMessage(mk.status, mkBody)}`);
-        return 1;
-      }
+      if (!mk.ok) throw await hubFailure(mk);
       view = await fetchDirectInstance(dataDir, remote, owner, name, parsed.seq, parsed.branch);
     }
     const branch = view.branch;
@@ -253,8 +264,7 @@ async function commitRemote(opts: CommitOpts): Promise<number> {
         const seq = Number(vm[1]);
         rev = view.revisions.find((r) => r.seq === seq) ?? null;
         if (rev === null) {
-          console.error(`error: --base v${seq} — no revision v${seq} on ${ref} (this branch has ${view.revisions.length})`);
-          return 1;
+          throw new CliError('E_LOCAL', `--base v${seq} — no revision v${seq} on ${ref} (this branch has ${view.revisions.length})`, EXIT.FAILED);
         }
       } else {
         const full = normalizeHashRef(opts.base);
@@ -264,56 +274,71 @@ async function commitRemote(opts: CommitOpts): Promise<number> {
           const hex = opts.base.replace(/^sha256:/i, '').toLowerCase();
           const hits = view.revisions.filter((r) => r.root_hash.startsWith(`sha256:${hex}`));
           if (hits.length > 1) {
-            console.error(`error: --base ${opts.base} is ambiguous — ${hits.length} revisions share this prefix (give more characters, or use vN)`);
-            return 1;
+            throw new CliError('E_LOCAL', `--base ${opts.base} is ambiguous — ${hits.length} revisions share this prefix (give more characters, or use vN)`, EXIT.FAILED);
           }
           rev = hits[0] ?? null;
         }
         if (rev === null) {
-          console.error(`error: --base ${opts.base} is not in the history of ${ref}`);
-          return 1;
+          throw new CliError('E_LOCAL', `--base ${opts.base} is not in the history of ${ref}`, EXIT.FAILED);
         }
       }
       baseRoot = rev.root_hash;
       // 本地先比一次：--base 与当前支头不符直接拒绝，不发任何写请求
       if (baseRoot !== head) {
-        console.error(
-          `error: --base ${opts.base} resolves to v${rev.seq} (${shortHash(baseRoot)}) but the head of ${ref} is ` +
-            (head === null ? 'empty' : `v${headRev?.seq} (${shortHash(head)})`) +
-            ` — read the latest with \`practi show ${ref} --doc\` and redo your edit on it`
+        throw new CliError(
+          'E_LOCAL',
+          `--base ${opts.base} resolves to v${rev.seq} (${shortHash(baseRoot)}) but the head of ${ref} is ` +
+            (head === null ? 'empty' : `v${headRev?.seq} (${shortHash(head)})`),
+          EXIT.FAILED,
+          undefined,
+          undefined,
+          `read the latest with \`practi show ${ref} --doc\` and redo your edit on it`,
         );
-        return 1;
       }
     }
 
     // 文档的根与支头相同 → nothing to commit，零写请求
     if (root === head) {
-      console.log(`nothing to commit — the document matches ${ref} v${headRev?.seq ?? 0} (${shortHash(root)})`);
+      printJson({
+        practice: address,
+        branch,
+        action: 'none',
+        root_hash: root,
+        message: `nothing to commit — the document matches ${ref} v${headRev?.seq ?? 0} (${shortHash(root)})`,
+      });
       return 0;
     }
 
-    // hub 写应答的统一出口（409 → 先 show 再重做；E_BLOB_MISSING → 列缺失哈希给 blob add）
-    const reportWriteError = (status: number, body: Record<string, unknown>): void => {
-      if (status === 409 && body.code === 'E_HEAD_MOVED') {
-        console.error(
-          `error: the head of ${ref} moved after this document was prepared (HTTP 409 E_HEAD_MOVED)` +
-            ` — read the latest with \`practi show ${ref} --doc\` and redo your edit on it`
+    // hub 写应答的非 2xx → 统一抛错（409 E_HEAD_MOVED → 先 show 再重做；
+    // E_BLOB_MISSING → 列缺失哈希给 blob add；其余 hubFailure）
+    const failWrite = async (res: ApiReply, body: Record<string, unknown>): Promise<never> => {
+      if (res.status === 409 && body.code === 'E_HEAD_MOVED') {
+        throw new CliError(
+          'E_HEAD_MOVED',
+          `the head of ${ref} moved after this document was prepared`,
+          EXIT.FAILED,
+          undefined,
+          res.status,
+          `read the latest with \`practi show ${ref} --doc\` and redo your edit on it`,
         );
-        return;
       }
       const missing = missingBlobsOf(body);
       if (missing !== null) {
-        console.error(`error: the hub is missing attachment bytes for this document — upload each one with \`practi blob add ${address} <file-or-url>\`, then commit again:`);
-        for (const h of missing) console.error(`  ${h}`);
-        return;
+        throw new CliError(
+          'E_BLOB_MISSING',
+          'the hub is missing attachment bytes for this document',
+          EXIT.FAILED,
+          missing.map((h) => ({ code: 'E_BLOB_MISSING', message: h })),
+          res.status,
+          `upload each one with \`practi blob add ${address} <file-or-url>\`, then commit again`,
+        );
       }
-      console.error(`error: ${hubErrorMessage(status, body)}`);
+      throw await hubFailure(res);
     };
 
     if (opts.amend === true) {
       if (head === null || headRev === null) {
-        console.error(`error: ${ref} has no revisions to amend`);
-        return 1;
+        throw new CliError('E_LOCAL', `${ref} has no revisions to amend`, EXIT.FAILED);
       }
       const newMessage = opts.message ?? headRev.message;
       // 新链 = 目标支自己的旧版本（支头除外）+ 其他支的历史，按 root 去重；指着旧头的
@@ -340,12 +365,16 @@ async function commitRemote(opts: CommitOpts): Promise<number> {
       // 复查支头：准备期间被别人动过就中止（防止替换掉别人刚推的版本），零写请求
       const recheck = await fetchDirectInstance(dataDir, remote, owner, name, parsed.seq, branch);
       if (recheck.branch_head_hash !== head) {
-        console.error(
-          `error: the head of ${ref} moved while this document was being prepared (now ` +
+        throw new CliError(
+          'E_LOCAL',
+          `the head of ${ref} moved while this document was being prepared (now ` +
             (recheck.branch_head_hash === null ? 'empty' : shortHash(recheck.branch_head_hash)) +
-            `) — re-read it with \`practi show ${ref} --doc\` and try again`
+            ')',
+          EXIT.FAILED,
+          undefined,
+          undefined,
+          `re-read it with \`practi show ${ref} --doc\` and try again`,
         );
-        return 1;
       }
       const res = await authedFetch(dataDir, `${base}/branches/${encodeURIComponent(branch)}/revisions?force=1`, {
         method: 'POST',
@@ -353,14 +382,9 @@ async function commitRemote(opts: CommitOpts): Promise<number> {
         body: JSON.stringify({ commits, documents: [{ root_hash: root, document }], branches: branchTable }),
       });
       const resBody = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-      if (!res.ok) {
-        reportWriteError(res.status, resBody);
-        return 1;
-      }
-      console.log(`amended: ${ref} v${headRev.seq}  ${shortHash(root)}  ${newMessage}`);
-      const mirrorNote = mirrorStoppedNote(view.fork, address);
-      if (mirrorNote !== null) console.log(mirrorNote);
+      if (!res.ok) await failWrite(res, resBody);
       printQualityHints(ws, root);
+      emitCommitResult(address, branch, 'amend', headRev.seq, root, newMessage, view.fork);
       return 0;
     }
 
@@ -376,18 +400,10 @@ async function commitRemote(opts: CommitOpts): Promise<number> {
         }),
       });
       const resBody = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-      if (!res.ok) {
-        reportWriteError(res.status, resBody);
-        return 1;
-      }
+      if (!res.ok) await failWrite(res, resBody);
       const dropped = typeof resBody.dropped === 'number' ? resBody.dropped : 0;
-      console.log(
-        `forced:  ${ref} v1  ${shortHash(root)}  ${message}` +
-          (head !== null ? `  (hub dropped ${dropped} unreachable revision(s) — the previous versions are no longer reachable)` : '')
-      );
-      const mirrorNote = mirrorStoppedNote(view.fork, address);
-      if (mirrorNote !== null) console.log(mirrorNote);
       printQualityHints(ws, root);
+      emitCommitResult(address, branch, 'commit', 1, root, message, view.fork, head !== null ? { dropped } : {});
       return 0;
     }
 
@@ -400,17 +416,36 @@ async function commitRemote(opts: CommitOpts): Promise<number> {
       body: JSON.stringify(body),
     });
     const resBody = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    if (!res.ok) {
-      reportWriteError(res.status, resBody);
-      return 1;
-    }
+    if (!res.ok) await failWrite(res, resBody);
     const seq = typeof resBody.seq === 'number' ? resBody.seq : (headRev?.seq ?? 0) + 1;
-    console.log(`pushed:  ${ref} v${seq}  ${shortHash(root)}  ${message}`);
-    const mirrorNote = mirrorStoppedNote(view.fork, address);
-    if (mirrorNote !== null) console.log(mirrorNote);
     printQualityHints(ws, root);
+    emitCommitResult(address, branch, 'commit', seq, root, message, view.fork);
     return 0;
   } finally {
     dispose();
   }
+}
+
+/** 远程 commit/amend/force 成功后的结果对象（契约第四节）：镜像退租的提示进 warnings */
+function emitCommitResult(
+  address: string,
+  branch: string,
+  action: 'commit' | 'amend',
+  seq: number,
+  rootHash: string,
+  message: string,
+  fork: Parameters<typeof mirrorStoppedNote>[0],
+  extra: Record<string, unknown> = {},
+): void {
+  const mirrorNote = mirrorStoppedNote(fork, address);
+  printJson({
+    practice: address,
+    branch,
+    action,
+    seq,
+    root_hash: rootHash,
+    message,
+    ...extra,
+    ...(mirrorNote !== null ? { warnings: [mirrorNote] } : {}),
+  });
 }

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { chainOf, pop, runIn, tempDataDir, writeDoc } from './helpers.js';
+import { chainOf, json, pop, runIn, tempDataDir, writeDoc } from './helpers.js';
 
 /**
  * practi fix：纯文件工具（文件夹模型下不再有 <hash>/--all 模式——实例历史归
@@ -89,6 +89,6 @@ describe('practi fix: file mode', () => {
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     const repo = `${dir}/adopted`;
     expect(chainOf(repo).commits[0]!.root).toBe(newRoot); // fix 报告的哈希就是上链的身份
-    expect(r.stdout).toContain('first revision: v1');
+    expect((json(r.stdout) as { revision: { seq: number } | null }).revision?.seq).toBe(1);
   });
 });

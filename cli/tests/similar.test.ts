@@ -119,7 +119,8 @@ describe('similar: content neighbours', () => {
 
     const ghost = await runIn(repo, home, ['similar', 'f'.repeat(64)]);
     expect(ghost.code).toBe(1);
-    expect(ghost.stderr).toContain('E_NOT_FOUND');
+    // SDK 的 PracticeError 走统一错误出口（4b-1：stdout JSON）
+    expect(json(ghost.stdout).error.code).toBe('E_NOT_FOUND');
 
     // 用法错改走分发器（2026-12-06 骨架）：个数不对 → 64 + stdout 的 E_USAGE JSON
     const noArg = await runIn(repo, home, ['similar']);

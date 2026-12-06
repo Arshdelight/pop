@@ -508,7 +508,8 @@ describe('practi set --mirror/--issues：PATCH 请求体与输出', () => {
     const r = await pop(home, ['set', 'tester/mir', '--mirror', 'off', '--description', 'x']);
     expect(r.code).toBe(1);
     expect(patches.slice(-2).map((q) => q.body)).toEqual([{ mirror: false }, { description: 'x' }]);
-    expect(r.stderr).toContain('hub returned HTTP 422 (E_CONTENT_REJECTED)');
+    // hub 错误走统一错误出口（4b-1：stdout JSON）；set 自己打的 note 仍在 stderr
+    expect(json(r.stdout).error.message).toContain('hub returned HTTP 422 (E_CONTENT_REJECTED)');
     expect(r.stderr).toContain('note: tester/mir is no longer mirroring; the other changes were not applied');
     expect(r.stdout).not.toContain('updated');
     expect(instances.get(`${ME}/mir`)!.mirror).toBe(false); // 第一步确实生效了

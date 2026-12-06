@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { chainOf, init, runIn, sha256, tempDataDir, writeDoc, workingFile } from './helpers.js';
+import { chainOf, init, json, runIn, sha256, tempDataDir, writeDoc, workingFile } from './helpers.js';
 
 const SEED = { name: 'Seed practice', description: 'holds the pool for attachments', content: 'A body long enough to stand as the first revision.' };
 
@@ -104,8 +104,9 @@ describe('attachment pointers validate against the instance blob channel', () =>
     fs.writeFileSync(workingFile(repo), JSON.stringify(doc, null, 2) + '\n', 'utf8');
     const r = await runIn(repo, home, ['commit', '-m', 'ghost']);
     expect(r.code).toBe(1);
-    expect(r.stderr).toMatch(/E_BLOB_MISSING/);
-    expect(r.stderr).toContain('not committed');
+    expect(r.stderr).toMatch(/E_BLOB_MISSING/); // 门禁行仍在 stderr
+    // 「not committed」的失败原因走统一错误出口（4b-1：stdout JSON）
+    expect(json(r.stdout).error.message).toContain('not committed');
 
     // 链回滚：头仍是 v1，ghost 修订不上链
     expect(chainOf(repo).commits).toHaveLength(1);

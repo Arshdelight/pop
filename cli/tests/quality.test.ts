@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { chainOf, init, runIn, tempDataDir, writeDoc, workingFile } from './helpers.js';
+import { chainOf, init, json, runIn, tempDataDir, writeDoc, workingFile } from './helpers.js';
 
 /**
  * W_* 记录质量提示在 CLI 上的行为：**提示，不是门禁**。
@@ -16,7 +16,7 @@ describe('practi new --base: quality hints (W_*)', () => {
     const r = await runIn(parent, home, ['new', 'thin-p', '--base', writeDoc(parent, 'thin.json', { name: 'Thin step', content: 'short' })]);
 
     expect(r.code).toBe(0); // 不阻断
-    expect(r.stdout).toContain('first revision: v1'); // 照常上链
+    expect((json(r.stdout) as { revision?: { seq?: number } | null }).revision?.seq).toBe(1); // 照常上链
     expect(chainOf(`${parent}/thin-p`).commits).toHaveLength(1);
     expect(r.stderr).toContain('W_THIN_CONTENT');
     expect(r.stderr).toContain('never block');
@@ -40,7 +40,7 @@ describe('practi new --base: quality hints (W_*)', () => {
     })]);
 
     expect(r.code).toBe(0);
-    expect(r.stdout).toContain('first revision: v1');
+    expect((json(r.stdout) as { revision?: { seq?: number } | null }).revision?.seq).toBe(1);
     expect(r.stderr).not.toContain('quality hints');
   });
 
@@ -90,7 +90,8 @@ describe('practi new --base: quality hints (W_*)', () => {
 
     expect(r.code).toBe(1);
     expect(r.stderr).toContain('E_BLOB_MISSING');
-    expect(r.stderr).toContain('not committed'); // 回滚诞生：链清空、工作文件撤掉
+    // 「not committed」走统一错误出口（4b-1：stdout JSON）；回滚诞生：链清空、工作文件撤掉
+    expect(json(r.stdout).error.message).toContain('not committed');
     expect(fs.existsSync(path.join(parent, 'ghost-p', 'ghost-p.json'))).toBe(false);
     expect(r.stderr).not.toContain('quality hints');
   });
@@ -112,7 +113,7 @@ describe('practi commit: quality hints (W_*)', () => {
     fs.writeFileSync(workingFile(repo), JSON.stringify({ name: 'Practice to thin out', content: 'x' }, null, 2) + '\n', 'utf8');
     const c = await runIn(repo, home, ['commit', '-m', 'thin it out']);
     expect(c.code).toBe(0);
-    expect(c.stdout).toContain('committed:');
+    expect((json(c.stdout) as { action?: string }).action).toBe('commit');
     expect(c.stderr).toContain('W_THIN_CONTENT');
     expect(c.stderr).toContain('never block');
   });

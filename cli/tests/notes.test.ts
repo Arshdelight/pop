@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { type ChildProcess } from 'node:child_process';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { chainOf, freePort, init, runIn, spawnWeb, tempDataDir, untilHealthy, writeDoc } from './helpers.js';
+import { chainOf, freePort, init, json, runIn, spawnWeb, tempDataDir, untilHealthy, writeDoc } from './helpers.js';
 
 /**
  * practi note：本地学习笔记（sidecar .practi/notes.json，钉在节点哈希上）。
@@ -126,7 +126,8 @@ describe('practi note add/list', () => {
 
     const unknown = await runIn(repo, home, ['note', 'add', 'deadbeef', '-m', 'x']);
     expect(unknown.code).toBe(1);
-    expect(unknown.stderr).toMatch(/does not exist/i);
+    // SDK 的 PracticeError 走统一错误出口（4b-1：stdout JSON）
+    expect(json(unknown.stdout).error.message).toMatch(/does not exist/i);
 
     const noMessage = await runIn(repo, home, ['note', 'add', root]);
     expect(noMessage.code).toBe(1);

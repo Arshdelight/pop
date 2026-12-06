@@ -15,11 +15,13 @@ import { runBlobAdd } from '../../cmd/blob.js';
 import { runGc } from '../../cmd/gc.js';
 import { runWeb } from '../../web.js';
 import { str, type CommandSpec } from '../command.js';
+import { UsageError } from '../errors.js';
 
 /**
  * 本地实践：围绕实践文件夹本体（工作文件、链、池）的命令。
  * 条目内容照抄原 index.ts 的 USAGE 与各 case 的 help 行；run 里除个数检查（交给分发器）外的
- * 语义闸原样保留，输出本步一律不动。
+ * 语义闸原样保留（commit 的两道前置闸本步起改抛 UsageError——统一错误出口）。
+ * 本地组命令的输出已统一成 JSON（4b-1）；usage／summary／notes 帮助文字第 4c 步统一过。
  */
 export const localCommands: CommandSpec[] = [
   {
@@ -74,16 +76,19 @@ export const localCommands: CommandSpec[] = [
       dir: { type: 'string' as const },
     },
     run: (args) => {
-      // 语义闸原样搬自原 case（个数以外的检查不归分发器管）
+      // 语义闸原样搬自原 case（个数以外的检查不归分发器管）——本步起走统一错误出口
       if (args.positionals.length > 0) {
         if (!args.positionals[0]!.includes('/')) {
-          console.error('error: commit takes no arguments — the working file <name>.json is what gets committed');
-          return 1;
+          throw new UsageError(
+            'commit takes no arguments — the working file <name>.json is what gets committed',
+            'commit [-m <msg>] [--amend]   (local)   |   practi commit <owner>/<name>[@branch] --file <path|-> [-m <msg>] [--base <hash|vN>] [--amend] [--force]',
+          );
         }
         if (args.values.file === undefined) {
-          console.error('error: commit with an address needs the document — pass --file <path|-> (- reads stdin)');
-          console.error('usage: practi commit <owner>/<name>[@branch] --file <path|-> [-m <msg>] [--base <hash|vN>] [--amend] [--force]   |   practi commit [-m <msg>] [--amend]   (local)');
-          return 1;
+          throw new UsageError(
+            'commit with an address needs the document — pass --file <path|-> (- reads stdin)',
+            'commit <owner>/<name>[@branch] --file <path|-> [-m <msg>] [--base <hash|vN>] [--amend] [--force]   |   practi commit [-m <msg>] [--amend]   (local)',
+          );
         }
       }
       return runCommit({
@@ -168,10 +173,10 @@ export const localCommands: CommandSpec[] = [
     },
     run: (args) => {
       const logLimit = args.values.limit ? Number(args.values.limit) : undefined;
+      // --json 开关留在选项袋里（兼容，不报错）；输出统一 JSON 后不再往下传
       return runLog({
         branch: args.values.branch as string | undefined,
         limit: logLimit !== undefined && Number.isInteger(logLimit) && logLimit > 0 ? logLimit : undefined,
-        json: args.values.json === true,
         dir: args.values.dir as string | undefined,
         ref: args.positionals[0],
         dataDir: str(args.values['data-dir']),

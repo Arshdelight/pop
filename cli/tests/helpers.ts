@@ -170,15 +170,13 @@ export function writeDoc(dir: string, name: string, doc: unknown): string {
   return file;
 }
 
-function requireMatch(stdout: string, re: RegExp, what: string): RegExpMatchArray {
-  const m = stdout.match(re);
-  if (!m) throw new Error(`expected ${what} in CLI output:\n${stdout}\n--stderr--\n`);
-  return m;
-}
-
-/** `practi commit` reports the revision on the `committed:` line */
+/** `practi commit`（含 --amend）结果对象里的 root_hash（2026-12-06 起 stdout 只有一个 JSON 值） */
 export function committedRoot(stdout: string): string {
-  return requireMatch(stdout, /committed: \S+ v\d+\s+(sha256:[0-9a-f]{64})/, 'a committed hash')[1];
+  const out = JSON.parse(stdout) as { root_hash?: string };
+  if (typeof out.root_hash !== 'string') {
+    throw new Error(`expected root_hash in CLI output:\n${stdout}\n--stderr--\n`);
+  }
+  return out.root_hash;
 }
 
 /* ── web server spawn helpers ── */

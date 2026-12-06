@@ -2,16 +2,15 @@ import { CLI_VERSION, POP_SPEC_VERSION } from '../version.js';
 import { findCommand, COMMANDS } from './table.js';
 import { printCommandHelp, printGeneralHelp } from './help.js';
 import { RetiredError, UsageError } from './errors.js';
-import { hint } from './output.js';
+import { hint, printJson } from './output.js';
 import type { CommandArgs, CommandSpec } from './command.js';
 
 // 本文件与 table.ts 互相引用（table 汇总时引这里的条目，help 条目运行时查表）——
 // 只在函数体里用对方的导出，ESM 惰性求值，初始化顺序安全。
 
-/** `practi version` 与 `--version|-v` 共用的版本输出（本步不动输出） */
+/** `practi version` 与 `--version|-v` 共用的版本输出：stdout 只有一个 JSON 值 */
 export function printVersion(): number {
-  console.log(`practi   ${CLI_VERSION}`);
-  console.log(`pop-spec ${POP_SPEC_VERSION}  (via @arshdelight/pop-sdk)`);
+  printJson({ version: CLI_VERSION, pop_spec: POP_SPEC_VERSION });
   return 0;
 }
 

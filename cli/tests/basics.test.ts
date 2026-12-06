@@ -1,13 +1,19 @@
+import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { init, json, pop, runIn, tempDataDir } from './helpers.js';
 
 describe('practi basics: version, help, unknown commands', () => {
-  it('--version and `version` exit 0 and print CLI + spec versions', async () => {
+  it('--version, `version` and -v print the same JSON version object', async () => {
+    const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
+    let first: { version: string; pop_spec: string } | undefined;
     for (const args of [['--version'], ['version'], ['-v']]) {
       const r = await pop(tempDataDir(), args);
       expect(r.code).toBe(0);
-      expect(r.stdout).toMatch(/^practi\s+\d+\.\d+/m);
-      expect(r.stdout).toMatch(/^pop-spec\s+\d+\.\d+/m);
+      const parsed = json(r.stdout) as { version: string; pop_spec: string };
+      expect(parsed.version).toBe(pkg.version); // cli/package.json 是版本单一来源
+      expect(parsed.pop_spec).toMatch(/^\d+\.\d+/);
+      if (first === undefined) first = parsed;
+      expect(parsed, args.join(' ')).toEqual(first); // 三种写法输出同一个 JSON 对象
     }
   });
 
@@ -51,6 +57,18 @@ describe('practi basics: version, help, unknown commands', () => {
     expect(r.code).toBe(1);
     expect(r.stderr).toContain('works inside a practice folder');
     expect(r.stderr).toContain('practi new <name>');
+  });
+
+  it('unified error exit: `practi log` outside a practice folder → exit 1, one JSON error object on stdout', async () => {
+    const home = tempDataDir();
+    await init(home);
+    const r = await runIn(tempDataDir(), home, ['log']);
+    expect(r.code).toBe(1);
+    expect(r.stdout.trim()).not.toBe('');
+    const parsed = json(r.stdout);
+    // resolveRepo 定位失败走统一出口（不是 SDK 的码——SDK 没参与，照实断言 E_LOCAL）
+    expect(parsed.error.code).toBe('E_LOCAL');
+    expect(parsed.error.message).toMatch(/works inside a practice folder/);
   });
 
   it('missing required argument: `blob add` without a target → usage on stderr, nonzero exit', async () => {

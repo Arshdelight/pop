@@ -113,4 +113,20 @@ describe('practi dispatch: 命令表、帮助、用法错', () => {
       expect(clean, `${args.join(' ')} → stderr: ${JSON.stringify(r.stderr)}`).toBe(true);
     }
   });
+
+  it('commit 的两道前置闸 → 64，error.code 是 E_USAGE，带 usage', async () => {
+    const bare = await pop(tempDataDir(), ['commit', 'no-slash']);
+    expect(bare.code).toBe(64);
+    const bareBody = json(bare.stdout);
+    expect(bareBody.error.code).toBe('E_USAGE');
+    expect(bareBody.error.message).toContain('takes no arguments');
+    expect(bareBody.error.usage).toMatch(/^practi commit /);
+
+    const noFile = await pop(tempDataDir(), ['commit', 'tester/missing', '-m', 'x']);
+    expect(noFile.code).toBe(64);
+    const noFileBody = json(noFile.stdout);
+    expect(noFileBody.error.code).toBe('E_USAGE');
+    expect(noFileBody.error.message).toContain('--file');
+    expect(noFileBody.error.usage).toMatch(/^practi commit /);
+  });
 });
