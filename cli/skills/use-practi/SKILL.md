@@ -11,7 +11,8 @@ description: Record, version, search, and manage practices with the practi
   ("change the pop in liz/tea", "add a version"), or convert between formats
   ("turn this skill into a POP", "export this practice as a skill") — even
   when practi is not mentioned by name. Also for any explicit practi CLI usage
-  (practi new, commit, push, show, log, set, search, …).
+  (practi new, commit, push, show, log, set, search, …), managing practihub
+  sub-accounts, or calling hub endpoints that have no dedicated command.
 ---
 
 One JSON document = one practice tree. Leaves are **actions** — atomic skills; interior nodes are **practices** — compositions. Everything except `name` is optional, and type is inferred: a node with `children` is a practice, one without is an action.
@@ -32,22 +33,30 @@ green-tea/
                       content-addressed), blobs/ (attachment bytes), notes.json
 ```
 
-The config home (default `~/.practi`) only holds credentials and the remote — `practi.json` (remote), `practi.auth.json` (OAuth) and `practi.client.json` (the registered OAuth client, reused across logins). Practices themselves are plain folders, wherever you keep your documents; deleting a folder deletes the practice (the hub copy stays).
+The config home (default `~/.practi`) stores credentials **per account**: `accounts/<name>.json` for each logged-in account (OAuth credentials or an access key), `accounts/current.json` (the identity commands use unless `--as` says otherwise) and `practi.client.json` (the registered OAuth client, reused across logins). Practices themselves are plain folders, wherever you keep your documents; deleting a folder deletes the practice (the hub copy stays).
 
 ## Setup
 
 ```bash
 npm install -g @arshdelight/practi
-practi me            # account, config home and remote (nothing to init — the
-                     # config home builds itself on login; hub commands default
-                     # to practihub.com, `practi remote set <url>` only to use
-                     # another hub)
+practi me            # version, config home, hub and the signed-in identity
+                     # (nothing to init — the config home builds itself on
+                     # login; the hub is practihub.com)
 practi --checkversion   # force a version check now (otherwise every command
                      # quietly checks the registry once per 10 min — cached,
                      # failures included)
-practi ls [--json]   # anywhere: cross-practice overview from the practices
+practi ls            # anywhere: cross-practice overview from the practices
                      # home — branch / head / revisions / unpushed per practice
 ```
+
+## Reading output
+
+Every command prints **exactly one JSON value** on stdout and nothing else. Read fields, never scrape text — take `root_hash` from a commit result, `revisions[].seq` from a log, `action` to tell "nothing to commit" from a real commit.
+
+- A failure is still one JSON value — `{ "error": { "code", "status"?, "message", "hint"?, "usage"?, "details"? } }`. **`hint` is the next command to run** (for example the full re-login command when the hub answers `403 E_SCOPE`); `usage` repeats the correct command line on usage errors.
+- Exit codes: `0` success (lint hints included — lint never fails a build), `1` the hub refused or failed / network down / local check refused, `2` not signed in or the credential is dead, `3` not allowed (missing scope), `64` usage error (a missing `--yes` counts too).
+- Human-facing hints stay on **stderr** (quality hints, `next:` guidance, `login --no-open`'s `authorize_url` line).
+- The `--json` flag seen in older examples is accepted but changes nothing — the output is already JSON; the flag is kept for compatibility. The per-command shapes are contracted in `docs/output-contract.md` in the pop repo.
 
 The local workflow is fully offline. Optionally a practice syncs with practihub (the reference hub) — see **Hub workflow** below.
 
@@ -272,9 +281,10 @@ practi commit [-m <msg>]        # snapshot the working file as a new revision (l
                                 # head instead — message-only amend rewords)
 practi export <hash> [-o f]    # write any revision back out (the current one IS the working
                                 # file; export serves old revisions — compare/rollback)
-practi log [--branch <b>] [--json]   # commit history, tip first; (local, unpushed) marked
+practi log [--branch <b>]      # commit history, tip first; revisions[].pushed says
+                                # what is on the hub already
 practi lint                    # quality hints on the current branch head
-practi show <hash> [--json] [--doc]   # inspect one revision node (hash prefix OK)
+practi show <hash> [--doc]     # inspect one revision node (hash prefix OK)
 practi search <q> [--notes]      # search this practice's revisions (literal BM25, title-first)
 practi similar <hash>          # content neighbours within this practice (literal bigram
                                 # similarity, not semantics)
@@ -286,20 +296,34 @@ practi web                     # browse practices locally — inside a practice 
                                 # (default ~/.practi/practices), rows click through to the reader
 ```
 
-- The **working file is the write door**, `export` is the read-back door. `commit` when the file equals the head says `nothing to commit`.
+- The **working file is the write door**, `export` is the read-back door. `commit` when the file equals the head answers with `action: "none"` and the current `root_hash` — nothing happened, do not retry.
 - `practi show` accepts a unique hash prefix (≥4 hex digits); `--doc` emits the expanded document.
-- **Reading vs editing**: to follow or reproduce a practice, read the aggregate view (`show`, or `show --json` — steps come with their content, one read is enough); to edit, fork, or reason about the op structure, read `--doc` — the aggregate flattens those by design.
-- **History rewriting is local and free** (`practi history`, below). It never touches the working file (git reset semantics): after a rewrite the file may hold pre-rewrite content — commit it to keep, or `export <head> -o <name>.json` to discard. The printed note says which.
+- **Reading vs editing**: to follow or reproduce a practice, read the aggregate view (`show` — one JSON object, steps come with their content, one read is enough); to edit, fork, or reason about the op structure, read `--doc` — the aggregate flattens those by design.
+- **History rewriting is local and free** (`practi history`, below). It never touches the working file (git reset semantics): after a rewrite the file may hold pre-rewrite content — commit it to keep, or `export <head> -o <name>.json` to discard. The result object's `warnings` say which.
 
 ## Hub workflow (optional, practihub)
 
-A practice folder maps one-to-one onto a hub **instance** — a single-owner, GitHub-like home for one POP's revision chain, with branches. Everything hub-side needs login only; hub commands default to practihub.com — `practi remote set <url>` is only for pointing at another hub:
+A practice folder maps one-to-one onto a hub **instance** — a single-owner, GitHub-like home for one POP's revision chain, with branches. Hub commands talk to practihub.com; everything that touches an account — and every clone — needs an identity (browsing and searching public practices is the one anonymous exception):
 
 ```bash
-practi login                              # OAuth sign-in (browser consent); --no-open prints the URL
-practi me                                 # account, config home and remote
-practi logout                             # revoke + drop stored credentials
+practi login                              # OAuth sign-in (browser consent); asks the six
+                                          # non-dangerous scopes by default; --no-open
+                                          # prints the authorization URL to STDERR as one
+                                          # JSON line — hand it to whoever can open it;
+                                          # stdout still only carries the result object
+practi me                                 # version, config home, hub, current identity
+practi logout                             # revoke + drop one identity (--as picks another)
 ```
+
+Credentials are stored **per account**: `accounts/<name>.json` in the config home, `accounts/current.json` marks the current one. `practi --as <account> <command>` uses another stored identity for one command (`PRACTI_TOKEN` overrides everything; an access key from `sub-account create` is a third kind of identity — it never refreshes). When several identities exist and none is current, the error object lists the stored accounts and `hint` says `practi --as <account> <command>`.
+
+Eight scopes exist: `practice:read`, `practice:write`, `practice:delete` (**dangerous** — deleting instances), `notification:read`, `ticket:read`, `ticket:write`, `profile:write`, `sub-account:manage` (**dangerous** — managing sub-accounts). The two dangerous ones are never granted by default; ask for them explicitly:
+
+```bash
+practi login --scopes "practice:read practice:write practice:delete notification:read ticket:read ticket:write profile:write"
+```
+
+A token that lacks a scope gets hub `403 E_SCOPE` (exit 3); `error.hint` carries the complete re-login command — your current scopes kept, the missing one added.
 
 ```bash
 practi new <name> --base <file.json> -m "first"   # birth locally; the hub copy is born by
@@ -310,23 +334,23 @@ practi push [--force]                     # sync to the hub: first push creates 
                                            # unreachable revisions
 practi pull                               # fetch missing revisions, fast-forward the branch,
                                            # update the working file (refuses when dirty)
-practi ls --remote [<owner>] [--json]  # your practices on the hub — private and public
-                                       # alike; with <owner>, that account's public
-                                       # practices (no login needed)
-practi search --remote [q] [--json]   # practices on the hub: public ones (hub ranking)
-                                       # plus yours by name/description; no query =
-                                       # browse the newest public. Public part works
-                                       # without a login
+practi ls --remote [<owner>]              # your practices on the hub — private and public
+                                          # alike; with <owner>, that account's public
+                                          # practices (no login needed)
+practi search --remote [q]                # practices on the hub: public ones (hub ranking)
+                                          # plus yours by name/description; no query =
+                                          # browse the newest public. Public part works
+                                          # without a login
 practi clone <owner>/<name>[@branch] [--dir <path>]   # a hub practice → a local folder
-                                           # (full chain + working file; git clone);
-                                           # just <name> = one of your own
-practi show <owner>/<name>[@branch] [--rev <hash|vN>] [--json] [--doc]
-                                           # read a hub revision without cloning (default =
-                                           # the branch head; vN = the Nth revision); --doc
-                                           # prints the document JSON and hints the --base
-                                           # for the next commit on top of it
-practi log <owner>/<name>[@branch] [--limit N] [--json]
-                                           # the hub revision history, newest first, dated
+                                          # (full chain + working file; git clone);
+                                          # just <name> = one of your own
+practi show <owner>/<name>[@branch] [--rev <hash|vN>] [--doc]
+                                          # read a hub revision without cloning (default =
+                                          # the branch head; vN = the Nth revision); --doc
+                                          # prints the document JSON and hints the --base
+                                          # for the next commit on top of it
+practi log <owner>/<name>[@branch] [--limit N]
+                                          # the hub revision history, newest first, dated
 practi set <owner>/<name> [--name <n>] [--description <text>] [--refines <hash>]
                                            # update instance metadata (--description ""
                                            # clears it) — no local folder needed
@@ -350,7 +374,7 @@ practi commit <owner>/<name>[@branch] --file <path|-> [-m <msg>] [--base <hash|v
 practi new <name> --file <path|-> [-m <msg>]   # create the instance on the hub and land v1
 practi blob add <owner>/<name> <file-or-url> [--name <name>]
                                            # upload attachment bytes straight to the hub
-practi notifications [-n N] [--since D] [--until D] [--json]
+practi notifications [-n N] [--since D] [--until D]
                                            # mailbox from the hub: recent N or a since/until
                                            # range (YYYY-MM-DD or ISO datetime); read-only —
                                            # marking read happens on the hub web inbox
@@ -359,21 +383,23 @@ practi appeal submit <owner>/<name> --root <hash> --reason <text>
                                            # chars); the hub targets the offending pop server-side
                                            # (direct or inherited rejection) — outcome arrives
                                            # as a hub notification
-practi appeal list <owner>/<name> [--json] # your appeals for this instance + head review state
+practi appeal list <owner>/<name>          # your appeals for this instance + head review state
 practi visibility <owner>/<name> public|private|anonymous
                                            # make the instance public, revert to
                                            # private, or hide your account behind
                                            # the anonymous address (needs an approved
                                            # head); versions not yet approved stay
                                            # hidden until they pass review
-practi source <hash> [--json]              # which practice first registered this content
+practi source <hash>                       # which practice first registered this content
                                            # on the hub (provenance; full hash)
-practi delete <owner>/<name> --yes [--local <dir>]
+practi delete <owner>/<name> --yes [--local <dir>] [--dry-run]
                                            # permanently delete the hub instance and its
                                            # revisions (needs the practice:delete scope —
-                                           # `practi login --reauth` and tick it); --local also
-                                           # removes that practice folder
-practi branch [name] [--from <hash>] | -d <name>   # list (* = current) / create / delete
+                                           # request it at login with --scopes); --dry-run
+                                           # shows what would go without touching the hub;
+                                           # --local also removes that practice folder
+practi branch [name] [--from <hash>] | -d <name>   # list / create / delete (`current` is
+                                           # the branch you are on)
 practi switch <branch>                    # switch branches; the working file follows the
                                            # head (refuses when dirty — commit first)
 practi merge <branch>                     # fast-forward (pointer move), else a pointer move
@@ -385,15 +411,15 @@ practi history reword <seq> -m <msg> | squash <seq> | drop <seq> | reset <seq>
 ```
 
 ```bash
-practi collection ls [<owner>] [--json] # your collections on the hub, or another
-                                       # account's public ones
+practi collection ls [<owner>]             # your collections on the hub, or another
+                                           # account's public ones
 practi collection new <name> [--description <text>] [--public]
                                            # create a collection (private unless --public;
                                            # names may be Chinese)
-practi collection show <[owner/]name> [--json]
-                                           # a collection and its items, in order
+practi collection show <[owner/]name>      # a collection and its items, in order
 practi collection set <[owner/]name> [--name <n>] [--description <text>] [--public|--private|--anonymous]
-practi collection delete <[owner/]name> --yes   # the practices in it stay
+practi collection delete <[owner/]name> --yes   # the practices in it stay (--dry-run
+                                           # previews without touching the hub)
 practi collection add <[owner/]collection> <[owner/]practice> [--fork|--mirror]
                                            # collect a practice as it is, or --fork /
                                            # --mirror to collect a fork (a mirror) of it
@@ -403,6 +429,46 @@ practi collection move <[owner/]collection> <[owner/]practice|#N> --to <N>
                                            # #N = the item's number in `collection show`
 ```
 
+## Sub-accounts (agents as principals)
+
+A main account can open **sub-accounts** — separate accounts with their own access key and an optional storage cap — so an agent can push practices without holding the main credentials:
+
+```bash
+practi login --scopes "practice:read practice:write notification:read ticket:read ticket:write profile:write sub-account:manage"
+practi sub-account create my-agent
+practi --as my-agent push
+```
+
+`sub-account create` prints the access key **once** (it is already stored in the identity file it just wrote, which becomes the current identity) — the result object carries `username`, `ak`, `identity_file`, `current: true`. Run later commands as the sub-account with `--as my-agent` or `PRACTI_TOKEN`. All six subcommands need the `sub-account:manage` scope (without it the hub answers `403 E_SCOPE` with the full re-login command in `hint`; a sub-account's own identity calling them gets `403 E_SUB_FORBIDDEN` — switch back with `--as <main account>`).
+
+```bash
+practi sub-account list                    # all sub-accounts, with key prefixes and caps
+practi sub-account rotate-ak my-agent      # new access key; the old one dies immediately
+practi sub-account set-cap my-agent 1073741824   # cap in bytes (`none` clears it)
+practi sub-account revoke my-agent         # kill all its credentials
+```
+
+Deleting a sub-account is deliberately two steps — it is not undoable, and the confirmation code goes to a human's phone:
+
+```bash
+practi sub-account delete my-agent            # { "username": "my-agent", "sms_required": true, "phone": "138****1234" }
+practi sub-account delete my-agent --code 123456
+```
+
+The first call only sends a verification code to the main account's phone (valid 5 minutes, `sms_required: true` and the masked `phone` come back in the result) — ask the human for the code, then rerun with `--code`.
+
+## Any endpoint: practi api
+
+```bash
+practi api GET /api/v1/instances/liz/tea          # any hub endpoint without a dedicated
+                                                  # command; the response body is printed
+                                                  # as received
+practi api POST /api/v1/tickets -f title="…" -f body="…"
+practi api POST /api/v1/… --input payload.json    # raw body from a file or stdin ("-")
+```
+
+`<path>` starts with `/` — full URLs are rejected (the credential only ever goes to the hub). `-f key=value` builds the query string (GET/HEAD) or a JSON body (other methods); values that look like numbers, booleans or JSON are parsed — quote a value to force a string (`-f phone="13800000000"`). `-H name:value` adds request headers; `authorization` and `host` cannot be overridden. A 2xx body comes through byte-for-byte; a non-2xx comes back as the usual error object.
+
 ## Finding things again
 
 `practi search` matches **every revision node in this practice** across `name`, `description`, `content`, declared `inputs`/`outputs` (so "which step produces boiling water" works), and loop prose. What to know before concluding "I never recorded that":
@@ -410,7 +476,7 @@ practi collection move <[owner/]collection> <[owner/]practice|#N> --to <N>
 - **Multiple words are ANDed, and may match in different fields.** `practi search listary 编码` needs both words somewhere in the same node — not adjacent in the text. Quote a phrase to require it whole.
 - **`field:value` scopes one word** — `name:`, `desc:`, `content:`, `flow:` (declared inputs/outputs), `loop:`, `op:`, `hash:`. `practi search name:yt-dlp` hits only nodes whose *name* says it.
 - **Chinese is matched by character bigram, not by word** — no dictionary needed. A query word matches only when *all* of its bigrams are present, so word order matters; when strict matching finds nothing the command retries with a strict-majority-of-terms rule and labels every row `partial match`. **A partial-match row is a hint, not an answer** — never present one as the found practice without reading it.
-- **A literal search is not a semantic one, and that is deliberate.** Queries that share no wording with the record return *nothing*. So when `practi search` reports no matches, it prints the next move — retry with `--notes`, or start from a node you already have with `practi similar`. Take that step instead of rephrasing the same query repeatedly. (The optional `--semantic` vector layer was removed in the 2026-11-17 early-stage simplification; search is lexical-only.)
+- **A literal search is not a semantic one, and that is deliberate.** Queries that share no wording with the record return *nothing*. So when `practi search` reports no matches, it suggests the next move on stderr — retry with `--notes`, or start from a node you already have with `practi similar`. Take that step instead of rephrasing the same query repeatedly. (The optional `--semantic` vector layer was removed in the 2026-11-17 early-stage simplification; search is lexical-only.)
 - **`--notes` also searches your local notes** (off by default, so the plain result set stays stable). Notes are where the most conversational keywords end up — when a search comes up empty, retry it with `--notes` before giving up.
 - **Results are ranked title-first and each says why it matched.** Trust the explanation over the number.
 - **`practi similar <hash>` answers the other question** — not "where did I write X" but "what else is about X". Literal: a paraphrase sharing no wording will not surface.
@@ -421,14 +487,14 @@ practi collection move <[owner/]collection> <[owner/]practice|#N> --to <N>
 
 ```bash
 practi note add <hash> -m "<text>"       # pin a learning note to any node (hash prefix OK)
-practi note list [hash]                  # all notes grouped by document; with a hash: that subtree only
+practi note list [hash]                  # all notes as a flat JSON list; with a hash: that subtree only
 practi note edit <note-id> -m "<text>"   # 8-hex id, unique prefix works
 practi note delete <note-id>
 ```
 
 - Notes are **local** — `.practi/notes.json` inside the practice. A note is your learning/reproduction experience: what actually worked, where you deviated, dead ends.
 - A note pins to **any** node hash, not just roots — annotate the exact step that taught you something. Content addressing makes the pin exact: a note always refers to precisely this version of the content.
-- `--json` prints a flat machine list; human output groups by document. `practi web` renders and edits the viewed document's notes — same file, same data as the CLI.
+- `practi note list` prints the notes as a flat JSON array (each entry carries its owning document and node hash); grouping by document is the `practi web` sidebar's view — same file, same data as the CLI.
 - **A note is not a dead end**: to fold a lesson back in, `export` the revision (or edit the working file), splice the note's content into the step, and `commit` — an edit is a new hash, and that is the user's call.
 
 ## Skill ⇄ POP conversion
