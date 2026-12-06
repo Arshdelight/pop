@@ -15,7 +15,8 @@ export class CliError extends Error {
     readonly code: string,
     message: string,
     readonly exitCode: number,
-    readonly details?: { code: string; message: string }[],
+    // details 元素允许带码与 message 之外的键（如 show E_MISSING 的 hash）
+    readonly details?: (Record<string, unknown> & { code: string; message: string })[],
     status?: number,
     hint?: string,
   ) {

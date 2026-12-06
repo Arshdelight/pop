@@ -71,12 +71,14 @@ describe('practi basics: version, help, unknown commands', () => {
     expect(parsed.error.message).toMatch(/works inside a practice folder/);
   });
 
-  it('missing required argument: `blob add` without a target → usage on stderr, nonzero exit', async () => {
+  it('missing required argument: `blob add` without a target → usage error 64, E_USAGE on stdout', async () => {
     const dir = tempDataDir();
     await init(dir);
     const r = await pop(dir, ['blob', 'add']);
-    expect(r.code).toBe(1);
-    expect(r.stderr).toContain('usage: practi blob add');
+    expect(r.code).toBe(64);
+    const body = json(r.stdout);
+    expect(body.error.code).toBe('E_USAGE');
+    expect(body.error.usage).toContain('blob add <file-or-url>');
   });
 
   it('spec prints the bundled pop-spec offline (no data dir needed)', async () => {

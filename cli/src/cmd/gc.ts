@@ -1,13 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { openPool, resolveRepo } from '../practice.js';
-import { shortHash } from '../render.js';
+import { printJson } from '../cli/output.js';
+import { CliError, EXIT } from '../cli/errors.js';
 
 /**
  * practi gc — 清架工：清理孤儿 blob（盘上存在、但没有任何已存节点引用的附件字节）。
  * 引用判定刻意取「盘上全部节点」而非「头文档可达」——历史修订留着的节点、间接
  * 节点挂着的附件都算被引用，清架只清真正无主的字节（edit 的 GC 不碰 blobs，字节
  * 只有这道手动门）。默认 dry-run 只报不清，--apply 才动手；nodes 不归它管。
+ * stdout 只有一个 JSON 值：orphans 逐项 hash+size、bytes 合计、removed 是否真删了。
  */
 
 export interface GcOpts {
@@ -15,15 +17,11 @@ export interface GcOpts {
   apply: boolean;
 }
 
-function fmtBytes(n: number): string {
-  if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
-  if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${n} B`;
-}
-
 export function runGc(opts: GcOpts): number {
   const repo = resolveRepo({ dir: opts.dir, verb: 'gc' });
-  if (repo === null) return 1;
+  if (repo === null) {
+    throw new CliError('E_LOCAL', 'gc works inside a practice folder — cd into one (or `practi new <name> --base <file>` / `practi clone <owner>/<name>`)', EXIT.FAILED);
+  }
   const ws = openPool(repo);
 
   // 附件只长在 action 上（schema 保证 practice 无 attachments），扫一遍全部节点即可
@@ -60,17 +58,8 @@ export function runGc(opts: GcOpts): number {
     }
   }
 
-  if (orphans.length === 0) {
-    console.log('gc: no orphan blobs');
-    return 0;
-  }
-
-  const freed = orphans.reduce((s, o) => s + o.size, 0);
-  console.log(
-    `gc: ${orphans.length} orphan blob(s), ${fmtBytes(freed)}${opts.apply ? ' — removed' : ' — dry run, pass --apply to remove'}`
-  );
-  for (const o of orphans) console.log(`  ${shortHash(o.hash)}`);
-  if (opts.apply) {
+  const removed = opts.apply === true && orphans.length > 0;
+  if (removed) {
     for (const o of orphans) fs.unlinkSync(o.file);
     // 抽屉清空了就顺手撤掉（撤不掉=还有东西，不硬来）
     for (const dir of new Set(orphans.map(o => path.dirname(o.file)))) {
@@ -81,5 +70,10 @@ export function runGc(opts: GcOpts): number {
       }
     }
   }
+  printJson({
+    orphans: orphans.map((o) => ({ hash: o.hash, size: o.size })),
+    bytes: orphans.reduce((s, o) => s + o.size, 0),
+    removed,
+  });
   return 0;
 }

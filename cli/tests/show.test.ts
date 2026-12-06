@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadWorkspace } from '@arshdelight/pop-sdk';
-import { chainOf, freePort, init, runIn, spawnWeb, tempDataDir, untilHealthy, writeDoc } from './helpers.js';
+import { chainOf, freePort, init, json, runIn, spawnWeb, tempDataDir, untilHealthy, writeDoc } from './helpers.js';
 
 const TREE = {
   name: 'Make tea',
@@ -25,24 +25,22 @@ async function setup(name = 'make-tea'): Promise<{ home: string; repo: string; r
 }
 
 describe('pop show: hash addressing (full hash and unique prefix)', () => {
-  it('by full hash: renders the aggregate view with the derived steps', async () => {
+  it('by full hash: one StandardView JSON value (default = the old --json shape)', async () => {
     const { home, repo, root } = await setup();
     const r = await runIn(repo, home, ['show', root]);
     expect(r.code).toBe(0);
-    expect(r.stdout).toContain('Make tea');
-    expect(r.stdout).toContain('Boil water');
-    expect(r.stdout).toContain('steps:');
-
-    const json = await runIn(repo, home, ['show', root, '--json']);
-    expect(json.code).toBe(0);
-    const view = JSON.parse(json.stdout);
-    // the StandardView is the machine-readable form (hash identity + derived steps)
+    const view = json(r.stdout);
     expect(view.hash).toBe(root);
     expect(view.type).toBe('practice');
     expect(view.name).toBe('Make tea');
     expect(view.steps.map((s: { name: string }) => s.name)).toEqual(['Boil water', 'Pour']);
-    // --json is the full reproduction view: each step carries its content (one read, no per-step re-query)
+    // the view is the full reproduction view: each step carries its content (one read, no per-step re-query)
     expect(view.steps[0].content).toBe('Heat the drinking water to boiling.');
+
+    // --json is kept for compatibility and produces the identical output
+    const withFlag = await runIn(repo, home, ['show', root, '--json']);
+    expect(withFlag.code).toBe(0);
+    expect(withFlag.stdout).toBe(r.stdout);
   });
 
   it('by unique short prefix: resolves to the same node (there are no local names)', async () => {
@@ -66,11 +64,27 @@ describe('pop show: hash addressing (full hash and unique prefix)', () => {
     expect(doc.children[1]).toMatchObject({ name: 'Pour' });
   });
 
-  it('an unknown hash → typed E_NOT_FOUND, nonzero exit', async () => {
+  it('an unknown hash → typed E_NOT_FOUND on the unified error exit', async () => {
     const { home, repo } = await setup();
     const r = await runIn(repo, home, ['show', `sha256:${'0'.repeat(64)}`]);
     expect(r.code).toBe(1);
-    expect(r.stderr).toMatch(/error \[E_NOT_FOUND\]/);
+    expect(json(r.stdout).error.code).toBe('E_NOT_FOUND');
+  });
+
+  it('a node whose child file is gone → exit 1, E_MISSING, details list the absent hashes and who references them', async () => {
+    const { home, repo, root } = await setup();
+    const rootNode = loadWorkspace(path.join(repo, '.practi')).nodes.get(root)! as { name: string; children: { hash: string }[] };
+    const child = rootNode.children[0]!.hash;
+    fs.rmSync(path.join(repo, '.practi', 'nodes', `${child.slice('sha256:'.length)}.md`));
+
+    const r = await runIn(repo, home, ['show', root]);
+    expect(r.code).toBe(1);
+    const body = json(r.stdout);
+    expect(body.error.code).toBe('E_MISSING');
+    expect(body.error.message).toMatch(/referenced node\(s\) absent/);
+    expect(body.error.details).toEqual([
+      { code: 'E_MISSING', message: expect.stringMatching(/absent/), hash: child, parent_hash: root, parent_name: rootNode.name },
+    ]);
   });
 });
 
@@ -84,17 +98,20 @@ describe('show: found-but-hash-mismatch is an error, never silent', () => {
 
     const r = await runIn(repo, home, ['show', root]);
     expect(r.code).toBe(1);
-    expect(r.stderr).toContain('E_NODE_CORRUPT');
-    expect(r.stderr).toContain('the node file exists locally');
-    expect(r.stderr).toContain('hashes to sha256:'); // 名实不符的实算值
+    const body = json(r.stdout);
+    expect(body.error.code).toBe('E_NODE_CORRUPT');
+    expect(body.error.message).toContain('the node file exists locally');
+    expect(body.error.message).toContain('hashes to sha256:'); // 名实不符的实算值
+    expect(body.error.hint).toContain('a stored node is immutable');
   });
 
   it('a prefix that matches nothing is a local-only E_NOT_FOUND (no network)', async () => {
     const { home, repo } = await setup();
     const r = await runIn(repo, home, ['show', 'abcdef12']);
     expect(r.code).toBe(1);
-    expect(r.stderr).toContain('E_NOT_FOUND');
-    expect(r.stderr).toContain('prefixes resolve only locally');
+    const body = json(r.stdout);
+    expect(body.error.code).toBe('E_NOT_FOUND');
+    expect(body.error.message).toContain('prefixes resolve only locally');
   });
 
   it('a full hash missing locally is E_NOT_FOUND (offline by construction)', async () => {
@@ -102,11 +119,12 @@ describe('show: found-but-hash-mismatch is an error, never silent', () => {
     const ghost = `sha256:${'c'.repeat(64)}`;
     const r = await runIn(repo, home, ['show', ghost]);
     expect(r.code).toBe(1);
-    expect(r.stderr).toContain('E_NOT_FOUND');
-    expect(r.stderr).toContain('not in the local workspace');
+    const body = json(r.stdout);
+    expect(body.error.code).toBe('E_NOT_FOUND');
+    expect(body.error.message).toContain('not in the local workspace');
   });
 
-  it('local happy path unchanged: found node renders as before', async () => {
+  it('local happy path unchanged: found node renders as the StandardView', async () => {
     const home = tempDataDir();
     await init(home);
     const parent = tempDataDir();
@@ -116,7 +134,7 @@ describe('show: found-but-hash-mismatch is an error, never silent', () => {
     const root = chainOf(repo).commits[0]!.root;
     const r = await runIn(repo, home, ['show', root]);
     expect(r.code).toBe(0);
-    expect(r.stdout).toContain('Plain');
+    expect(json(r.stdout).name).toBe('Plain');
   });
 });
 
@@ -156,42 +174,36 @@ describe('show: notice and the derived external-input / final-output lists (spec
     return { home, repo, root: chainOf(repo).commits[0]!.root };
   }
 
-  it('human output: both notices, and only the flows that cross the practice boundary', async () => {
+  it('the view carries both notices, and only the flows that cross the practice boundary', async () => {
     const { home, repo, root } = await setupFlows();
     const r = await runIn(repo, home, ['show', root]);
     expect(r.code).toBe(0);
-    expect(r.stdout).toContain('notice: Keep the kettle half-full at most.');
-    // 提醒垫底：节点的各节都打完才轮到它（与 practi web 阅读器同序）
-    const noticeAt = r.stdout.indexOf('notice: Keep the kettle half-full at most.');
-    expect(noticeAt).toBeGreaterThan(r.stdout.indexOf('steps:'));
-    expect(noticeAt).toBeGreaterThan(r.stdout.indexOf('final outputs'));
-    expect(noticeAt).toBeGreaterThan(r.stdout.indexOf('declared outputs'));
-    expect(r.stdout).toMatch(/Boil water[^\n]*\n[^\n]*⚠ Do not overfill the kettle\./);
-    expect(r.stdout).toContain('external inputs (prepare these outside the practice):');
-    const external = r.stdout.slice(r.stdout.indexOf('external inputs'), r.stdout.indexOf('final outputs'));
-    expect(external).toContain('kettle');
-    expect(external).toContain('tea leaves — 2 g');
-    expect(external).not.toContain('boiling water'); // 上游供给的中间需求不算「要备的」
-    const finals = r.stdout.slice(r.stdout.indexOf('final outputs'), r.stdout.indexOf('declared inputs'));
-    expect(finals).toContain('cup of tea — 85°C');
-    expect(finals).not.toContain('boiling water'); // 被下游消费的中间产物不算「得到的」
-    expect(r.stdout).toContain('declared outputs (produces):'); // 声明全表照旧，派生清单是另一对
-  });
-
-  it('--json: notice on the view and on each step, plus the two derived lists', async () => {
-    const { home, repo, root } = await setupFlows();
-    const r = await runIn(repo, home, ['show', root, '--json']);
-    expect(r.code).toBe(0);
-    const view = JSON.parse(r.stdout) as {
+    const view = json(r.stdout) as {
       notice?: string;
-      steps: { name: string; notice?: string }[];
+      content?: string;
+      steps: { name: string; notice?: string; content?: string }[];
       externalInputs: { name: string; spec?: string }[];
       finalOutputs: { name: string; spec?: string }[];
+      inputs: { name: string }[];
+      outputs: { name: string }[];
     };
     expect(view.notice).toBe('Keep the kettle half-full at most.');
     expect(view.steps.map((s) => `${s.name}:${s.notice ?? ''}`)).toEqual(['Boil water:Do not overfill the kettle.', 'Pour:']);
     expect(view.externalInputs.map((d) => `${d.name}${d.spec ? ` — ${d.spec}` : ''}`)).toEqual(['kettle', 'tea leaves — 2 g']);
+    expect(view.externalInputs.map((d) => d.name)).not.toContain('boiling water'); // 上游供给的中间需求不算「要备的」
     expect(view.finalOutputs.map((d) => `${d.name}${d.spec ? ` — ${d.spec}` : ''}`)).toEqual(['cup of tea — 85°C']);
+    expect(view.finalOutputs.map((d) => d.name)).not.toContain('boiling water'); // 被下游消费的中间产物不算「得到的」
+    // 声明全表照旧，派生清单是另一对
+    expect(view.inputs.map((d) => d.name)).toEqual(['kettle', 'boiling water', 'tea leaves']);
+    expect(view.outputs.map((d) => d.name)).toEqual(['boiling water', 'cup of tea']);
+  });
+
+  it('--json: same single output (the flag is compatibility only)', async () => {
+    const { home, repo, root } = await setupFlows();
+    const plain = await runIn(repo, home, ['show', root]);
+    const flagged = await runIn(repo, home, ['show', root, '--json']);
+    expect(flagged.code).toBe(0);
+    expect(flagged.stdout).toBe(plain.stdout);
   });
 
   it('a sub-practice read on its own lists a need supplied from OUTSIDE it (show + practi web agree)', async () => {
@@ -224,8 +236,8 @@ describe('show: notice and the derived external-input / final-output lists (spec
     const week = rootNode.children[1]!.hash;
 
     const externalOf = (stdout: string): string[] => {
-      const block = stdout.slice(stdout.indexOf('external inputs'), stdout.indexOf('final outputs'));
-      return block.split('\n').slice(1).map((l) => l.trim().replace(/\s+\[[0-9a-f]+\]$/, '')).filter(Boolean);
+      const view = JSON.parse(stdout) as { externalInputs: { name: string }[] };
+      return view.externalInputs.map((d) => d.name);
     };
     const sub = await runIn(repo, home, ['show', week]);
     expect(sub.code, sub.stderr).toBe(0);

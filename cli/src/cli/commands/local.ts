@@ -248,7 +248,6 @@ export const localCommands: CommandSpec[] = [
     run: (args) =>
       runShow({
         hash: args.positionals[0]!,
-        json: args.values.json === true,
         doc: args.values.doc === true,
         rev: args.values.rev as string | undefined,
         dir: args.values.dir as string | undefined,
@@ -264,7 +263,8 @@ export const localCommands: CommandSpec[] = [
       json: { type: 'boolean' as const },
       dir: { type: 'string' as const },
     },
-    run: (args) => runLint({ dir: str(args.values.dir), json: args.values.json === true }),
+    // --json 开关留着（兼容，不报错）；输出统一 JSON 后不再往下传
+    run: (args) => runLint({ dir: str(args.values.dir) }),
   },
   {
     name: 'search',
@@ -283,6 +283,7 @@ export const localCommands: CommandSpec[] = [
     },
     run: (args) => {
       const limit = args.values.limit ? Number(args.values.limit) : 20;
+      // json 留给 --remote 的半边（discover，4b-3 才统一）；本地半边不再看它
       return runSearch({
         positional: args.positionals,
         limit: Number.isInteger(limit) && limit > 0 ? Math.min(limit, 50) : 20,
@@ -309,7 +310,6 @@ export const localCommands: CommandSpec[] = [
       return runSimilar({
         ref: args.positionals[0]!,
         limit: Number.isInteger(simLimit) && simLimit > 0 ? Math.min(simLimit, 50) : 10,
-        json: args.values.json === true,
         dir: args.values.dir as string | undefined,
       });
     },
@@ -335,7 +335,6 @@ export const localCommands: CommandSpec[] = [
           runNote({
             positional: ['add', ...args.positionals],
             message: args.values.message as string | undefined,
-            json: args.values.json === true,
             dir: args.values.dir as string | undefined,
           }),
       },
@@ -351,7 +350,6 @@ export const localCommands: CommandSpec[] = [
         run: (args) =>
           runNote({
             positional: ['list', ...args.positionals],
-            json: args.values.json === true,
             dir: args.values.dir as string | undefined,
           }),
       },
@@ -368,7 +366,6 @@ export const localCommands: CommandSpec[] = [
           runNote({
             positional: ['edit', ...args.positionals],
             message: args.values.message as string | undefined,
-            json: args.values.json === true,
             dir: args.values.dir as string | undefined,
           }),
       },
@@ -383,7 +380,6 @@ export const localCommands: CommandSpec[] = [
         run: (args) =>
           runNote({
             positional: ['delete', ...args.positionals],
-            json: args.values.json === true,
             dir: args.values.dir as string | undefined,
           }),
       },

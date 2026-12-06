@@ -719,7 +719,7 @@ describe('new --file：hub 上诞生实例', () => {
 });
 
 describe('blob add 直传 hub', () => {
-  it('PUT body 就是文件字节；条目与本地算法一致（name/hash/mime/size）', async () => {
+  it('PUT body 就是文件字节；条目与本地算法一致（storage: hub）', async () => {
     seedTwoRevs();
     const home = await hubHome();
     const dir = tempDataDir();
@@ -729,12 +729,10 @@ describe('blob add 直传 hub', () => {
     expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
     expect(blobWrites.get(FIG_HASH)).toBeTruthy();
     expect(blobWrites.get(FIG_HASH)!.equals(BLOB_BYTES)).toBe(true);
-    expect(out.stdout).toMatch(new RegExp(`uploaded:  ${FIG_HASH}  \\(on the hub\\)`));
-    const entry = JSON.parse(out.stdout.match(/\{[^{}]*\}/s)![0]);
-    expect(entry).toEqual({ name: 'fig.png', hash: FIG_HASH, mime: 'image/png', size: BLOB_BYTES.length });
+    expect(json(out.stdout)).toEqual({ name: 'fig.png', hash: FIG_HASH, mime: 'image/png', size: BLOB_BYTES.length, storage: 'hub' });
   });
 
-  it('hub 拒绝 → 打印原因，退出 1', async () => {
+  it('hub 拒绝 → 统一错误出口，退出 1', async () => {
     seedTwoRevs();
     const home = await hubHome();
     const dir = tempDataDir();
@@ -743,18 +741,18 @@ describe('blob add 直传 hub', () => {
     blobRejectOnce = 'rejected by the moderation gate';
     const out = await pop(home, ['blob', 'add', REF, file]);
     expect(out.code).toBe(1);
-    expect(out.stderr).toMatch(/rejected by the moderation gate/);
+    expect(json(out.stdout).error.message).toMatch(/rejected by the moderation gate/);
     expect(blobWrites.size).toBe(0);
   });
 
-  it('地址 owner 段不合法 → 用法错误，零请求', async () => {
+  it('地址 owner 段不合法 → 用法错（64），零请求', async () => {
     const home = await hubHome();
     const dir = tempDataDir();
     const file = path.join(dir, 'fig.png');
     fs.writeFileSync(file, BLOB_BYTES);
     const out = await pop(home, ['blob', 'add', 'Tester/direct-p', file]); // 大写不合法
-    expect(out.code).toBe(1);
-    expect(out.stderr).toMatch(/needs its owner/);
+    expect(out.code).toBe(64);
+    expect(json(out.stdout).error.message).toMatch(/needs its owner/);
     expect(requestLog).toEqual([]);
   });
 });

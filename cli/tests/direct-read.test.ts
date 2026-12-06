@@ -177,7 +177,7 @@ const r1 = parseDocument(DOC1).rootHash;
 const r2 = parseDocument(DOC2).rootHash;
 
 describe('show 直读 hub', () => {
-  it('默认输出与「clone 后本地 show」的 stdout 逐字相同', async () => {
+  it('默认输出与「clone 后本地 show」的视图相同（远程多并一个 source 键）', async () => {
     const cloned = await hubHome();
     const parent = tempDataDir();
     const c = await runIn(parent, cloned, ['clone', `${OWNER}/${NAME}`]);
@@ -190,8 +190,9 @@ describe('show 直读 hub', () => {
     const fresh = await hubHome();
     const remote = await pop(fresh, ['show', `${OWNER}/${NAME}`]);
     expect(remote.code, `stderr=${remote.stderr}`).toBe(0);
-    expect(remote.stdout).toBe(local.stdout);
-    expect(remote.stdout).toContain('Direct read second');
+    // 远程视图 = 本地视图 + 出处键（mock hub 没给 source → null）
+    expect(json(remote.stdout)).toEqual({ ...json(local.stdout), source: null });
+    expect((json(remote.stdout) as { name: string }).name).toBe('Direct read second');
   });
 
   it('--doc 输出等于 hub 返回的文档；支头时 stderr 提示 --base，stdout 保持纯 JSON', async () => {
@@ -203,14 +204,15 @@ describe('show 直读 hub', () => {
     expect(out.stderr).toMatch(/--base v2/);
   });
 
-  it('hub 回来的文档验根不符 → 退出 1，stdout 一个字都不打', async () => {
+  it('hub 回来的文档验根不符 → 退出 1，统一错误出口（stdout JSON）', async () => {
     const home = await hubHome();
     tamperDoc = DOC3;
     try {
       const out = await pop(home, ['show', `${OWNER}/${NAME}`]);
       expect(out.code).toBe(1);
-      expect(out.stdout).toBe('');
-      expect(out.stderr).toMatch(/hash mismatch/);
+      const body = json(out.stdout);
+      expect(body.error.code).toBe('E_HUB_ERROR');
+      expect(body.error.message).toMatch(/hash mismatch/);
     } finally {
       tamperDoc = null;
     }
@@ -220,8 +222,7 @@ describe('show 直读 hub', () => {
     const home = await hubHome();
     const old = await pop(home, ['show', `${OWNER}/${NAME}`, '--rev', 'v1']);
     expect(old.code).toBe(0);
-    expect(old.stdout).toContain('Direct read first');
-    expect(old.stdout).not.toContain('Direct read second');
+    expect((json(old.stdout) as { name: string }).name).toBe('Direct read first');
 
     const oldDoc = await pop(home, ['show', `${OWNER}/${NAME}`, '--rev', 'v1', '--doc']);
     expect(oldDoc.code).toBe(0);

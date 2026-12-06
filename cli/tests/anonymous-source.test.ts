@@ -139,49 +139,53 @@ describe('parseCloneRef：匿名三段地址', () => {
   });
 });
 
-describe('show 直读匿名地址：三段请求路径与出处行', () => {
-  it('请求路径是三段、修订请求带 ?source=1；默认输出正文', async () => {
+describe('show 直读匿名地址：三段请求路径与出处', () => {
+  it('请求路径是三段、修订请求带 ?source=1；默认输出视图', async () => {
     const home = await hubHome();
     sourceReply = 'omit';
     gets = [];
     const out = await pop(home, ['show', ANON_REF]);
     expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
-    expect(out.stdout).toContain('Anon doc');
+    expect((JSON.parse(out.stdout) as { name: string }).name).toBe('Anon doc');
     expect(gets.some((g) => g.path === `/api/v1/instances/anonymous/${ANON_NAME}/${ANON_SEQ}`)).toBe(true);
     const rev = gets.find((g) => g.path === `/api/v1/instances/anonymous/${ANON_NAME}/${ANON_SEQ}/revisions/${encodeURIComponent(ROOT)}`);
     expect(rev).toBeDefined();
     expect(rev!.search).toBe('?source=1');
   });
 
-  it('source.ref ≠ 自己的 ref：正文前打 source: 行', async () => {
+  it('source.ref ≠ 自己的 ref：出处原样进输出对象的 source 键', async () => {
     const home = await hubHome();
     sourceReply = { ref: 'alice/origin', owner: 'alice', name: 'origin', published_at: '2026-11-01T00:00:00.000Z' };
     try {
       const out = await pop(home, ['show', ANON_REF]);
       expect(out.code).toBe(0);
-      expect(out.stdout).toMatch(/^source:  alice\/origin  \(alice\/origin\)\n/);
+      expect((JSON.parse(out.stdout) as { source: unknown }).source)
+        .toEqual({ ref: 'alice/origin', owner: 'alice', name: 'origin', published_at: '2026-11-01T00:00:00.000Z' });
     } finally {
       sourceReply = 'omit';
     }
   });
 
-  it('source.ref 等于自己的 ref（就是这个实践自己）：不打 source: 行', async () => {
+  it('source.ref 等于自己的 ref（就是这个实践自己）：source 键原样带上，消费方自行比对', async () => {
     const home = await hubHome();
     sourceReply = { ref: ANON_REF, owner: 'anonymous', name: ANON_NAME, published_at: '2026-11-01T00:00:00.000Z' };
     try {
       const out = await pop(home, ['show', ANON_REF]);
       expect(out.code).toBe(0);
-      expect(out.stdout).not.toContain('source:');
+      expect((JSON.parse(out.stdout) as { source: { ref: string } }).source.ref).toBe(ANON_REF);
     } finally {
       sourceReply = 'omit';
     }
   });
 
-  it('--json：source 并进输出对象；hub 不给这个键时为 null', async () => {
+  it('--json 与默认输出一致（唯一形状）；hub 不给 source 键时为 null', async () => {
     const home = await hubHome();
     sourceReply = 'omit';
-    const without = JSON.parse((await pop(home, ['show', ANON_REF, '--json'])).stdout) as { source: unknown };
-    expect(without.source).toBeNull();
+    const plain = await pop(home, ['show', ANON_REF]);
+    const flagged = await pop(home, ['show', ANON_REF, '--json']);
+    expect(flagged.code).toBe(0);
+    expect(flagged.stdout).toBe(plain.stdout);
+    expect((JSON.parse(flagged.stdout) as { source: unknown }).source).toBeNull();
 
     sourceReply = { ref: 'alice/origin', owner: 'alice', name: 'origin', published_at: null };
     try {

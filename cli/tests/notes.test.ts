@@ -50,10 +50,11 @@ function hashByName(repo: string, name: string): string {
   throw new Error(`node named "${name}" not found in ${nodes}`);
 }
 
+/** note add 的输出就是新条的 NoteEntry（stdout 单一 JSON 值） */
 function noteId(stdout: string): string {
-  const m = stdout.match(/^noted on [0-9a-f]{12} — id ([0-9a-f]{8})$/m);
-  if (!m) throw new Error(`expected a "noted on … — id …" line:\n${stdout}`);
-  return m[1];
+  const note = JSON.parse(stdout) as NoteEntry;
+  if (!/^[0-9a-f]{8}$/.test(note.id)) throw new Error(`expected a note entry with an id:\n${stdout}`);
+  return note.id;
 }
 
 /** 实例文件夹：首版=doc */
@@ -67,18 +68,19 @@ async function setup(doc: Record<string, unknown>, name = 'my-practice'): Promis
 }
 
 describe('practi note add/list', () => {
-  it('add pins a note to the resolved hash in full sha256: form; list --json reads it back', async () => {
+  it('add pins a note to the resolved hash in full sha256: form; the entry is the output; list reads it back', async () => {
     const { home, repo, root } = await setup(ACTION);
 
     const r = await runIn(repo, home, ['note', 'add', root, '-m', '第一遍复现：烧开要三分钟，不是三十秒']);
     expect(r.code).toBe(0);
-    expect(r.stdout).toMatch(/^noted on [0-9a-f]{12} — id [0-9a-f]{8}$/m);
+    const entry = json(r.stdout) as NoteEntry;
+    expect(entry.hash).toBe(root);
+    expect(entry.content).toBe('第一遍复现：烧开要三分钟，不是三十秒');
 
     const file = readNotes(repo);
     expect(file.schema).toBe(1);
     expect(file.notes).toHaveLength(1);
     expect(file.notes[0].hash).toBe(root);
-    expect(file.notes[0].content).toBe('第一遍复现：烧开要三分钟，不是三十秒');
     expect(file.notes[0].createdAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
     expect(file.notes[0].updatedAt).toBe(file.notes[0].createdAt);
 
@@ -113,12 +115,11 @@ describe('practi note add/list', () => {
     const wholeTree = JSON.parse((await runIn(repo, home, ['note', 'list', root, '--json'])).stdout) as NoteEntry[];
     expect(wholeTree).toHaveLength(3);
 
-    // 人读视图：按文档分组，组题=文档名，笔记行带节点名
-    const human = await runIn(repo, home, ['note', 'list', root]);
-    expect(human.code).toBe(0);
-    expect(human.stdout).toContain('Make tea');
-    expect(human.stdout).toContain('Pour');
-    expect(human.stdout).toContain('pour note');
+    // 默认输出就是同一个平铺数组（不分组）——开关只是兼容
+    const plain = await runIn(repo, home, ['note', 'list', root]);
+    expect(plain.code).toBe(0);
+    expect(plain.stdout).toBe((await runIn(repo, home, ['note', 'list', root, '--json'])).stdout);
+    expect((JSON.parse(plain.stdout) as NoteEntry[]).map((n) => n.content)).toContain('pour note');
   });
 
   it('rejects unknown node hashes and missing -m content', async () => {
@@ -130,30 +131,35 @@ describe('practi note add/list', () => {
     expect(json(unknown.stdout).error.message).toMatch(/does not exist/i);
 
     const noMessage = await runIn(repo, home, ['note', 'add', root]);
-    expect(noMessage.code).toBe(1);
-    expect(noMessage.stderr).toMatch(/usage/i);
+    expect(noMessage.code).toBe(64);
+    expect(json(noMessage.stdout).error.code).toBe('E_USAGE');
   });
 });
 
 describe('practi note edit/delete', () => {
-  it('edit updates content + updatedAt (id prefix OK); delete removes; repeats fail', async () => {
+  it('edit updates content + updatedAt (id prefix OK); delete outputs the removed entry; repeats fail', async () => {
     const { home, repo, root } = await setup(ACTION);
     const id = noteId((await runIn(repo, home, ['note', 'add', root, '-m', 'v1'])).stdout);
 
     const edited = await runIn(repo, home, ['note', 'edit', id.slice(0, 4), '-m', 'v2 — 修正：是三分钟']);
     expect(edited.code).toBe(0);
+    const editedEntry = json(edited.stdout) as NoteEntry;
+    expect(editedEntry.id).toBe(id);
+    expect(editedEntry.content).toBe('v2 — 修正：是三分钟');
     const after = readNotes(repo).notes[0];
-    expect(after.id).toBe(id);
-    expect(after.content).toBe('v2 — 修正：是三分钟');
     expect(after.updatedAt >= after.createdAt).toBe(true);
 
     const removed = await runIn(repo, home, ['note', 'delete', id.slice(0, 6)]);
     expect(removed.code).toBe(0);
+    // 被删掉的那条就是输出
+    const removedEntry = json(removed.stdout) as NoteEntry;
+    expect(removedEntry.id).toBe(id);
+    expect(removedEntry.content).toBe('v2 — 修正：是三分钟');
     expect(readNotes(repo).notes).toHaveLength(0);
 
     const again = await runIn(repo, home, ['note', 'delete', id]);
     expect(again.code).toBe(1);
-    expect(again.stderr).toMatch(/not found/);
+    expect(json(again.stdout).error.message).toMatch(/not found/);
   });
 
   it('ambiguous id prefixes are refused, not guessed', async () => {
@@ -169,7 +175,7 @@ describe('practi note edit/delete', () => {
 
     const r = await runIn(repo, home, ['note', 'edit', 'aaaa', '-m', 'x']);
     expect(r.code).toBe(1);
-    expect(r.stderr).toMatch(/matches 2 notes/);
+    expect(json(r.stdout).error.message).toMatch(/matches 2 notes/);
   });
 });
 

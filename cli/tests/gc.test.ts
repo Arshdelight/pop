@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { chainOf, init, runIn, sha256, tempDataDir, writeDoc, workingFile } from './helpers.js';
+import { chainOf, init, json, runIn, sha256, tempDataDir, writeDoc, workingFile } from './helpers.js';
 
 const SEED = { name: 'Seed practice', description: 'holds the pool', content: 'A body long enough to stand as the first revision.' };
 
@@ -16,9 +16,7 @@ async function setup(): Promise<{ home: string; parent: string; repo: string }> 
 }
 
 function storedHash(stdout: string): string {
-  const m = stdout.match(/^stored:  (sha256:[0-9a-f]{64})/m);
-  if (!m) throw new Error(`expected a "stored:" line:\n${stdout}`);
-  return m[1];
+  return (JSON.parse(stdout) as { hash: string }).hash;
 }
 
 function blobFile(repo: string, hash: string): string {
@@ -36,6 +34,13 @@ async function stage(home: string, parent: string, repo: string, name: string, b
 
 // practi gc — 清架工：孤儿=盘上存在、但盘上没有任何节点引用的附件字节。
 // 引用判定取「池内全部节点」：历史修订留着的旧节点挂着的附件不算孤儿。
+// stdout 只有一个 JSON 值 { orphans, bytes, removed }。
+interface GcBody {
+  orphans: { hash: string; size: number }[];
+  bytes: number;
+  removed: boolean;
+}
+
 describe('practi gc: sweep orphan blobs', () => {
   it('dry-run by default reports without deleting; --apply removes only orphans', async () => {
     const { home, parent, repo } = await setup();
@@ -57,21 +62,22 @@ describe('practi gc: sweep orphan blobs', () => {
 
     const dry = await runIn(repo, home, ['gc']);
     expect(dry.code).toBe(0);
-    expect(dry.stdout).toContain('dry run, pass --apply to remove');
-    expect(dry.stdout).toContain(sha256(Buffer.from('never referenced')).slice('sha256:'.length, 'sha256:'.length + 12));
+    const dryBody = json(dry.stdout) as GcBody;
+    expect(dryBody).toEqual({ orphans: [{ hash: sha256(Buffer.from('never referenced')), size: Buffer.byteLength('never referenced') }], bytes: Buffer.byteLength('never referenced'), removed: false });
     expect(fs.existsSync(blobFile(repo, kept))).toBe(true);
     expect(fs.existsSync(blobFile(repo, stray))).toBe(true);
 
     const apply = await runIn(repo, home, ['gc', '--apply']);
     expect(apply.code).toBe(0);
-    expect(apply.stdout).toContain('1 orphan blob(s)');
-    expect(apply.stdout).toContain('— removed');
+    const applyBody = json(apply.stdout) as GcBody;
+    expect(applyBody.orphans).toHaveLength(1);
+    expect(applyBody.removed).toBe(true);
     expect(fs.existsSync(blobFile(repo, stray))).toBe(false);
     expect(fs.readFileSync(blobFile(repo, kept)).toString()).toBe('referenced png bytes');
 
     const again = await runIn(repo, home, ['gc']);
     expect(again.code).toBe(0);
-    expect(again.stdout).toContain('no orphan blobs');
+    expect(json(again.stdout)).toEqual({ orphans: [], bytes: 0, removed: false });
   });
 
   it('a blob held only by an old revision node survives gc', async () => {
@@ -97,6 +103,6 @@ describe('practi gc: sweep orphan blobs', () => {
     expect(r.code).toBe(0);
     // 池内的历史节点在 → held 不算孤儿，清不掉
     expect(fs.existsSync(blobFile(repo, held))).toBe(true);
-    expect(r.stdout).toContain('no orphan blobs');
+    expect(json(r.stdout)).toEqual({ orphans: [], bytes: 0, removed: false });
   });
 });
