@@ -301,6 +301,24 @@ describe('delete（删 hub 实例）', () => {
     expect(body.message).toContain('HTTP 403');
   });
 
+  it('--dry-run：不连 hub，打印 would_delete（--local 带出 local_would_be_removed）；带 --yes 也不删', async () => {
+    const home = await hubHome();
+    last = null;
+    const rs = await pop(home, ['delete', 'liz/thing', '--dry-run']);
+    expect(rs.code).toBe(0);
+    expect(json(rs.stdout)).toEqual({ dry_run: true, would_delete: 'liz/thing' });
+    expect(last).toBeNull();
+    const localDir = path.join(tempDataDir(), 'thing');
+    const withLocal = await pop(home, ['delete', 'liz/thing', '--dry-run', '--local', localDir]);
+    expect(withLocal.code).toBe(0);
+    expect(json(withLocal.stdout)).toEqual({ dry_run: true, would_delete: 'liz/thing', local_would_be_removed: localDir });
+    expect(last).toBeNull();
+    const withYes = await pop(home, ['delete', 'liz/thing', '--yes', '--dry-run']);
+    expect(withYes.code).toBe(0);
+    expect(json(withYes.stdout)).toEqual({ dry_run: true, would_delete: 'liz/thing' });
+    expect(last).toBeNull();
+  });
+
   it('--local：删 hub 成功后移除同名实践文件夹，结果对象带 local_removed', async () => {
     const home = await hubHome();
     const dir = path.join(tempDataDir(), 'thing');

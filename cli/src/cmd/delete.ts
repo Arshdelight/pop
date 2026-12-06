@@ -11,6 +11,8 @@ export interface DeleteOpts {
   positional: string[];
   yes?: boolean;
   local?: string;
+  /** --dry-run：不连 hub，打印会删什么（--yes 优先级低于它） */
+  dryRun?: boolean;
 }
 
 function parseTarget(target: string | undefined): { owner: string; name: string } | null {
@@ -31,6 +33,16 @@ export async function runDelete(opts: DeleteOpts): Promise<number> {
     throw new UsageError('delete takes the hub address <owner>/<name> of the instance to remove', 'delete <owner>/<name> --yes [--local <dir>]');
   }
   const { owner, name } = target;
+  // --dry-run：解析出地址就够了——不查 --yes、不查凭据、不核 --local、不连 hub
+  if (opts.dryRun === true) {
+    const localPath = opts.local !== undefined ? path.resolve(opts.local) : null;
+    printJson({
+      dry_run: true,
+      would_delete: `${owner}/${name}`,
+      ...(localPath !== null ? { local_would_be_removed: localPath } : {}),
+    });
+    return 0;
+  }
   if (!opts.yes) {
     throw new UsageError(
       `this permanently deletes the hub instance ${owner}/${name} and its revisions.\nre-run with --yes to confirm.`,

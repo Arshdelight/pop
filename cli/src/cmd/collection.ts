@@ -50,6 +50,8 @@ export interface CollectionOpts {
   anonymous?: boolean;
   /** delete：--yes */
   yes?: boolean;
+  /** delete：--dry-run（不连 hub，打印会删什么） */
+  dryRun?: boolean;
   /** add：--fork */
   fork?: boolean;
   /** add：--mirror */
@@ -379,6 +381,11 @@ export async function runCollection(opts: CollectionOpts): Promise<number> {
       const parsed = parseHubRef(raw);
       if (parsed === null) {
         throw new UsageError('not a collection address — `practi collection <sub> <[owner/]name>`', DELETE_USAGE);
+      }
+      // --dry-run：地址解析出来就够了——不查 --yes、不查凭据、不连 hub
+      if (opts.dryRun === true) {
+        printJson({ dry_run: true, would_delete: raw, practices_stay: true });
+        return 0;
       }
       if (opts.yes !== true) {
         throw new UsageError(

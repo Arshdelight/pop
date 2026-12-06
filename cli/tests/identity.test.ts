@@ -169,6 +169,26 @@ describe('resolveIdentity（直接调函数）', () => {
     expect(loadIdentity(dir, 'con')?.username).toBe('con');
     expect(listIdentityNames(dir)).toEqual(['con']);
   });
+
+  it('盘上有好几个身份却没有当前身份 → E_NOT_LOGGED_IN（退出码 2），列出已有的并提示用 --as', () => {
+    const dir = freshDir();
+    saveIdentity(dir, oauthIdentity(DEFAULT_HUB, { username: 'liz' }));
+    saveIdentity(dir, oauthIdentity(DEFAULT_HUB, { username: 'amy', client_id: 'c-2' }));
+    setCurrentIdentity(dir, null);
+    process.env.PRACTI_HUB_URL = DEFAULT_HUB;
+    try {
+      resolveIdentity(dir);
+      expect.unreachable('should have thrown');
+    } catch (e) {
+      const err = e as { code?: string; message?: string; hint?: string; exitCode?: number };
+      expect(err.code).toBe('E_NOT_LOGGED_IN');
+      expect(err.exitCode).toBe(2);
+      expect(err.message).toContain('no current identity');
+      expect(err.message).toContain('amy');
+      expect(err.message).toContain('liz');
+      expect(err.hint).toBe('practi --as <account> <command>');
+    }
+  });
 });
 
 describe('saveIdentity / deleteIdentity / 指针', () => {

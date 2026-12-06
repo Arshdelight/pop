@@ -122,6 +122,14 @@ export function resolveIdentity(dataDir: string): ResolvedIdentity {
     };
   }
 
+  // 盘上有好几个身份却没有当前身份（当前的那个被登出或删掉了）：说清楚有哪些、怎么挑，别让人白去登录
+  if (names.length > 1) {
+    throw new NotLoggedInError(
+      `no current identity — pick one with --as (stored: ${names.join(', ')})`,
+      'practi --as <account> <command>',
+    );
+  }
+
   throw new NotLoggedInError();
 }
 

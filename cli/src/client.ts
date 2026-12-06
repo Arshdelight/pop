@@ -43,7 +43,29 @@ export interface ApiReply {
   text(): Promise<string>;
 }
 
-function toReply(r: FetchUrlResult): ApiReply {
+/**
+ * authedRequest 的返回面（4c-1，practi api 用）：应答体保持**字节**，调用方决定怎么解释
+ * （api 逐字节原样输出；authedFetch 在它之上包出文本视图）。headers 是 net.ts 回传的
+ * 应答头投影（目前只有 content-type，缺省为空对象）。
+ */
+export interface AuthedResult {
+  ok: boolean;
+  status: number;
+  headers: Record<string, string>;
+  bytes: Buffer;
+}
+
+function toAuthed(r: FetchUrlResult): AuthedResult {
+  return {
+    ok: r.ok,
+    status: r.status,
+    headers: r.contentType !== undefined ? { 'content-type': r.contentType } : {},
+    bytes: r.bytes,
+  };
+}
+
+/** 文本视图包装：AuthedResult（authedRequest）与 FetchUrlResult（匿名的 fetchUrl 直调）都收 */
+function toReply(r: { ok: boolean; status: number; bytes: Buffer }): ApiReply {
   const text = r.bytes.toString('utf8');
   return {
     ok: r.ok,
@@ -164,12 +186,16 @@ export interface AuthedRequest {
   body?: string | Uint8Array;
 }
 
-/** 发带 Bearer 的请求（基址=身份的 hub）；401 且 oauth 时刷新一次并重试 */
-export async function authedFetch(
+/**
+ * 带凭据请求的字节底座（4c-1）：解析身份、过期续签、401（oauth）刷新一次重试——这份
+ * 带凭据的逻辑只有这一份；返回状态与应答体字节，不解释应答体。authedFetch（文本/JSON
+ * 视图）与 `practi api`（2xx 应答体逐字节原样输出）共用它。
+ */
+export async function authedRequest(
   dataDir: string,
   path: string,
   init?: AuthedRequest
-): Promise<ApiReply> {
+): Promise<AuthedResult> {
   const id = await validAccessToken(dataDir);
   const url = /^https?:\/\//i.test(path) ? path : `${id.hub}${path}`;
   const call = (token: string) =>
@@ -209,7 +235,18 @@ export async function authedFetch(
       }
     }
   }
-  return toReply(res);
+  return toAuthed(res);
+}
+
+/** 发带 Bearer 的请求（基址=身份的 hub）；401 且 oauth 时刷新一次并重试。
+ *  authedRequest 之上的文本视图（json()/text() 是同一份字节的两种读法）——既有调用方
+ *  的形状与行为一字不变。 */
+export async function authedFetch(
+  dataDir: string,
+  path: string,
+  init?: AuthedRequest
+): Promise<ApiReply> {
+  return toReply(await authedRequest(dataDir, path, init));
 }
 
 // ── 发现面（practi ls --remote / search --remote）：hub 实例的 CLI 侧投影 ──

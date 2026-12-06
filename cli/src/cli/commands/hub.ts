@@ -27,6 +27,7 @@ const COLLECTION_OPTIONS = {
   private: { type: 'boolean' as const },
   anonymous: { type: 'boolean' as const },
   yes: { type: 'boolean' as const },
+  'dry-run': { type: 'boolean' as const },
   fork: { type: 'boolean' as const },
   mirror: { type: 'boolean' as const },
   to: { type: 'string' as const },
@@ -46,6 +47,7 @@ function collectionRun(action: 'ls' | 'new' | 'show' | 'set' | 'delete' | 'add' 
       private: args.values.private === true,
       anonymous: args.values.anonymous === true,
       yes: args.values.yes === true,
+      dryRun: args.values['dry-run'] === true,
       fork: args.values.fork === true,
       mirror: args.values.mirror === true,
       to: args.values.to as string | undefined,
@@ -209,6 +211,7 @@ export const hubCommands: CommandSpec[] = [
         name: 'delete',
         usage: ['collection delete <[owner/]name> --yes'],
         summary: 'delete the collection — its practices stay',
+        notes: ['--dry-run prints what would be deleted without touching the hub'],
         options: COLLECTION_OPTIONS,
         run: collectionRun('delete'),
       },
@@ -316,10 +319,14 @@ export const hubCommands: CommandSpec[] = [
     name: 'delete',
     usage: ['delete <owner>/<name> --yes [--local <dir>]'],
     summary: 'permanently delete the hub instance and its revisions',
-    notes: ['--local also removes that practice folder (same name only)'],
+    notes: [
+      '--local also removes that practice folder (same name only)',
+      '--dry-run prints what would be deleted without touching the hub',
+    ],
     options: {
       yes: { type: 'boolean' as const },
       local: { type: 'string' as const },
+      'dry-run': { type: 'boolean' as const },
     },
     run: (args) =>
       runDelete({
@@ -327,6 +334,7 @@ export const hubCommands: CommandSpec[] = [
         positional: args.positionals,
         yes: args.values.yes === true,
         local: str(args.values.local),
+        dryRun: args.values['dry-run'] === true,
       }),
   },
 ];

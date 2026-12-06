@@ -82,6 +82,12 @@ export function isBypassed(hostname: string, list: string | undefined): boolean 
   return false;
 }
 
+/** 回环地址：localhost、127.0.0.0/8、::1 */
+export function isLoopbackHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/\.$/, '');
+  return h === 'localhost' || h.endsWith('.localhost') || h === '::1' || h === '[::1]' || /^127(\.\d{1,3}){3}$/.test(h);
+}
+
 let winCache: ProxySettings | null | undefined;
 
 /** Windows 系统代理（只读注册表；`reg` 不可用时静默当作没有，绝不因此报错） */
@@ -112,6 +118,9 @@ function windowsSystemProxy(): ProxySettings | null {
 
 /** 目标 URL 该走哪个代理；没有则 null（null = 直连，交给全局 fetch） */
 export function resolveProxyFor(target: URL, opts: ResolveProxyOptions = {}): URL | null {
+  // 回环地址一律直连（环境变量与系统代理都不看）：系统代理的 <local> 只放行无点主机名，带点的 127.0.0.1 会漏网；
+  // 而 plain-HTTP 经代理转发时 DELETE 的请求体会被丢掉（Clash 实测），本地 hub 的删除类接口就坏了
+  if (isLoopbackHost(target.hostname)) return null;
   const env = opts.env ?? process.env;
   const noProxy = envAny(env, 'NO_PROXY', 'no_proxy');
   if (isBypassed(target.hostname, noProxy)) return null;

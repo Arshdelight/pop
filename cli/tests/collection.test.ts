@@ -937,6 +937,21 @@ describe('practi collection delete', () => {
     expect(requests.some((q) => q.method === 'DELETE' && q.path === '/api/v1/collections/tester/c1')).toBe(true);
     expect(findCollection(ME, 'c1')).toBeUndefined();
   });
+
+  it('--dry-run：不连 hub，打印 would_delete 与 practices_stay；带 --yes 也不删', async () => {
+    fresh();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'delete', 'tester/c1', '--dry-run']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(json(r.stdout)).toEqual({ dry_run: true, would_delete: 'tester/c1', practices_stay: true });
+    expect(requests).toEqual([]);
+    expect(findCollection(ME, 'c1')).toBeDefined();
+    const withYes = await pop(home, ['collection', 'delete', 'tester/c1', '--yes', '--dry-run']);
+    expect(withYes.code).toBe(0);
+    expect(json(withYes.stdout)).toEqual({ dry_run: true, would_delete: 'tester/c1', practices_stay: true });
+    expect(requests).toEqual([]);
+    expect(findCollection(ME, 'c1')).toBeDefined();
+  });
 });
 
 describe('practi collection add', () => {

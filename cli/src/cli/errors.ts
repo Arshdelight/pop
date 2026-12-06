@@ -40,10 +40,10 @@ export class RetiredError extends CliError {
   }
 }
 
-/** 未登录或凭据已失效（本步只定义，4a-2 接进凭据层） */
+/** 未登录或凭据已失效；hint 可选——比如“盘上有好几个身份、没有当前身份”时告诉人用 --as 挑一个 */
 export class NotLoggedInError extends CliError {
-  constructor(message = 'not logged in — run `practi login` first') {
-    super('E_NOT_LOGGED_IN', message, EXIT.NOT_LOGGED_IN);
+  constructor(message = 'not logged in — run `practi login` first', hint?: string) {
+    super('E_NOT_LOGGED_IN', message, EXIT.NOT_LOGGED_IN, undefined, undefined, hint);
   }
 }
 
