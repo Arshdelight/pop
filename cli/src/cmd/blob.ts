@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto';
 import { storeBlob } from '@arshdelight/pop-sdk';
 import { resolveRepo } from '../practice.js';
 import { fetchUrl } from '../net.js';
-import { defaultDataDir, remoteUrl } from '../state.js';
+import { defaultDataDir } from '../state.js';
+import { hubUrl } from '../cli/hub.js';
 import { uploadBlob } from '../client.js';
 import { parseCloneRef } from './clone.js';
 
@@ -57,7 +58,7 @@ export async function runBlobAdd(opts: BlobOpts): Promise<number> {
       return 1;
     }
     const dataDir = opts.dataDir ?? defaultDataDir();
-    const remote = remoteUrl(dataDir);
+    const remote = hubUrl();
     return opts.positional[1]!.match(/^https?:\/\//i)
       ? blobFromUrl(opts.positional[1]!, opts.name, { dataDir, remote })
       : blobFromFile(opts.positional[1]!, opts.name, { dataDir, remote });

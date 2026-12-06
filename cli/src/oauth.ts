@@ -1,6 +1,5 @@
 import http from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
-import { openBrowser } from './web.js';
 import { fetchUrl } from './net.js';
 
 /**
@@ -16,7 +15,6 @@ import { fetchUrl } from './net.js';
  *   tokens = await exchangeCode(...)           // code + verifier → access/refresh
  */
 
-export const LOGIN_SCOPES = 'practice:read practice:write practice:delete';
 const CALLBACK_PATH = '/callback';
 const TIMEOUT_MS = 5 * 60 * 1000; // 授权页等待上限
 
@@ -87,10 +85,11 @@ export async function discoverAs(remote: string): Promise<AsMetadata> {
   }
 }
 
-/** DCR（RFC 7591）：注册一个 loopback 回调的 public client */
+/** DCR（RFC 7591）：注册一个 loopback 回调的 public client，声明这次申请的范围 */
 export async function registerClient(
   remote: string,
-  redirectUri: string
+  redirectUri: string,
+  scope: string[]
 ): Promise<{ client_id: string }> {
   const meta = await discoverAs(remote);
   const r = await jsonFetch(meta.registration_endpoint, {
@@ -102,7 +101,7 @@ export async function registerClient(
       token_endpoint_auth_method: 'none',
       grant_types: ['authorization_code', 'refresh_token'],
       response_types: ['code'],
-      scope: LOGIN_SCOPES,
+      scope: scope.join(' '),
     }),
     timeoutMs: 15_000,
   });
@@ -112,12 +111,14 @@ export async function registerClient(
   return r.json as { client_id: string };
 }
 
-export type ClientExistence = 'exists' | 'missing' | 'unknown';
-
-/** hub 上是否还有这条 client 登记（GET /api/auth/oauth/client-info?client_id=…）。
- *  200 → exists；404 且响应体是 JSON、error === "Client not found" → missing；
- *  其余一切（网络失败、5xx、形状不符的 404、非 JSON）→ unknown——只有 hub 确认没了才算没。 */
-export async function clientExists(remote: string, clientId: string): Promise<ClientExistence> {
+/** hub 上这条客户端登记的形态：登记还在吗、登记了哪些范围。
+ *  GET /api/auth/oauth/client-info?client_id=…：200 → { state: 'exists', scope }；
+ *  404 且 body.error === "Client not found" → missing；
+ *  其余（网络失败、5xx、形状不对）→ unknown——只有 hub 确认没了才算没。 */
+export async function clientInfo(
+  remote: string,
+  clientId: string
+): Promise<{ state: 'exists'; scope: string[] } | { state: 'missing' } | { state: 'unknown' }> {
   let r: { status: number; ok: boolean; json: unknown; text: string };
   try {
     r = await jsonFetch(
@@ -125,14 +126,22 @@ export async function clientExists(remote: string, clientId: string): Promise<Cl
       { headers: { accept: 'application/json' }, timeoutMs: 10_000 },
     );
   } catch {
-    return 'unknown';
+    return { state: 'unknown' };
   }
-  if (r.ok) return 'exists';
+  if (r.ok) {
+    const body = r.json as { scope?: unknown } | null;
+    if (typeof body === 'object' && body !== null && Array.isArray(body.scope)) {
+      const scope = body.scope.filter((s): s is string => typeof s === 'string');
+      return { state: 'exists', scope };
+    }
+    // 200 但形状不对（scope 缺失/不是字符串数组）——不能当成确认存在
+    return { state: 'unknown' };
+  }
   if (r.status === 404) {
     const body = r.json as Record<string, unknown> | null;
-    if (typeof body === 'object' && body !== null && body.error === 'Client not found') return 'missing';
+    if (typeof body === 'object' && body !== null && body.error === 'Client not found') return { state: 'missing' };
   }
-  return 'unknown';
+  return { state: 'unknown' };
 }
 
 /** PKCE S256：verifier + challenge */
@@ -225,7 +234,7 @@ export function createLoopbackSession(): LoopbackSession {
   };
 }
 
-/** 组装授权 URL（浏览器打开用） */
+/** 组装授权 URL（浏览器打开用；scope=这次申请的范围，空格分隔） */
 export function buildAuthorizeUrl(opts: {
   authorizationEndpoint: string;
   clientId: string;
@@ -233,6 +242,7 @@ export function buildAuthorizeUrl(opts: {
   state: string;
   codeChallenge: string;
   resource: string;
+  scope: string[];
 }): string {
   const url = new URL(opts.authorizationEndpoint);
   url.searchParams.set('response_type', 'code');
@@ -241,15 +251,9 @@ export function buildAuthorizeUrl(opts: {
   url.searchParams.set('code_challenge', opts.codeChallenge);
   url.searchParams.set('code_challenge_method', 'S256');
   url.searchParams.set('state', opts.state);
-  url.searchParams.set('scope', LOGIN_SCOPES);
+  url.searchParams.set('scope', opts.scope.join(' '));
   url.searchParams.set('resource', opts.resource);
   return url.toString();
-}
-
-/** 打开浏览器（或打印 URL 供手动打开） */
-export function openAuthorizeUrl(url: string, open: boolean): void {
-  if (open) openBrowser(url);
-  else console.log(`open this URL in your browser:\n  ${url}`);
 }
 
 /** authorization_code grant：code + verifier → access/refresh */

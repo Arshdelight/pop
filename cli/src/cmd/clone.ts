@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { defaultDataDir, remoteUrl } from '../state.js';
-import { loadCredentials } from '../credentials.js';
+import { defaultDataDir } from '../state.js';
+import { hubUrl } from '../cli/hub.js';
+import { hasIdentity } from '../cli/identity.js';
 import { exportSubtree, initWorkspace, loadWorkspace } from '@arshdelight/pop-sdk';
 import { fetchInstanceChain, syncInstanceObjects, type InstanceChainView } from '../sync.js';
 import { fetchMyUsername } from '../client.js';
@@ -54,14 +55,14 @@ export function cloneRefString(parsed: ParsedCloneRef): string {
  */
 export async function runClone(opts: CloneOpts): Promise<number> {
   const dataDir = opts.dataDir ?? defaultDataDir();
-  const remote = remoteUrl(dataDir);
+  const remote = hubUrl();
   const ref = opts.positional[0];
   const parsed = ref ? parseCloneRef(ref) : null;
   if (!parsed) {
     console.error('usage: practi clone <owner>/<name>[@branch] [--dir <path>]   |   practi clone <name>   (one of your own)');
     return 1;
   }
-  if (parsed.owner === undefined && loadCredentials(dataDir) === null) {
+  if (parsed.owner === undefined && !hasIdentity(dataDir)) {
     console.error('error: `practi clone <name>` takes one of your own practices — run `practi login` first, or give the full <owner>/<name>');
     return 1;
   }

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parseDocument } from '@arshdelight/pop-sdk';
-import { freePort, init, pop, runIn, tempDataDir, writeDoc, sha256 } from './helpers.js';
+import { freePort, init, pop, runIn, tempDataDir, writeDoc, sha256, useHubUrl, restoreHubUrl } from './helpers.js';
 
 /**
  * 直写面（带地址直接操作 hub 的写路径，2026-11-27）：
@@ -323,6 +323,7 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
+  restoreHubUrl();
   server.close();
 });
 
@@ -330,8 +331,7 @@ afterAll(() => {
 async function hubHome(): Promise<string> {
   const dir = tempDataDir();
   await init(dir);
-  const rs = await pop(dir, ['remote', 'set', baseUrl]);
-  if (rs.code !== 0) throw new Error(`remote set failed: ${rs.stderr}`);
+  useHubUrl(baseUrl);
   fs.writeFileSync(
     path.join(dir, 'practi.auth.json'),
     JSON.stringify({

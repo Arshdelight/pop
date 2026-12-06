@@ -5,7 +5,8 @@ import { createFromDoc, loadWorkspace, validateWorkspace, type Workspace } from 
 import { appendChainCommit, chainHead, openPool, resolveRepo, saveChain, type ChainCommit, type Repo } from '../practice.js';
 import { printQualityHints } from '../quality.js';
 import { shortHash } from '../render.js';
-import { defaultDataDir, remoteUrl } from '../state.js';
+import { defaultDataDir } from '../state.js';
+import { hubUrl } from '../cli/hub.js';
 import { authedFetch, fetchDirectInstance, hubRefPath, HubApiError, hubErrorMessage, normalizeHashRef, type DirectInstanceView } from '../client.js';
 import { missingBlobsOf, stripAttachmentUrls } from './push.js';
 import { cloneRefString, parseCloneRef } from './clone.js';
@@ -207,7 +208,7 @@ async function commitRemote(opts: CommitOpts): Promise<number> {
   const { owner, name } = parsed;
   const address = cloneRefString(parsed);
   const dataDir = opts.dataDir ?? defaultDataDir();
-  const remote = remoteUrl(dataDir);
+  const remote = hubUrl();
   const base = `/api/v1/instances/${hubRefPath(owner, name, parsed.seq)}`;
 
   const staged = stageRemoteDoc(opts.file);
@@ -226,7 +227,7 @@ async function commitRemote(opts: CommitOpts): Promise<number> {
         return 1;
       }
       if (!(e instanceof HubApiError && e.code === 'E_BRANCH_NOT_FOUND') || parsed.branch === undefined) throw e;
-      const mk = await authedFetch(dataDir, remote, `${base}/branches`, {
+      const mk = await authedFetch(dataDir, `${base}/branches`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ name: parsed.branch }),
@@ -346,7 +347,7 @@ async function commitRemote(opts: CommitOpts): Promise<number> {
         );
         return 1;
       }
-      const res = await authedFetch(dataDir, remote, `${base}/branches/${encodeURIComponent(branch)}/revisions?force=1`, {
+      const res = await authedFetch(dataDir, `${base}/branches/${encodeURIComponent(branch)}/revisions?force=1`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ commits, documents: [{ root_hash: root, document }], branches: branchTable }),
@@ -365,7 +366,7 @@ async function commitRemote(opts: CommitOpts): Promise<number> {
 
     if (opts.force === true) {
       // 只留新版：commits 一条（parent=null），支表只留目标支
-      const res = await authedFetch(dataDir, remote, `${base}/branches/${encodeURIComponent(branch)}/revisions?force=1`, {
+      const res = await authedFetch(dataDir, `${base}/branches/${encodeURIComponent(branch)}/revisions?force=1`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
@@ -393,7 +394,7 @@ async function commitRemote(opts: CommitOpts): Promise<number> {
     // 默认（追加）：只有给了 --base 才带 parent_hash
     const body: Record<string, unknown> = { document, message };
     if (baseRoot !== null) body.parent_hash = baseRoot;
-    const res = await authedFetch(dataDir, remote, `${base}/branches/${encodeURIComponent(branch)}/revisions`, {
+    const res = await authedFetch(dataDir, `${base}/branches/${encodeURIComponent(branch)}/revisions`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),

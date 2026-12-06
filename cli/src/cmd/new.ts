@@ -3,7 +3,8 @@ import { loadWorkspace, validateWorkspace } from '@arshdelight/pop-sdk';
 import { createRepo, saveChain } from '../practice.js';
 import { printQualityHints } from '../quality.js';
 import { shortHash } from '../render.js';
-import { defaultDataDir, remoteUrl } from '../state.js';
+import { defaultDataDir } from '../state.js';
+import { hubUrl } from '../cli/hub.js';
 import { authedFetch, fetchMyUsername, hubErrorMessage, hubRefPath } from '../client.js';
 import { stageRemoteDoc } from './commit.js';
 import { subtreeFiles } from '../workspace.js';
@@ -92,7 +93,7 @@ export async function runNew(opts: NewOpts): Promise<number> {
  *  交给 hub）；W 提示在成功后打（临时目录随 finally 删，提示趁目录还在打）。 */
 async function newOnHub(name: string, file: string, messageOpt: string | undefined, dataDirOpt?: string): Promise<number> {
   const dataDir = dataDirOpt ?? defaultDataDir();
-  const remote = remoteUrl(dataDir);
+  const remote = hubUrl();
 
   const staged = stageRemoteDoc(file);
   if (staged === null) return 1;
@@ -101,7 +102,7 @@ async function newOnHub(name: string, file: string, messageOpt: string | undefin
     const message = messageOpt ?? (typeof document.name === 'string' ? document.name : '');
 
     // 诞生私有实例（首版失败时实例留着——不会重复建）
-    const mk = await authedFetch(dataDir, remote, '/api/v1/instances', {
+    const mk = await authedFetch(dataDir, '/api/v1/instances', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ name, visibility: 'PRIVATE' }),
@@ -123,7 +124,7 @@ async function newOnHub(name: string, file: string, messageOpt: string | undefin
     const owner = mkBody.owner;
     const address = `${owner}/${name}`;
 
-    const res = await authedFetch(dataDir, remote, `/api/v1/instances/${hubRefPath(owner, name)}/branches/main/revisions`, {
+    const res = await authedFetch(dataDir, `/api/v1/instances/${hubRefPath(owner, name)}/branches/main/revisions`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ document, message, parent_hash: null }),

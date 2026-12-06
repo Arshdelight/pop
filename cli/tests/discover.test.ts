@@ -2,7 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { chainOf, freePort, init, pop, tempDataDir } from './helpers.js';
+import { chainOf, freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl } from './helpers.js';
 
 /**
  * practi 的 hub 发现面（2026-11-25）：`ls --remote`（我的实例）、`ls --remote <owner>`（某账号的
@@ -150,6 +150,7 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
+  restoreHubUrl();
   server.close();
 });
 
@@ -157,8 +158,7 @@ afterAll(() => {
 async function hubHome(anonymous = false): Promise<string> {
   const dir = tempDataDir();
   await init(dir);
-  const rs = await pop(dir, ['remote', 'set', baseUrl]);
-  if (rs.code !== 0) throw new Error(`remote set failed: ${rs.stderr}`);
+  useHubUrl(baseUrl);
   if (!anonymous) {
     fs.writeFileSync(
       path.join(dir, 'practi.auth.json'),
@@ -258,18 +258,16 @@ describe('practi ls --remote：我在 hub 上的实践', () => {
 
     const anon = await hubHome(true);
     const noLogin = await pop(anon, ['ls', '--remote']);
-    expect(noLogin.code).toBe(1);
-    expect(noLogin.stderr).toMatch(/not logged in/);
+    expect(noLogin.code).toBe(2);
+    expect(json(noLogin.stdout).error.code).toBe('E_NOT_LOGGED_IN');
 
-    // 2026-11-27 起未配置 remote 回落默认 https://practihub.com：凭据检查在联网之前
-    // （authedFetch → requireCredentials 先抛），所以裸配置家 + 无凭据在这里就被拦下，
-    // 绝不真的去连 practihub.com
+    // 2026-12-06 起未登录是 NotLoggedInError（JSON 错误、退出码 2）：身份解析在联网之前，
+    // 裸配置家 + 无凭据在这里就被拦下，绝不真的去连 practihub.com
     const bare = tempDataDir();
     await init(bare);
     const noRemote = await pop(bare, ['ls', '--remote']);
-    expect(noRemote.code).toBe(1);
-    expect(noRemote.stderr).toMatch(/not logged in/);
-    expect(noRemote.stderr).not.toMatch(/no remote configured/);
+    expect(noRemote.code).toBe(2);
+    expect(json(noRemote.stdout).error.code).toBe('E_NOT_LOGGED_IN');
   });
 
   it('匿名实例：地址列打三段匿名 ref；--json 行带 ref 与 ANONYMOUS 可见性', async () => {

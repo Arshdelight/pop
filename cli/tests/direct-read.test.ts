@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parseDocument } from '@arshdelight/pop-sdk';
-import { freePort, init, json, pop, runIn, tempDataDir, chainOf, workingFile, writeDoc } from './helpers.js';
+import { freePort, init, json, pop, runIn, tempDataDir, chainOf, workingFile, writeDoc, useHubUrl, restoreHubUrl } from './helpers.js';
 
 /**
  * 直读面（2026-11-27）：带 `<owner>/<name>[@branch]` 地址直接操作 hub——
@@ -140,6 +140,7 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
+  restoreHubUrl();
   server.close();
 });
 
@@ -147,8 +148,7 @@ afterAll(() => {
 async function hubHome(): Promise<string> {
   const dir = tempDataDir();
   await init(dir);
-  const rs = await pop(dir, ['remote', 'set', baseUrl]);
-  if (rs.code !== 0) throw new Error(`remote set failed: ${rs.stderr}`);
+  useHubUrl(baseUrl);
   fs.writeFileSync(
     path.join(dir, 'practi.auth.json'),
     JSON.stringify({
@@ -339,15 +339,13 @@ describe('set：PATCH 实例元数据', () => {
 });
 
 describe('配置面', () => {
-  it('me 未登录：打出配置家与默认 remote（标明 default），并提示 practi login', async () => {
+  it('me 未登录：JSON 错误、退出码 2（E_NOT_LOGGED_IN）', async () => {
     const bare = tempDataDir();
     const me = await pop(bare, ['me']);
-    expect(me.code).toBe(1);
-    expect(me.stdout).toMatch(/config home: /);
-    expect(me.stdout).toContain('remote:     https://practihub.com');
-    expect(me.stdout).toContain('(default');
-    expect(me.stdout).not.toContain('(set with');
-    expect(me.stderr).toMatch(/not logged in — run `practi login` first/);
+    expect(me.code).toBe(2);
+    const body = json(me.stdout);
+    expect(body.error.code).toBe('E_NOT_LOGGED_IN');
+    expect(body.error.message).toMatch(/not logged in/);
   });
 
   it('init / config：退役指引 + 退出 64（E_RETIRED JSON）', async () => {

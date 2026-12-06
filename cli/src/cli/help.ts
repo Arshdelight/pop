@@ -9,18 +9,23 @@ a practice is a self-contained folder:
   .practi/      the history (like .git): chain.json (commits + branches)
                 and the content-addressed pool of every revision`;
 
-/** 总表的公共选项说明（原 USAGE 的 options 段，原样保留） */
+/** 总表的公共选项说明（原 USAGE 的 options 段 + 身份与环境变量两行） */
 export const GLOBAL_NOTES = `options:
   --dir <path>                   target a practice folder from outside it
+  --as <account>                 use another stored identity for this command
   --checkversion | --check-version   force a version check right now (refreshes
                                  the 10-min cache; a newer release is announced
-                                 before every command until you update)`;
+                                 before every command until you update)
+env:
+  PRACTI_TOKEN                   use this access key or token instead of the stored identity
+  PRACTI_HUB_URL                 local testing only — connect to this hub origin`;
 
-/** 总表末尾的配置家说明（原样保留；4a-2 改凭据布局时再改） */
-export const CONFIG_HOME_NOTE = `the config home (default ~/.practi) keeps practi.json (remote),
-practi.auth.json (OAuth credentials) and practi.client.json (the
-registered OAuth client, reused across logins) — practices themselves
-are plain folders, wherever you keep your documents.`;
+/** 总表末尾的配置家说明 */
+export const CONFIG_HOME_NOTE = `the config home (default ~/.practi) keeps accounts/<name>.json (one
+file per logged-in account: OAuth credentials or an access key),
+accounts/current.json (the account commands use unless --as is given)
+and practi.client.json (the registered OAuth client) — practices
+themselves are plain folders, wherever you keep your documents.`;
 
 type OptionDef = NonNullable<ParseArgsConfig['options']>[string];
 

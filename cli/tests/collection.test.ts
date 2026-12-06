@@ -2,7 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { freePort, init, json, pop, tempDataDir } from './helpers.js';
+import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl } from './helpers.js';
 import { COLLECTION_USAGE, parseHubRef } from '../src/cmd/collection.js';
 
 /**
@@ -467,6 +467,7 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
+  restoreHubUrl();
   server.close();
 });
 
@@ -475,8 +476,7 @@ afterAll(() => {
 async function hubHome(opts: { anonymous?: boolean; scope?: string } = {}): Promise<string> {
   const dir = tempDataDir();
   await init(dir);
-  const rs = await pop(dir, ['remote', 'set', baseUrl]);
-  if (rs.code !== 0) throw new Error(`remote set failed: ${rs.stderr}`);
+  useHubUrl(baseUrl);
   const scope = opts.scope ?? 'practice:read practice:write practice:delete';
   if (opts.anonymous !== true) {
     fs.writeFileSync(

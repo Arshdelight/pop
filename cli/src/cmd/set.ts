@@ -1,5 +1,6 @@
 import { HubApiError, normalizeHashRef, patchInstanceMetadata } from '../client.js';
-import { defaultDataDir, remoteUrl } from '../state.js';
+import { defaultDataDir } from '../state.js';
+import { hubUrl } from '../cli/hub.js';
 import { cloneRefString, parseCloneRef } from './clone.js';
 
 export interface SetOpts {
@@ -62,7 +63,7 @@ export async function runSet(opts: SetOpts): Promise<number> {
   const { owner, name } = parsed;
   const address = cloneRefString(parsed);
   const dataDir = opts.dataDir ?? defaultDataDir();
-  const remote = remoteUrl(dataDir);
+  const remote = hubUrl();
   // 关镜像与改描述／改进声明一起给时拆成两个请求：hub 先按「此刻还是镜像」判描述与改进声明
   // 能不能改（E_MIRROR_READ_ONLY），之后才处理开关——塞进同一个请求必被拒。改名、可见性、
   // 讨论开关镜像下本来就能动，跟着第二步走

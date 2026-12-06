@@ -1,5 +1,6 @@
-import { defaultDataDir, remoteUrl } from '../state.js';
-import { loadCredentials } from '../credentials.js';
+import { defaultDataDir } from '../state.js';
+import { hubUrl } from '../cli/hub.js';
+import { hasIdentity } from '../cli/identity.js';
 import { fetchAccountPractices, fetchMyInstances, fetchPublicInstances, type RemoteInstance } from '../client.js';
 
 /**
@@ -70,7 +71,7 @@ export interface LsRemoteOpts {
 /** practi ls --remote：我在 hub 上的全部实践（私密/公开），按最近更新排 */
 export async function runLsRemote(opts: LsRemoteOpts): Promise<number> {
   const home = opts.dataDir ?? defaultDataDir();
-  const remote = remoteUrl(home);
+  const remote = hubUrl();
   const rows = await fetchMyInstances(home, remote);
 
   if (opts.json) {
@@ -101,7 +102,7 @@ export interface LsRemoteAccountOpts {
 /** practi ls --remote <owner>：某个账号的公开实践（匿名可读，不需要登录）。不带 owner 的 --remote
  *  列自己的，另走 runLsRemote */
 export async function runLsRemoteAccount(opts: LsRemoteAccountOpts): Promise<number> {
-  const remote = remoteUrl(opts.dataDir ?? defaultDataDir());
+  const remote = hubUrl();
   const rows = await fetchAccountPractices(remote, opts.owner);
   if (rows === null) {
     console.error(`error: no account named "${opts.owner}" on the hub`);
@@ -142,7 +143,7 @@ export interface SearchRemoteOpts {
 /** practi search --remote [query...]：公开实践（hub 排名）+ 我自己的（按名字/描述匹配，排前面） */
 export async function runSearchRemote(opts: SearchRemoteOpts): Promise<number> {
   const home = opts.dataDir ?? defaultDataDir();
-  const remote = remoteUrl(home);
+  const remote = hubUrl();
   const terms = opts.positional.join(' ').split(/\s+/).filter((t) => t !== '');
   const browse = terms.length === 0;
 
@@ -169,7 +170,7 @@ export async function runSearchRemote(opts: SearchRemoteOpts): Promise<number> {
   // 我的：登录后按名字/描述过滤（hub 的检索面只有公开头，私密的只能这样找）。
   // 与公开命中重叠的（我自己已公开的）只列在「mine」里，带上可见性。
   let mine: RemoteInstance[] = [];
-  const signedIn = loadCredentials(home) !== null;
+  const signedIn = hasIdentity(home);
   if (signedIn && !browse) {
     try {
       const all = await fetchMyInstances(home, remote);

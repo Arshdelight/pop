@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadCredentials } from '../credentials.js';
+import { hasIdentity, resolveIdentity } from '../cli/identity.js';
 import { authedFetch, hubRefPath } from '../client.js';
-import { defaultDataDir, remoteUrl } from '../state.js';
+import { defaultDataDir } from '../state.js';
+import { hubUrl } from '../cli/hub.js';
 
 export interface DeleteOpts {
   dataDir?: string;
@@ -22,19 +23,21 @@ function parseTarget(target: string | undefined): { owner: string; name: string 
  *  （chain.json 的 name 相同；记录了 owner 的还要 owner 相同），不是就拒删。 */
 export async function runDelete(opts: DeleteOpts): Promise<number> {
   const dir = opts.dataDir ?? defaultDataDir();
-  const remote = remoteUrl(dir);
+  const remote = hubUrl();
   const target = parseTarget(opts.positional[0]);
   if (!target) {
     console.error('usage: practi delete <owner>/<name> --yes [--local <dir>]');
     return 1;
   }
   const { owner, name } = target;
-  const creds = loadCredentials(dir);
-  if (!creds) {
+  if (!hasIdentity(dir)) {
     console.error('error: not logged in — run `practi login` first');
     return 1;
   }
-  if (!(creds.scope ?? '').split(/\s+/).includes('practice:delete')) {
+  const who = resolveIdentity(dir);
+  const grantedScope =
+    (who.identity && who.identity.kind === 'oauth' ? who.identity.scope : who.legacy?.scope) ?? '';
+  if (!grantedScope.split(/\s+/).includes('practice:delete')) {
     console.error("error: this login has no `practice:delete` scope — run `practi login --reauth` and tick the delete scope");
     return 1;
   }
@@ -60,7 +63,6 @@ export async function runDelete(opts: DeleteOpts): Promise<number> {
 
   const res = await authedFetch(
     dir,
-    remote,
     `/api/v1/instances/${hubRefPath(owner, name)}`,
     { method: 'DELETE' }
   );

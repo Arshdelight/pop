@@ -6,37 +6,47 @@ import { str, type CommandSpec } from '../command.js';
 export const accountCommands: CommandSpec[] = [
   {
     name: 'login',
-    usage: ['login [--no-open] [--reauth]'],
-    summary: 'OAuth sign-in to the hub',
-    notes: ['browser consent'],
+    usage: ['login [--scopes <a b …>] [--no-open]'],
+    summary: 'OAuth sign-in to the hub — credentials are stored per account',
+    notes: [
+      'default scopes are the six non-dangerous ones; `practice:delete` and `sub-account:manage` must be asked for explicitly.',
+      'Logs in one account; credentials are stored per account and it becomes the current identity.',
+      '`--no-open` prints `{ "authorize_url" }` and waits.',
+    ],
     options: {
+      scopes: { type: 'string' as const },
       'no-open': { type: 'boolean' as const },
       reauth: { type: 'boolean' as const },
+    },
+    optionNotes: {
+      scopes: 'scopes to request (space- or comma-separated; repeatable values in one string)',
+      reauth: 'accepted for compatibility, does nothing',
     },
     run: (args) =>
       runLogin({
         dataDir: str(args.values['data-dir']),
         noOpen: args.values['no-open'] === true,
         reauth: args.values.reauth === true,
+        scopes: str(args.values['scopes']),
       }),
   },
   {
     name: 'logout',
     usage: ['logout'],
-    summary: 'revoke and drop stored credentials',
+    summary: 'revoke and drop one stored identity (the current one unless --as)',
     run: (args) => runLogout({ dataDir: str(args.values['data-dir']) }),
   },
   {
     name: 'me',
     usage: ['me'],
-    summary: 'show the signed-in account, config home and remote',
+    summary: 'show version, config home, hub and the signed-in identity (JSON)',
     run: (args) => runMe({ dataDir: str(args.values['data-dir']) }),
   },
   {
     name: 'remote',
-    usage: ['remote set <url> | remove'],
-    summary: 'only to use another hub',
-    notes: ['hub commands default to https://practihub.com (remove falls back to it)'],
-    run: (args) => runRemote({ dataDir: str(args.values['data-dir']), positional: args.positionals }),
+    usage: ['remote'],
+    summary: 'retired stub — practi connects to practihub only; prints where it points',
+    notes: ['`remote set`/`remove` no longer configure anything; local testing uses PRACTI_HUB_URL.'],
+    run: () => runRemote(),
   },
 ];

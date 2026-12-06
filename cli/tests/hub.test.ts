@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parseDocument } from '@arshdelight/pop-sdk';
-import { freePort, init, pop, runIn, tempDataDir, chainOf, workingFile, poolFile, writeDoc } from './helpers.js';
+import { freePort, init, pop, runIn, tempDataDir, chainOf, workingFile, poolFile, writeDoc, useHubUrl, restoreHubUrl } from './helpers.js';
 
 /**
  * 实例文件夹 + hub 桥集成测试（文件夹模型，2026-10-20）：本地 mock hub 打桩端点，
@@ -185,6 +185,7 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
+  restoreHubUrl();
   server.close();
 });
 
@@ -192,8 +193,7 @@ afterAll(() => {
 async function hubHome(): Promise<string> {
   const dir = tempDataDir();
   await init(dir);
-  const rs = await pop(dir, ['remote', 'set', baseUrl]);
-  if (rs.code !== 0) throw new Error(`remote set failed: ${rs.stderr}`);
+  useHubUrl(baseUrl);
   fs.writeFileSync(
     path.join(dir, 'practi.auth.json'),
     JSON.stringify({

@@ -6,15 +6,14 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, beforeEach, beforeAll, describe, expect, it } from 'vitest';
-import { init, pop, tempDataDir, type PopResult } from './helpers.js';
+import { init, json, pop, restoreHubUrl, tempDataDir, useHubUrl, type PopResult } from './helpers.js';
 
 /**
- * practi login 的 client 登记复用（2026-11-27 用户拍板）：hub 上每次登录都 DCR 一条新
- * 登记、旧登记从不删除——改 CLI 按 remote 复用已登记的 client_id，hub 一行不改。
- * 本地 mock hub 打桩 OAuth 端点（register / client-info / token / revoke；well-known 不打
- * 桩，discoverAs 按约定路径回退）。浏览器一步由测试扮演：从 --no-open 打印的授权 URL 里
- * 取 redirect_uri 与 state，直打 CLI 自己起的 loopback 回调。登记数按“用例开始时快照 +
- * 增量”断言，不靠等待。
+ * practi login（2026-12-06 身份分账版）：默认六项非危险范围；申请超出登记范围时重新登记；
+ * 登录成功凭据落在 accounts/<账号名>.json 并成为当前身份；旧的单文件凭据在登录时迁走。
+ * 本地 mock hub 打桩 OAuth 端点 + GET /api/auth/me（按 Bearer 令牌认账号）；浏览器一步由
+ * 测试扮演：从 --no-open 打印的 { authorize_url } 里取 redirect_uri 与 state，直打 CLI
+ * 自己起的 loopback 回调。登记数按“用例开始时快照 + 增量”断言，不靠等待。
  */
 
 const require = createRequire(import.meta.url);
@@ -22,6 +21,9 @@ const TSX_LOADER = pathToFileURL(require.resolve('tsx')).href;
 const CLI_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const CLI_ENTRY = path.join(CLI_ROOT, 'src', 'index.ts');
 const SCOPES = 'practice:read practice:write practice:delete';
+const DEFAULT_SIX = [
+  'practice:read', 'practice:write', 'notification:read', 'ticket:read', 'ticket:write', 'profile:write',
+];
 
 /* ── mock hub ── */
 
@@ -33,8 +35,18 @@ interface MockHub {
   baseUrl: string;
   /** /register 发出的 client_id，按序 */
   registrations: string[];
+  /** 最近一次 /register 请求体（断言 DCR 的 scope 用） */
+  lastRegisterBody: Record<string, string> | null;
+  /** client_id → 登记的 scope（register 时记下；测试可手动种老登记） */
+  clientScopes: Map<string, string[]>;
   /** client-info 认为存在的 id（register 发出的 + 测试手动种的老登记） */
   knownClients: Set<string>;
+  /** /api/auth/me：access_token → username */
+  meUsers: Map<string, string>;
+  /** 依次发给每次 token 交换的账号名（循环取） */
+  accounts: string[];
+  accountCursor: number;
+  tokenCounter: number;
   infoMode: InfoMode;
   lastTokenRequest: Record<string, string> | null;
 }
@@ -56,7 +68,13 @@ function createMockHub(): Promise<MockHub> {
       server: undefined as unknown as http.Server,
       baseUrl: '',
       registrations: [],
+      lastRegisterBody: null,
+      clientScopes: new Map(),
       knownClients: new Set<string>(),
+      meUsers: new Map(),
+      accounts: ['tester'],
+      accountCursor: 0,
+      tokenCounter: 0,
       infoMode: 'ok',
       lastTokenRequest: null,
     };
@@ -68,24 +86,41 @@ function createMockHub(): Promise<MockHub> {
           const id = u.searchParams.get('client_id') ?? '';
           if (hub.infoMode === 'gone') return respond(res, 404, { error: 'Client not found' });
           if (hub.infoMode === 'error') return respond(res, 500, { error: 'boom' });
-          if (hub.knownClients.has(id)) return respond(res, 200, { clientId: id, name: 'practi cli', scope: SCOPES });
+          if (hub.knownClients.has(id)) {
+            return respond(res, 200, { clientId: id, name: 'practi cli', scope: hub.clientScopes.get(id) ?? [] });
+          }
           return respond(res, 404, { error: 'Client not found' });
         }
         if (req.method === 'POST' && p === '/api/auth/oauth/register') {
-          await readBody(req);
+          const body = JSON.parse(await readBody(req)) as Record<string, string>;
+          hub.lastRegisterBody = body;
           const id = `client-${hub.registrations.length + 1}`;
           hub.registrations.push(id);
           hub.knownClients.add(id);
+          hub.clientScopes.set(id, (body.scope ?? '').split(/\s+/).filter((s) => s !== ''));
           return respond(res, 200, { client_id: id });
         }
         if (req.method === 'POST' && p === '/api/auth/oauth/token') {
-          hub.lastTokenRequest = Object.fromEntries(new URLSearchParams(await readBody(req)));
+          const body = Object.fromEntries(new URLSearchParams(await readBody(req)));
+          hub.lastTokenRequest = body;
+          const username = hub.accounts[hub.accountCursor % hub.accounts.length]!;
+          hub.accountCursor += 1;
+          hub.tokenCounter += 1;
+          const access = `access-${hub.tokenCounter}`;
+          hub.meUsers.set(access, username);
           return respond(res, 200, {
-            access_token: 'mock-access',
-            refresh_token: 'mock-refresh',
+            access_token: access,
+            refresh_token: `refresh-${hub.tokenCounter}`,
             expires_in: 3600,
-            scope: SCOPES,
+            scope: (hub.clientScopes.get(body.client_id ?? '') ?? []).join(' '),
           });
+        }
+        if (req.method === 'GET' && p === '/api/auth/me') {
+          const auth = req.headers.authorization ?? '';
+          const token = auth.startsWith('Bearer ') ? auth.slice('Bearer '.length) : '';
+          const username = hub.meUsers.get(token);
+          if (username === undefined) return respond(res, 401, { error: 'invalid token' });
+          return respond(res, 200, { username });
         }
         if (req.method === 'POST' && p === '/api/auth/oauth/revoke') {
           await readBody(req);
@@ -144,7 +179,7 @@ function spawnLogin(home: string, args: string[] = []): LoginRun {
   const url = new Promise<string>((resolve, reject) => {
     child.stdout?.on('data', (d: Buffer) => {
       out += d.toString();
-      const m = out.match(/open this URL in your browser:\s*(\S+)/);
+      const m = out.match(/"authorize_url":\s*"([^"]+)"/);
       if (m) resolve(m[1]);
     });
     child.on('exit', () =>
@@ -172,29 +207,57 @@ async function driveLogin(home: string, args: string[] = []): Promise<PopResult 
   return { ...result, authorizeUrl };
 }
 
-/* ── 断言用的小读盘工具 ── */
+/* ── 断言用的小读盘/读出工具 ── */
+
+/** stdout 上的多个 JSON 值（printJson 一个接一个）摊成数组；混进非 JSON 文本会直接抛 */
+function jsonValues(stdout: string): any[] {
+  return JSON.parse('[' + stdout.trim().replace(/\}\s*\{/g, '},{') + ']');
+}
 
 function registryOf(home: string): { schema: number; clients: Record<string, { client_id: string; registered_at: string }> } {
   return JSON.parse(fs.readFileSync(path.join(home, 'practi.client.json'), 'utf8'));
 }
 
-function credsOf(home: string): Record<string, unknown> {
-  return JSON.parse(fs.readFileSync(path.join(home, 'practi.auth.json'), 'utf8')) as Record<string, unknown>;
+function identityPathOf(home: string, username: string): string {
+  return path.join(home, 'accounts', `${username}.json`);
 }
 
-/** 空配置家：init + remote set，不写任何凭据/登记 */
-async function freshHome(baseUrl: string): Promise<string> {
+function identityOf(home: string, username: string): Record<string, any> {
+  return JSON.parse(fs.readFileSync(identityPathOf(home, username), 'utf8'));
+}
+
+function currentOf(home: string): string | null {
+  try {
+    return (JSON.parse(fs.readFileSync(path.join(home, 'accounts', 'current.json'), 'utf8')) as { username?: string }).username ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** accounts/ 下存了哪些账号名（读文件里的 username，不看文件名） */
+function accountsOf(home: string): string[] {
+  const dir = path.join(home, 'accounts');
+  if (!fs.existsSync(dir)) return [];
+  const names: string[] = [];
+  for (const f of fs.readdirSync(dir)) {
+    if (!f.endsWith('.json') || f === 'current.json') continue;
+    const username = (JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')) as { username?: string }).username;
+    if (username) names.push(username);
+  }
+  return names.sort();
+}
+
+/** 空配置家：init + 把 CLI 指向本地假 hub（PRACTI_HUB_URL），不写任何凭据/登记 */
+function freshHome(baseUrl: string): string {
   const dir = tempDataDir();
-  await init(dir);
-  const rs = await pop(dir, ['remote', 'set', baseUrl]);
-  if (rs.code !== 0) throw new Error(`remote set failed: ${rs.stderr}`);
+  init(dir);
+  useHubUrl(baseUrl);
   return dir;
 }
 
 /* ── 套件 ── */
 
 let hub!: MockHub;
-const extraServers: http.Server[] = [];
 
 beforeAll(async () => {
   hub = await createMockHub();
@@ -202,19 +265,22 @@ beforeAll(async () => {
 
 beforeEach(() => {
   hub.infoMode = 'ok';
-  hub.tokenMode = 'ok';
   hub.lastTokenRequest = null;
+  hub.lastRegisterBody = null;
+  hub.meUsers = new Map();
+  hub.accounts = ['tester'];
+  hub.accountCursor = 0;
+  hub.tokenCounter = 0;
 });
 
 afterAll(async () => {
-  for (const s of [hub.server, ...extraServers]) {
-    await new Promise<void>((resolve) => s.close(() => resolve()));
-  }
+  restoreHubUrl();
+  await new Promise<void>((resolve) => hub.server.close(() => resolve()));
 });
 
-describe('practi login（client 登记复用）', () => {
-  it('首次登录：登记恰好一次并记账，登记文件与凭据同一个 client_id', async () => {
-    const home = await freshHome(hub.baseUrl);
+describe('practi login（身份分账版）', () => {
+  it('首次登录：登记恰好一次并记账；凭据落 accounts/<账号名>.json 且成为当前身份', async () => {
+    const home = freshHome(hub.baseUrl);
     expect(fs.existsSync(path.join(home, 'practi.client.json'))).toBe(false);
     const before = hub.registrations.length;
 
@@ -227,11 +293,23 @@ describe('practi login（client 登记复用）', () => {
     expect(reg.schema).toBe(1);
     expect(reg.clients[hub.baseUrl].client_id).toBe(clientId);
     expect(typeof reg.clients[hub.baseUrl].registered_at).toBe('string');
-    expect(credsOf(home).client_id).toBe(clientId);
+    const identity = identityOf(home, 'tester');
+    expect(identity.client_id).toBe(clientId);
+    expect(identity.kind).toBe('oauth');
+    expect(identity.username).toBe('tester');
+    expect(identity.hub).toBe(hub.baseUrl);
+    expect(identity.resource).toBe(`${hub.baseUrl}/cli`);
+    expect(identity.access_token).toBe('access-1');
+    expect(currentOf(home)).toBe('tester');
+    // stdout：{ authorize_url } 在前，登录结果在后
+    const values = jsonValues(rs.stdout);
+    expect(values[1]).toMatchObject({ username: 'tester', hub: hub.baseUrl });
+    expect(values[1].identity_file).toBe(identityPathOf(home, 'tester'));
+    expect(Array.isArray(values[1].scopes)).toBe(true);
   });
 
   it('登出后再登录与 --reauth：不再登记，授权与换令牌都带已存的 client_id', async () => {
-    const home = await freshHome(hub.baseUrl);
+    const home = freshHome(hub.baseUrl);
     const before = hub.registrations.length;
     const first = await driveLogin(home);
     expect(first.code).toBe(0);
@@ -239,24 +317,27 @@ describe('practi login（client 登记复用）', () => {
 
     const out = await pop(home, ['logout']);
     expect(out.code).toBe(0);
-    expect(hub.registrations).toHaveLength(before + 1); // 登出删凭据，不动登记
+    expect(json(out.stdout)).toEqual({ logged_out: 'tester' });
+    expect(hub.registrations).toHaveLength(before + 1); // 登出删身份文件，不动登记
+    expect(fs.existsSync(identityPathOf(home, 'tester'))).toBe(false);
 
     const second = await driveLogin(home);
     expect(second.code).toBe(0);
     expect(hub.registrations).toHaveLength(before + 1);
     expect(new URL(second.authorizeUrl).searchParams.get('client_id')).toBe(clientId);
     expect(hub.lastTokenRequest?.client_id).toBe(clientId);
+    expect(identityOf(home, 'tester').client_id).toBe(clientId);
 
     const third = await driveLogin(home, ['--reauth']);
     expect(third.code).toBe(0);
     expect(hub.registrations).toHaveLength(before + 1);
     expect(new URL(third.authorizeUrl).searchParams.get('client_id')).toBe(clientId);
     expect(hub.lastTokenRequest?.client_id).toBe(clientId);
-    expect(credsOf(home).client_id).toBe(clientId);
+    expect(identityOf(home, 'tester').client_id).toBe(clientId);
   });
 
   it('登记后放弃（回调未到被杀）：登记已落盘，下次登录复用，登记数仍为 1', async () => {
-    const home = await freshHome(hub.baseUrl);
+    const home = freshHome(hub.baseUrl);
     const before = hub.registrations.length;
 
     const run = spawnLogin(home);
@@ -273,11 +354,11 @@ describe('practi login（client 登记复用）', () => {
     expect(rs.code).toBe(0);
     expect(hub.registrations).toHaveLength(before + 1);
     expect(new URL(rs.authorizeUrl).searchParams.get('client_id')).toBe(hub.registrations[before]);
-    expect(credsOf(home).client_id).toBe(hub.registrations[before]);
+    expect(identityOf(home, 'tester').client_id).toBe(hub.registrations[before]);
   });
 
   it('服务端已没有这条登记（client-info 404 Client not found）：丢弃旧登记、重新登记、流程照常成功', async () => {
-    const home = await freshHome(hub.baseUrl);
+    const home = freshHome(hub.baseUrl);
     const before = hub.registrations.length;
     const first = await driveLogin(home);
     expect(first.code).toBe(0);
@@ -291,13 +372,90 @@ describe('practi login（client 登记复用）', () => {
     const freshId = hub.registrations[before + 1];
     expect(freshId).not.toBe(staleId);
     expect(registryOf(home).clients[hub.baseUrl].client_id).toBe(freshId);
-    expect(credsOf(home).client_id).toBe(freshId);
+    expect(identityOf(home, 'tester').client_id).toBe(freshId);
   });
 
-  it('老用户升级：有凭据（同 resource）无登记文件，--reauth 后不新登记，登记里是旧凭据的 client_id', async () => {
-    const home = await freshHome(hub.baseUrl);
+  it('默认登录：DCR 请求体的 scope 与授权网址的 scope 都是六项非危险范围', async () => {
+    const home = freshHome(hub.baseUrl);
+    const rs = await driveLogin(home);
+    expect(rs.code).toBe(0);
+    expect(hub.lastRegisterBody?.scope?.split(/\s+/).sort()).toEqual([...DEFAULT_SIX].sort());
+    const urlScope = (new URL(rs.authorizeUrl).searchParams.get('scope') ?? '').split(/\s+/).filter((s) => s !== '');
+    expect(urlScope.sort()).toEqual([...DEFAULT_SIX].sort());
+    // 实际拿到的范围 = mock hub 按登记给的（默认六项）
+    expect(jsonValues(rs.stdout)[1].scopes.sort()).toEqual([...DEFAULT_SIX].sort());
+  });
+
+  it('--scopes 指定范围：DCR 与授权网址都用它；不认识的名字 → 退出 64', async () => {
+    const home = freshHome(hub.baseUrl);
+    const rs = await driveLogin(home, ['--scopes', 'practice:read sub-account:manage']);
+    expect(rs.code).toBe(0);
+    expect(hub.lastRegisterBody?.scope?.split(/\s+/).sort()).toEqual(['practice:read', 'sub-account:manage'].sort());
+    const urlScope = (new URL(rs.authorizeUrl).searchParams.get('scope') ?? '').split(/\s+/).filter((s) => s !== '');
+    expect(urlScope.sort()).toEqual(['practice:read', 'sub-account:manage'].sort());
+
+    // 不认识的名字：进流程之前就报用法错（等不到授权 URL，直接跑）
+    const bad = await pop(home, ['login', '--no-open', '--scopes', 'practice:read not:a:scope']);
+    expect(bad.code).toBe(64);
+    expect(json(bad.stdout).error.code).toBe('E_USAGE');
+    expect(json(bad.stdout).error.message).toContain('not:a:scope');
+  });
+
+  it('登记范围不够：申请超出登记范围时重新登记并覆盖登记文件；够用则复用', async () => {
+    const home = freshHome(hub.baseUrl);
     const before = hub.registrations.length;
-    hub.knownClients.add('legacy-client-2007'); // hub 上确实还有这条旧登记
+    const first = await driveLogin(home); // 默认六项登记
+    expect(first.code).toBe(0);
+    const cid1 = hub.registrations[before];
+
+    const second = await driveLogin(home, ['--scopes', 'practice:write practice:delete']);
+    expect(second.code).toBe(0);
+    expect(hub.registrations).toHaveLength(before + 2); // practice:delete 超出六项登记 → 重新登记
+    const cid2 = hub.registrations[before + 1];
+    expect(cid2).not.toBe(cid1);
+    expect(registryOf(home).clients[hub.baseUrl].client_id).toBe(cid2);
+    expect(new URL(second.authorizeUrl).searchParams.get('client_id')).toBe(cid2);
+    expect(hub.lastTokenRequest?.client_id).toBe(cid2);
+
+    const third = await driveLogin(home, ['--scopes', 'practice:delete']); // 都在登记范围里 → 复用
+    expect(third.code).toBe(0);
+    expect(hub.registrations).toHaveLength(before + 2);
+    expect(new URL(third.authorizeUrl).searchParams.get('client_id')).toBe(cid2);
+    expect(hub.lastTokenRequest?.client_id).toBe(cid2);
+  });
+
+  it('登录第二个账号：两份身份都在，当前身份是后登录的；--as 用第一个的令牌（hub 按令牌认账号）', async () => {
+    const home = freshHome(hub.baseUrl);
+    hub.accounts = ['liz', 'amy'];
+    hub.accountCursor = 0;
+
+    const first = await driveLogin(home); // liz
+    expect(first.code).toBe(0);
+    const second = await driveLogin(home); // amy
+    expect(second.code).toBe(0);
+
+    expect(accountsOf(home)).toEqual(['amy', 'liz']);
+    expect(currentOf(home)).toBe('amy'); // 后登录的成为当前身份
+
+    const asLiz = await pop(home, ['me', '--as', 'liz']);
+    expect(asLiz.code).toBe(0);
+    const lizBody = json(asLiz.stdout);
+    expect(lizBody.identity.source).toBe('named');
+    expect(lizBody.identity.username).toBe('liz');
+    expect(lizBody.account.username).toBe('liz'); // hub 按 Bearer 令牌认出的是 liz
+
+    const asCurrent = await pop(home, ['me']);
+    expect(asCurrent.code).toBe(0);
+    expect(json(asCurrent.stdout).identity.username).toBe('amy');
+    expect(json(asCurrent.stdout).account.username).toBe('amy');
+  });
+
+  it('旧凭据迁移：access 新鲜 → 迁成它自己账号名下的身份文件；过期 → 直接丢；旧文件必删', async () => {
+    const home = freshHome(hub.baseUrl);
+    const before = hub.registrations.length;
+    hub.knownClients.add('legacy-client-2007');
+    hub.clientScopes.set('legacy-client-2007', SCOPES.split(/\s+/));
+    hub.meUsers.set('legacy-access', 'olduser');
     fs.writeFileSync(
       path.join(home, 'practi.auth.json'),
       JSON.stringify({
@@ -312,45 +470,62 @@ describe('practi login（client 登记复用）', () => {
       }),
     );
 
-    const rs = await driveLogin(home, ['--reauth']);
-
+    const rs = await driveLogin(home); // 登录 tester
     expect(rs.code).toBe(0);
-    expect(hub.registrations).toHaveLength(before); // 没有新登记
-    expect(registryOf(home).clients[hub.baseUrl].client_id).toBe('legacy-client-2007');
-    expect(credsOf(home).client_id).toBe('legacy-client-2007');
-    expect(new URL(rs.authorizeUrl).searchParams.get('client_id')).toBe('legacy-client-2007');
-    expect(hub.lastTokenRequest?.client_id).toBe('legacy-client-2007');
+    expect(fs.existsSync(path.join(home, 'practi.auth.json'))).toBe(false); // 旧文件没了
+    expect(identityOf(home, 'olduser').client_id).toBe('legacy-client-2007'); // 迁成自己的身份
+    expect(identityOf(home, 'olduser').hub).toBe(hub.baseUrl);
+    expect(identityOf(home, 'olduser').refresh_token).toBe('legacy-refresh');
+    expect(identityOf(home, 'tester')).toBeTruthy();
+    expect(currentOf(home)).toBe('tester'); // 旧迁移不抢当前身份
+    expect(hub.registrations).toHaveLength(before + 1); // 登记照常一条（新登录自己的）
+
+    // 过期的旧文件：登录后旧文件没了、没有多出身份
+    const home2 = freshHome(hub.baseUrl);
+    fs.writeFileSync(
+      path.join(home2, 'practi.auth.json'),
+      JSON.stringify({
+        schema: 1,
+        client_id: 'legacy-client-2007',
+        resource: `${hub.baseUrl}/cli`,
+        scope: SCOPES,
+        access_token: 'stale-access',
+        refresh_token: 'stale-refresh',
+        expires_at: Date.now() - 1_000,
+      }),
+    );
+    const rs2 = await driveLogin(home2);
+    expect(rs2.code).toBe(0);
+    expect(fs.existsSync(path.join(home2, 'practi.auth.json'))).toBe(false);
+    expect(accountsOf(home2)).toEqual(['tester']);
+    expect(currentOf(home2)).toBe('tester');
   });
 
-  it('两个 remote 各自登记互不影响：换 hub 各记各的，切回复用旧登记', async () => {
-    const hubB = await createMockHub();
-    extraServers.push(hubB.server);
-    const home = await freshHome(hub.baseUrl); // remote set 会剥尾部斜杠，两个 remote 必须真不同源
-    const beforeA = hub.registrations.length;
-    const beforeB = hubB.registrations.length;
+  it('--no-open：stdout 打授权地址时只有 { authorize_url } 一个 JSON', async () => {
+    const home = freshHome(hub.baseUrl);
+    const rs = await driveLogin(home);
+    const values = jsonValues(rs.stdout); // 混进任何非 JSON 文本都会抛
+    expect(values).toHaveLength(2);
+    expect(Object.keys(values[0])).toEqual(['authorize_url']);
+    expect(typeof values[0].authorize_url).toBe('string');
+  });
 
-    const first = await driveLogin(home);
-    expect(first.code).toBe(0);
-    const cidA = hub.registrations[beforeA];
+  it('logout --as <账号>：只删那一个身份文件，另一个账号照常能用', async () => {
+    const home = freshHome(hub.baseUrl);
+    hub.accounts = ['liz', 'amy'];
+    hub.accountCursor = 0;
+    await driveLogin(home); // liz
+    await driveLogin(home); // amy（当前）
 
-    expect((await pop(home, ['remote', 'set', hubB.baseUrl])).code).toBe(0); // 换 hub 清凭据，登记不动
-    const second = await driveLogin(home);
-    expect(second.code).toBe(0);
-    expect(hubB.registrations).toHaveLength(beforeB + 1);
-    const cidB = hubB.registrations[beforeB];
-    expect(hub.registrations).toHaveLength(beforeA + 1); // A 的登记没动
+    const out = await pop(home, ['logout', '--as', 'liz']);
+    expect(out.code).toBe(0);
+    expect(json(out.stdout)).toEqual({ logged_out: 'liz' });
+    expect(fs.existsSync(identityPathOf(home, 'liz'))).toBe(false);
+    expect(fs.existsSync(identityPathOf(home, 'amy'))).toBe(true);
 
-    expect((await pop(home, ['remote', 'set', hub.baseUrl])).code).toBe(0);
-    const third = await driveLogin(home);
-    expect(third.code).toBe(0);
-    expect(hub.registrations).toHaveLength(beforeA + 1); // 切回复用 A 的旧登记，不重登
-    expect(hubB.registrations).toHaveLength(beforeB + 1);
-    expect(new URL(third.authorizeUrl).searchParams.get('client_id')).toBe(cidA);
-    expect(credsOf(home).client_id).toBe(cidA);
-
-    const reg = registryOf(home);
-    expect(Object.keys(reg.clients).sort()).toEqual([hub.baseUrl, hubB.baseUrl].sort());
-    expect(reg.clients[hub.baseUrl].client_id).toBe(cidA);
-    expect(reg.clients[hubB.baseUrl].client_id).toBe(cidB);
+    const me = await pop(home, ['me']);
+    expect(me.code).toBe(0);
+    expect(json(me.stdout).identity.username).toBe('amy');
+    expect(json(me.stdout).account.username).toBe('amy');
   });
 });

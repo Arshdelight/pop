@@ -8,7 +8,8 @@ import {
 } from '@arshdelight/pop-sdk';
 import { openPool, resolveRepo } from '../practice.js';
 import { renderSteps, viewHeader, shortHash } from '../render.js';
-import { defaultDataDir, remoteUrl } from '../state.js';
+import { defaultDataDir } from '../state.js';
+import { hubUrl } from '../cli/hub.js';
 import { fetchDirectInstance, fetchDirectRevision, normalizeHashRef } from '../client.js';
 import { parseCloneRef } from './clone.js';
 
@@ -73,7 +74,7 @@ async function showRemote(opts: ShowOpts): Promise<number> {
     return 1;
   }
   const dataDir = opts.dataDir ?? defaultDataDir();
-  const remote = remoteUrl(dataDir);
+  const remote = hubUrl();
   const view = await fetchDirectInstance(dataDir, remote, parsed.owner, parsed.name, parsed.seq, parsed.branch);
 
   // 定位要显示的修订：--rev（vN / 完整哈希 / 前缀）或支头

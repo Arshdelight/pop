@@ -2,7 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { freePort, init, pop, runIn, tempDataDir } from './helpers.js';
+import { freePort, init, pop, runIn, tempDataDir, useHubUrl, restoreHubUrl } from './helpers.js';
 
 /**
  * 用户行为面命令组（2026-11-19，practi 从工具面补齐 hub 用户行为）：
@@ -33,8 +33,7 @@ async function readBody(req: http.IncomingMessage): Promise<string> {
 async function hubHome(): Promise<string> {
   const dir = tempDataDir();
   await init(dir);
-  const rs = await pop(dir, ['remote', 'set', baseUrl]);
-  if (rs.code !== 0) throw new Error(`remote set failed: ${rs.stderr}`);
+  useHubUrl(baseUrl);
   fs.writeFileSync(
     path.join(dir, 'practi.auth.json'),
     JSON.stringify({
@@ -111,6 +110,7 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
+  restoreHubUrl();
   server.close();
 });
 

@@ -1,5 +1,6 @@
 import { authedFetch, hubRefPath, parseAnonymousRef } from '../client.js';
-import { defaultDataDir, remoteUrl } from '../state.js';
+import { defaultDataDir } from '../state.js';
+import { hubUrl } from '../cli/hub.js';
 
 export interface VisibilityOpts {
   dataDir?: string;
@@ -20,7 +21,7 @@ const USAGE = 'usage: practi visibility <owner>/<name> public|private|anonymous'
  */
 export async function runVisibility(opts: VisibilityOpts): Promise<number> {
   const dir = opts.dataDir ?? defaultDataDir();
-  const remote = remoteUrl(dir);
+  const remote = hubUrl();
   const target = opts.positional[0];
   const mode = opts.positional[1];
   if (!target || !/^[^/]+\/[^/]+$/.test(target) || (mode !== 'public' && mode !== 'private' && mode !== 'anonymous')) {
@@ -36,7 +37,6 @@ export async function runVisibility(opts: VisibilityOpts): Promise<number> {
   const visibility = mode === 'public' ? 'PUBLIC' : mode === 'private' ? 'PRIVATE' : 'ANONYMOUS';
   const res = await authedFetch(
     dir,
-    remote,
     `/api/v1/instances/${hubRefPath(owner, name)}`,
     {
       method: 'PATCH',

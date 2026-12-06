@@ -1,6 +1,7 @@
 import { resolveRepo } from '../practice.js';
 import { shortHash } from '../render.js';
-import { defaultDataDir, remoteUrl } from '../state.js';
+import { defaultDataDir } from '../state.js';
+import { hubUrl } from '../cli/hub.js';
 import { fetchDirectInstance } from '../client.js';
 import { parseCloneRef } from './clone.js';
 
@@ -81,7 +82,7 @@ async function logRemote(opts: LogOpts): Promise<number> {
     return 1;
   }
   const dataDir = opts.dataDir ?? defaultDataDir();
-  const remote = remoteUrl(dataDir);
+  const remote = hubUrl();
   const view = await fetchDirectInstance(dataDir, remote, parsed.owner, parsed.name, parsed.seq, parsed.branch);
   const address = view.ref;
   const rows = view.revisions;

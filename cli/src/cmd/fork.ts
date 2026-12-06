@@ -1,5 +1,6 @@
 import { forkInstanceOnHub, HubApiError, type ForkResult } from '../client.js';
-import { defaultDataDir, remoteUrl } from '../state.js';
+import { defaultDataDir } from '../state.js';
+import { hubUrl } from '../cli/hub.js';
 import { cloneRefString, parseCloneRef, runClone } from './clone.js';
 
 export interface ForkOpts {
@@ -39,7 +40,7 @@ export async function runFork(opts: ForkOpts): Promise<number> {
   const { owner, name } = parsed;
   const src = cloneRefString(parsed);
   const dataDir = opts.dataDir ?? defaultDataDir();
-  const remote = remoteUrl(dataDir);
+  const remote = hubUrl();
   const body: { name?: string; visibility?: 'PRIVATE' | 'PUBLIC'; mirror?: boolean } = {};
   if (opts.name !== undefined) body.name = opts.name;
   if (opts.makePrivate === true) body.visibility = 'PRIVATE';

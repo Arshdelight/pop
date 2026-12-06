@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parseDocument } from '@arshdelight/pop-sdk';
-import { freePort, init, pop, tempDataDir } from './helpers.js';
+import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl } from './helpers.js';
 
 /**
  * fork 与 set 的镜像/讨论开关（mock hub 集成，2026-11-29）：
@@ -307,6 +307,7 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
+  restoreHubUrl();
   server.close();
 });
 
@@ -314,8 +315,7 @@ afterAll(() => {
 async function hubHome(anonymous = false): Promise<string> {
   const dir = tempDataDir();
   await init(dir);
-  const rs = await pop(dir, ['remote', 'set', baseUrl]);
-  if (rs.code !== 0) throw new Error(`remote set failed: ${rs.stderr}`);
+  useHubUrl(baseUrl);
   if (!anonymous) {
     fs.writeFileSync(
       path.join(dir, 'practi.auth.json'),
@@ -411,13 +411,14 @@ describe('practi fork：POST /forks 的请求体与输出', () => {
     expect(missing.stderr).not.toMatch(/private/);
   });
 
-  it('未登录（配置家只有 remote）：退出 1，stderr 提 not logged in', async () => {
+  it('未登录：退出 2，JSON 错误 E_NOT_LOGGED_IN（身份解析在联网之前）', async () => {
     resetHub();
     seedUpstream();
     const anon = await hubHome(true);
     const r = await pop(anon, ['fork', 'alice/deploy']);
-    expect(r.code).toBe(1);
-    expect(r.stderr).toMatch(/not logged in/);
+    expect(r.code).toBe(2);
+    expect(json(r.stdout).error.code).toBe('E_NOT_LOGGED_IN');
+    expect(json(r.stdout).error.message).toMatch(/not logged in/);
   });
 
   it('fork 匿名上游（三段地址）：请求路径三段、forked 行用 forked_from.ref 的匿名 ref', async () => {

@@ -1,5 +1,6 @@
 import { authedFetch } from '../client.js';
-import { defaultDataDir, remoteUrl } from '../state.js';
+import { defaultDataDir } from '../state.js';
+import { hubUrl } from '../cli/hub.js';
 
 export interface NotificationRow {
   id: string;
@@ -55,7 +56,7 @@ export function normalizeDateBound(value: string, edge: 'since' | 'until'): stri
  */
 export async function runNotifications(opts: NotificationsOpts): Promise<number> {
   const dataDir = opts.dataDir ?? defaultDataDir();
-  const remote = remoteUrl(dataDir);
+  const remote = hubUrl();
 
   let since: string | null | undefined;
   let until: string | null | undefined;
@@ -80,7 +81,7 @@ export async function runNotifications(opts: NotificationsOpts): Promise<number>
   if (until) params.set('until', until);
   const qs = params.toString();
 
-  const res = await authedFetch(dataDir, remote, `/api/v1/notifications${qs ? `?${qs}` : ''}`);
+  const res = await authedFetch(dataDir, `/api/v1/notifications${qs ? `?${qs}` : ''}`);
   if (!res.ok) {
     const body = (await res.json()) as { error?: string; code?: string };
     console.error(`error: hub returned HTTP ${res.status}${body.code ? ` (${body.code})` : ''} — ${body.error ?? 'failed to list notifications'}`);

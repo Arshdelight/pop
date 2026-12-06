@@ -5,11 +5,13 @@ import { printVersion } from './builtin.js';
 import { printCommandHelp, printGeneralHelp } from './help.js';
 import { RetiredError, UsageError } from './errors.js';
 import { hint } from './output.js';
+import { selectIdentity } from './identity.js';
 import type { CommandArgs, CommandSpec } from './command.js';
 
 /** 公共选项：任何命令都可带；条目里不要重复写 */
 const COMMON = {
   'data-dir': { type: 'string' as const },
+  as: { type: 'string' as const },
   help: { type: 'boolean' as const, short: 'h' },
 };
 
@@ -114,5 +116,7 @@ export async function dispatch(rawArgv: string[]): Promise<number> {
     // 父命令没带子命令名已在上面拦下，这里只是类型收窄的兜底
     throw new UsageError(`${path} needs a subcommand`, entry.usage?.[0]);
   }
+  // 身份选型：--as 记下（一次进程只跑一条命令，进程级一份就够）；PRACTI_TOKEN 在 resolveIdentity 里优先
+  selectIdentity({ as: typeof values['as'] === 'string' ? values['as'] : undefined });
   return await spec.run({ values, positionals, path });
 }

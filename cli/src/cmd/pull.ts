@@ -1,4 +1,5 @@
-import { defaultDataDir, remoteUrl } from '../state.js';
+import { defaultDataDir } from '../state.js';
+import { hubUrl } from '../cli/hub.js';
 import { fetchRemoteDoc } from '../client.js';
 import { fetchInstanceChain } from '../sync.js';
 import { dirtyGuardMessage, isDirty, openPool, resolveRepo, saveChain, writeWorkingFile } from '../practice.js';
@@ -19,7 +20,7 @@ export interface PullOpts {
  */
 export async function runPull(opts: PullOpts): Promise<number> {
   const dataDir = opts.dataDir ?? defaultDataDir();
-  const remote = remoteUrl(dataDir);
+  const remote = hubUrl();
   const repo = resolveRepo({ dir: opts.dir, verb: 'pull' });
   if (repo === null) return 1;
   const chain = repo.chain;

@@ -13,8 +13,9 @@ import {
   type CollectionListItem,
   type CollectionView,
 } from '../client.js';
-import { loadCredentials } from '../credentials.js';
-import { defaultDataDir, remoteUrl } from '../state.js';
+import { hasIdentity, resolveIdentity } from '../cli/identity.js';
+import { defaultDataDir } from '../state.js';
+import { hubUrl } from '../cli/hub.js';
 
 /**
  * practi collection：实践集（hub v0.2.32 起）的 CLI 面。实践集是登录者自建的有序清单，
@@ -202,7 +203,7 @@ async function writeCollection(
   body: Record<string, unknown> | undefined,
   ctx: WriteContext
 ): Promise<{ ok: true; body: Record<string, unknown> } | { ok: false }> {
-  const res = await authedFetch(dataDir, remote, path, {
+  const res = await authedFetch(dataDir, path, {
     method,
     ...(body !== undefined
       ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
@@ -259,7 +260,7 @@ function jsonItem(it: CollectionItem): Record<string, unknown> {
 
 export async function runCollection(opts: CollectionOpts): Promise<number> {
   const dataDir = opts.dataDir ?? defaultDataDir();
-  const remote = remoteUrl(dataDir);
+  const remote = hubUrl();
   const positional = opts.positional;
   try {
     switch (opts.action) {
@@ -466,12 +467,14 @@ export async function runCollection(opts: CollectionOpts): Promise<number> {
           console.error('error: not a collection address — `practi collection <sub> <[owner/]name>`');
           return 1;
         }
-        const creds = loadCredentials(dataDir);
-        if (!creds) {
+        if (!hasIdentity(dataDir)) {
           console.error('error: not logged in — run `practi login` first');
           return 1;
         }
-        if (!(creds.scope ?? '').split(/\s+/).includes('practice:delete')) {
+        const who = resolveIdentity(dataDir);
+        const grantedScope =
+          (who.identity && who.identity.kind === 'oauth' ? who.identity.scope : who.legacy?.scope) ?? '';
+        if (!grantedScope.split(/\s+/).includes('practice:delete')) {
           console.error("error: this login has no `practice:delete` scope — run `practi login --reauth` and tick the delete scope");
           return 1;
         }

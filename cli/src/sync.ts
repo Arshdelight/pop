@@ -25,7 +25,6 @@ export async function fetchInstanceChain(
   const q = branch !== undefined ? `?branch=${encodeURIComponent(branch)}` : '';
   const res = await authedFetch(
     dataDir,
-    remote,
     `/api/v1/instances/${hubRefPath(owner, name, seq)}${q}`
   );
   const body = (await res.json().catch(() => ({}))) as {

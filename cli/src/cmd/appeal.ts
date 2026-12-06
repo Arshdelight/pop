@@ -1,5 +1,6 @@
 import { authedFetch, hubRefPath, normalizeHashRef } from '../client.js';
-import { defaultDataDir, remoteUrl } from '../state.js';
+import { defaultDataDir } from '../state.js';
+import { hubUrl } from '../cli/hub.js';
 
 interface AppealItem {
   id: string;
@@ -29,7 +30,7 @@ const USAGE_LINES = [
 
 export async function runAppeal(opts: AppealOpts): Promise<number> {
   const dir = opts.dataDir ?? defaultDataDir();
-  const remote = remoteUrl(dir);
+  const remote = hubUrl();
   const target = opts.positional[0];
   if (!target || !/^[^/]+\/[^/]+$/.test(target)) {
     console.error(USAGE_LINES.join('\n'));
@@ -49,7 +50,7 @@ export async function runAppeal(opts: AppealOpts): Promise<number> {
       console.error('error: --reason is required — say what the machine got wrong and why (≤2000 chars)');
       return 1;
     }
-    const res = await authedFetch(dir, remote, path, {
+    const res = await authedFetch(dir, path, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ rootHash: root, reason }),
@@ -74,7 +75,7 @@ export async function runAppeal(opts: AppealOpts): Promise<number> {
   }
 
   if (opts.action === 'list') {
-    const res = await authedFetch(dir, remote, path);
+    const res = await authedFetch(dir, path);
     const body = (await res.json().catch(() => ({}) as Record<string, unknown>)) as {
       items?: AppealItem[];
       head?: { review_result?: string | null } | null;

@@ -1,5 +1,6 @@
 import { exportSubtree, resolveNodeRef, createFromDoc, readBlob } from '@arshdelight/pop-sdk';
-import { defaultDataDir, loadState, remoteUrl, type State } from '../state.js';
+import { defaultDataDir } from '../state.js';
+import { hubUrl } from '../cli/hub.js';
 import { authedFetch, collectAttachmentHashes, hubRefPath, uploadBlob, blobOnHub } from '../client.js';
 import { mirrorStoppedNote } from './fork.js';
 import { shortHash } from '../render.js';
@@ -87,8 +88,8 @@ async function ensureRemoteBlobs(
 /** 实例在 hub 侧不存在时创建（首次 push 诞生），回填 owner。
  *  幂等：hub 已有同名实例（换机器重推/上次创建后中断）→ owner=登录账号（实例名
  *  归属于本人命名空间）。 */
-async function ensureHubInstance(repo: Repo, dataDir: string, remote: string, state: State): Promise<string | null> {
-  const res = await authedFetch(dataDir, remote, '/api/v1/instances', {
+async function ensureHubInstance(repo: Repo, dataDir: string, remote: string): Promise<string | null> {
+  const res = await authedFetch(dataDir, '/api/v1/instances', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ name: repo.chain.name, visibility: 'PRIVATE' }),
@@ -105,7 +106,7 @@ async function ensureHubInstance(repo: Repo, dataDir: string, remote: string, st
   }
   // 已有同名实例（E_DUPLICATE）→ 归属本人：owner=登录账号
   if (res.status === 409 || body.code === 'E_DUPLICATE') {
-    const me = await authedFetch(dataDir, remote, '/api/auth/me');
+    const me = await authedFetch(dataDir, '/api/auth/me');
     const meBody = (await me.json().catch(() => ({}))) as { username?: unknown };
     if (me.ok && typeof meBody.username === 'string' && meBody.username !== '') {
       repo.chain.owner = meBody.username;
@@ -140,10 +141,9 @@ export async function pushRepo(
   repo: Repo,
   opts: { dataDir: string; remote: string; force?: boolean; verbose?: boolean }
 ): Promise<number> {
-  const state = loadState(opts.dataDir);
   // 首推：hub 无此实例 → 创建（owner 回填；publish/push 共用的诞生门）
   if (repo.chain.owner === null) {
-    const owner = await ensureHubInstance(repo, opts.dataDir, opts.remote, state);
+    const owner = await ensureHubInstance(repo, opts.dataDir, opts.remote);
     if (owner === null) return 1;
     saveChain(repo);
     console.log(`created on the hub: ${owner}/${repo.chain.name}  (PRIVATE)`);
@@ -156,10 +156,10 @@ export async function pushRepo(
 
   // 远端链视图（对账基准）。本地新建的支 hub 侧还没有支行，视图对显式未知支名
   // 诚实 404（E_BRANCH_NOT_FOUND）——分支先在本地诞生（本地链权威），据此建支后重取。
-  let viewRes = await authedFetch(opts.dataDir, opts.remote, `${base}?branch=${encodeURIComponent(branch)}`);
+  let viewRes = await authedFetch(opts.dataDir, `${base}?branch=${encodeURIComponent(branch)}`);
   let view = (await viewRes.json().catch(() => ({}))) as Record<string, unknown>;
   if (!viewRes.ok && view.code === 'E_BRANCH_NOT_FOUND') {
-    const mk = await authedFetch(opts.dataDir, opts.remote, `${base}/branches`, {
+    const mk = await authedFetch(opts.dataDir, `${base}/branches`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ name: branch }),
@@ -170,7 +170,7 @@ export async function pushRepo(
       return 1;
     }
     if (opts.verbose) console.log(`  branch created on the hub: ${branch}`);
-    viewRes = await authedFetch(opts.dataDir, opts.remote, `${base}?branch=${encodeURIComponent(branch)}`);
+    viewRes = await authedFetch(opts.dataDir, `${base}?branch=${encodeURIComponent(branch)}`);
     view = (await viewRes.json().catch(() => ({}))) as Record<string, unknown>;
   }
   if (!viewRes.ok) {
@@ -240,7 +240,7 @@ export async function pushRepo(
       return 1;
     }
     const post = () =>
-      authedFetch(opts.dataDir, opts.remote, `${base}/branches/${encodeURIComponent(branch)}/revisions`, {
+      authedFetch(opts.dataDir, `${base}/branches/${encodeURIComponent(branch)}/revisions`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(
@@ -333,7 +333,7 @@ async function forcePush(
       return 1;
     }
   }
-  const res = await authedFetch(ctx.dataDir, ctx.remote, `${ctx.base}/branches/${encodeURIComponent(ctx.branch)}/revisions?force=1`, {
+  const res = await authedFetch(ctx.dataDir, `${ctx.base}/branches/${encodeURIComponent(ctx.branch)}/revisions?force=1`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ commits, documents, branches }),
@@ -372,5 +372,5 @@ export async function runPush(opts: PushOpts): Promise<number> {
     console.error(`error: practice "${repo.chain.name}" has no revisions yet — write the working file and \`practi commit -m "..."\` first`);
     return 1;
   }
-  return pushRepo(repo, { dataDir, remote: remoteUrl(dataDir), force: opts.force, verbose: true });
+  return pushRepo(repo, { dataDir, remote: hubUrl(), force: opts.force, verbose: true });
 }

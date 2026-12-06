@@ -2,7 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { freePort, init, pop, tempDataDir } from './helpers.js';
+import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl } from './helpers.js';
 
 /**
  * practi notifications（2026-11-18）：hub 信箱查询（最近 N / since-until 时间窗 / --json）。
@@ -50,6 +50,7 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
+  restoreHubUrl();
   server.close();
 });
 
@@ -57,8 +58,7 @@ afterAll(() => {
 async function hubHome(): Promise<string> {
   const dir = tempDataDir();
   await init(dir);
-  const rs = await pop(dir, ['remote', 'set', baseUrl]);
-  if (rs.code !== 0) throw new Error(`remote set failed: ${rs.stderr}`);
+  useHubUrl(baseUrl);
   fs.writeFileSync(
     path.join(dir, 'practi.auth.json'),
     JSON.stringify({
@@ -132,13 +132,12 @@ describe('practi notifications：hub 信箱查询', () => {
     expect(bad.code).toBe(1);
     expect(bad.stderr).toMatch(/invalid --since/);
 
-    // 2026-11-27 起未配置 remote 回落默认 https://practihub.com：authedFetch 的凭据
-    // 检查在联网之前（requireCredentials 先抛），裸配置家 + 无凭据在这里就被拦下
+    // 2026-12-06 起未登录是 NotLoggedInError（JSON 错误、退出码 2）：身份解析在联网之前，
+    // 裸配置家 + 无凭据在这里就被拦下，绝不真的去连 practihub.com
     const bare = tempDataDir();
     await init(bare);
     const noRemote = await pop(bare, ['notifications']);
-    expect(noRemote.code).toBe(1);
-    expect(noRemote.stderr).toMatch(/not logged in/);
-    expect(noRemote.stderr).not.toMatch(/no remote configured/);
+    expect(noRemote.code).toBe(2);
+    expect(json(noRemote.stdout).error.code).toBe('E_NOT_LOGGED_IN');
   });
 });

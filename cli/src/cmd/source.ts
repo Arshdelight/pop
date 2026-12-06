@@ -1,5 +1,6 @@
 import { fetchPopSource, HubApiError, normalizeHashRef } from '../client.js';
-import { defaultDataDir, remoteUrl } from '../state.js';
+import { defaultDataDir } from '../state.js';
+import { hubUrl } from '../cli/hub.js';
 
 export interface SourceOpts {
   dataDir?: string;
@@ -22,7 +23,7 @@ export async function runSource(opts: SourceOpts): Promise<number> {
     return 1;
   }
   const dataDir = opts.dataDir ?? defaultDataDir();
-  const remote = remoteUrl(dataDir);
+  const remote = hubUrl();
   let body: { hash: string; source: { ref: string; owner: string; name: string; published_at: string | null } | null };
   try {
     body = await fetchPopSource(dataDir, remote, hash);
