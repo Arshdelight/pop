@@ -1,0 +1,132 @@
+import { describe, expect, it } from 'vitest';
+import { COMMANDS } from '../src/cli/table.js';
+import { init, json, pop, tempDataDir } from './helpers.js';
+
+/**
+ * 骨架面（2026-12-06）：命令表 ⇄ 总表 ⇄ 两级帮助 ⇄ 用法错退出 64。
+ * 全部 spawn 真 CLI 子进程，断言 { code, stdout, stderr }；测试不联网。
+ */
+
+describe('practi dispatch: 命令表、帮助、用法错', () => {
+  it('总表不漏命令：每条（含子命令）都能在 `practi --help` 里找到', async () => {
+    const r = await pop(tempDataDir(), ['--help']);
+    expect(r.code).toBe(0);
+    for (const entry of COMMANDS) {
+      if (entry.retiredPointer !== undefined) continue; // 退役命令不上总表
+      const specs = entry.subcommands ?? [entry];
+      for (const spec of specs) {
+        expect(r.stdout, spec.name).toContain(`practi ${spec.usage?.[0]}`);
+      }
+    }
+  });
+
+  it('每条有 run 的命令（含子命令）都能 --help：退出 0、首行是 usage、带 summary', async () => {
+    for (const entry of COMMANDS) {
+      if (entry.retiredPointer !== undefined || entry.subcommands) continue;
+      // version 被 --version 捷径截走（practi version --help 印的是版本，见 basics）
+      if (entry.run === undefined || entry.name === 'version') continue;
+      const r = await pop(tempDataDir(), [entry.name, '--help']);
+      expect(r.code, entry.name).toBe(0);
+      expect(r.stdout.split('\n')[0], entry.name).toMatch(/^usage: practi /);
+      expect(r.stdout, entry.name).toContain(entry.summary!);
+    }
+  });
+
+  it('带子命令的父命令 --help：退出 0，列出每个子命令的 usage 与 summary', async () => {
+    for (const entry of COMMANDS) {
+      if (!entry.subcommands) continue;
+      const r = await pop(tempDataDir(), [entry.name, '--help']);
+      expect(r.code, entry.name).toBe(0);
+      expect(r.stdout, entry.name).toContain(entry.summary!);
+      for (const sub of entry.subcommands) {
+        expect(r.stdout, `${entry.name} ${sub.name}`).toContain(`practi ${sub.usage?.[0]}`);
+        expect(r.stdout, `${entry.name} ${sub.name}`).toContain(sub.summary!);
+      }
+    }
+  });
+
+  it('`practi help collection add` 与 `practi collection add --help` 输出一致', async () => {
+    const dir = tempDataDir();
+    await init(dir);
+    const viaHelp = await pop(dir, ['help', 'collection', 'add']);
+    const viaFlag = await pop(dir, ['collection', 'add', '--help']);
+    expect(viaHelp.code).toBe(0);
+    expect(viaFlag.code).toBe(0);
+    expect(viaHelp.stdout).toBe(viaFlag.stdout);
+    expect(viaHelp.stdout).toContain('usage: practi collection add');
+  });
+
+  it('`practi collection` 不带子命令 → 64，message 列出全部子命令名', async () => {
+    const r = await pop(tempDataDir(), ['collection']);
+    expect(r.code).toBe(64);
+    const parsed = json(r.stdout);
+    expect(parsed.error.code).toBe('E_USAGE');
+    expect(parsed.error.message).toContain('collection needs a subcommand');
+    for (const name of ['ls', 'new', 'show', 'set', 'delete', 'add', 'remove', 'move']) {
+      expect(parsed.error.message, name).toContain(name);
+    }
+    expect(parsed.error.usage).toBe('practi collection <subcommand>');
+  });
+
+  it('未知子命令 → 64，message 带完整路径', async () => {
+    const r = await pop(tempDataDir(), ['collection', 'bogus']);
+    expect(r.code).toBe(64);
+    const parsed = json(r.stdout);
+    expect(parsed.error.code).toBe('E_USAGE');
+    expect(parsed.error.message).toContain('unknown subcommand: collection bogus');
+  });
+
+  it('缺位置参数 → 64，error.usage 指向正确写法', async () => {
+    const r = await pop(tempDataDir(), ['set']);
+    expect(r.code).toBe(64);
+    const parsed = json(r.stdout);
+    expect(parsed.error.code).toBe('E_USAGE');
+    expect(parsed.error.usage.startsWith('practi set <owner>/<name>'), parsed.error.usage).toBe(true);
+  });
+
+  it('不认识的选项、选项缺值 → 64', async () => {
+    const unknownOption = await pop(tempDataDir(), ['ls', '--bogus']);
+    expect(unknownOption.code).toBe(64);
+    expect(json(unknownOption.stdout).error.code).toBe('E_USAGE');
+
+    const missingValue = await pop(tempDataDir(), ['commit', '-m']);
+    expect(missingValue.code).toBe(64);
+    expect(json(missingValue.stdout).error.code).toBe('E_USAGE');
+  });
+
+  it('用法错只在 stdout 给 JSON，stderr 顶多一行指路', async () => {
+    const cases: string[][] = [
+      ['set'],
+      ['ls', '--bogus'],
+      ['commit', '-m'],
+      ['collection'],
+      ['collection', 'bogus'],
+      ['show'],
+      ['frobnicate'],
+    ];
+    for (const args of cases) {
+      const r = await pop(tempDataDir(), args);
+      expect(r.code, args.join(' ')).toBe(64);
+      expect(() => json(r.stdout), args.join(' ')).not.toThrow();
+      const clean =
+        r.stderr === '' || r.stderr === 'run `practi --help` to list commands\n';
+      expect(clean, `${args.join(' ')} → stderr: ${JSON.stringify(r.stderr)}`).toBe(true);
+    }
+  });
+
+  it('commit 的两道前置闸 → 64，error.code 是 E_USAGE，带 usage', async () => {
+    const bare = await pop(tempDataDir(), ['commit', 'no-slash']);
+    expect(bare.code).toBe(64);
+    const bareBody = json(bare.stdout);
+    expect(bareBody.error.code).toBe('E_USAGE');
+    expect(bareBody.error.message).toContain('takes no arguments');
+    expect(bareBody.error.usage).toMatch(/^practi commit /);
+
+    const noFile = await pop(tempDataDir(), ['commit', 'tester/missing', '-m', 'x']);
+    expect(noFile.code).toBe(64);
+    const noFileBody = json(noFile.stdout);
+    expect(noFileBody.error.code).toBe('E_USAGE');
+    expect(noFileBody.error.message).toContain('--file');
+    expect(noFileBody.error.usage).toMatch(/^practi commit /);
+  });
+});

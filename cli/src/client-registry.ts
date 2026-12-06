@@ -4,7 +4,8 @@ import path from 'node:path';
 /**
  * 已登记 OAuth client 的本地账本（practi.client.json）：DCR 登记一次就按 remote 记住
  * client_id，之后的 login 复用，不再每次登录都往 hub 新增一条登记。
- * 登记是这台机器的资产，不属于某次会话——logout 只删凭据（practi.auth.json），不动这里；
+ * 登记是这台机器的资产，不属于某次会话——logout 只删身份文件（accounts/<账号名>.json
+ * 或旧的单文件凭据），不动这里；
  * 只有 hub 确认不再认这条登记（client-info 404 "Client not found"）才丢弃。
  * 文件读不到或解析失败一律当作没有登记（不抛错）。
  */
@@ -43,7 +44,7 @@ export function loadRegisteredClientId(dataDir: string, remote: string): string 
   return typeof entry?.client_id === 'string' && entry.client_id !== '' ? entry.client_id : null;
 }
 
-/** 记下一条登记（写法照 saveCredentials：目录不存在就建；同 remote 覆盖旧条目） */
+/** 记下一条登记（目录不存在就建；同 remote 覆盖旧条目） */
 export function saveRegisteredClientId(dataDir: string, remote: string, clientId: string): void {
   const reg = readRegistry(dataDir) ?? { schema: 1, clients: {} };
   reg.clients[remote] = { client_id: clientId, registered_at: new Date().toISOString() };

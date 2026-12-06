@@ -46,7 +46,7 @@ function asRecord(v: unknown): Record<string, unknown> | null {
   return typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
 }
 
-/** 读取并消毒：文件缺失/损坏/条目坏一律降级（与 loadState 同一口径），逐条过滤不致命 */
+/** 读取并消毒：文件缺失/损坏/条目坏一律降级（坏文件当没有），逐条过滤不致命 */
 export function loadNotes(dataDir: string): NotesFile {
   const empty: NotesFile = { schema: 1, notes: [] };
   let raw: string;

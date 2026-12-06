@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { chainOf, init, runIn, sha256, tempDataDir, writeDoc, workingFile } from './helpers.js';
+import { chainOf, init, json, runIn, sha256, tempDataDir, writeDoc, workingFile } from './helpers.js';
 
 const SEED = { name: 'Seed practice', description: 'holds the pool for attachments', content: 'A body long enough to stand as the first revision.' };
 
@@ -15,10 +15,17 @@ async function setup(): Promise<{ home: string; parent: string; repo: string }> 
   return { home, parent, repo: path.join(parent, 'my-practice') };
 }
 
+/** blob add 的输出：条目 + storage（stdout 单一 JSON 值） */
+interface BlobOut {
+  name: string;
+  hash: string;
+  mime: string;
+  size: number;
+  storage: 'local' | 'hub';
+}
+
 function storedHash(stdout: string): string {
-  const m = stdout.match(/^stored:  (sha256:[0-9a-f]{64})/m);
-  if (!m) throw new Error(`expected a "stored:" line:\n${stdout}`);
-  return m[1];
+  return (JSON.parse(stdout) as BlobOut).hash;
 }
 
 function blobFile(repo: string, hash: string): string {
@@ -27,7 +34,7 @@ function blobFile(repo: string, hash: string): string {
 }
 
 describe('practi blob add: stage an attachment into the instance blob channel', () => {
-  it('stores the bytes under .practi/blobs/<2hex>/<64hex> and emits the paste-ready entry', async () => {
+  it('stores the bytes under .practi/blobs/<2hex>/<64hex> and emits the paste-ready entry (storage: local)', async () => {
     const { home, parent, repo } = await setup();
 
     const bytes = Buffer.from('fake png bytes for practi integration tests');
@@ -37,15 +44,12 @@ describe('practi blob add: stage an attachment into the instance blob channel', 
     const r = await runIn(repo, home, ['blob', 'add', file]);
     expect(r.code).toBe(0);
 
-    const hash = storedHash(r.stdout);
-    expect(hash).toBe(sha256(bytes));
-
-    // the emitted entry is what an author pastes into the document's attachments
-    const entry = JSON.parse(r.stdout.match(/\{[^{}]*\}/s)![0]);
-    expect(entry).toEqual({ name: 'fig.png', hash, mime: 'image/png', size: bytes.length });
+    const entry = json(r.stdout) as BlobOut;
+    expect(entry).toEqual({ name: 'fig.png', hash: sha256(bytes), mime: 'image/png', size: bytes.length, storage: 'local' });
+    expect(r.stderr).toContain('paste this object into an action'); // 粘贴指引走 stderr
 
     // content-addressed layout inside the instance: .practi/blobs/<first 2 hex>/<64 hex>, bytes intact
-    const stored = blobFile(repo, hash);
+    const stored = blobFile(repo, entry.hash);
     expect(fs.existsSync(stored)).toBe(true);
     expect(fs.readFileSync(stored).equals(bytes)).toBe(true);
   });
@@ -58,8 +62,7 @@ describe('practi blob add: stage an attachment into the instance blob channel', 
 
     const r = await runIn(repo, home, ['blob', 'add', file, '--name', 'result-set.json']);
     expect(r.code).toBe(0);
-    const entry = JSON.parse(r.stdout.match(/\{[^{}]*\}/s)![0]);
-    expect(entry.name).toBe('result-set.json');
+    expect((json(r.stdout) as BlobOut).name).toBe('result-set.json');
   });
 });
 
@@ -71,25 +74,26 @@ describe('attachment pointers validate against the instance blob channel', () =>
     const file = path.join(parent, 'fig.png');
     fs.writeFileSync(file, bytes);
     const staged = await runIn(repo, home, ['blob', 'add', file]);
-    const entry = JSON.parse(staged.stdout.match(/\{[^{}]*\}/s)![0]);
+    const entry = json(staged.stdout) as BlobOut;
+    const { storage: _storage, ...pointer } = entry;
 
     // the blob is already in this instance's pool → the commit passes validation
     const doc = {
       name: 'Annotated step',
       content: 'See ![the figure](fig.png).',
-      attachments: [entry],
+      attachments: [pointer],
     };
     fs.writeFileSync(workingFile(repo), JSON.stringify(doc, null, 2) + '\n', 'utf8');
     const c = await runIn(repo, home, ['commit', '-m', 'attach the figure']);
     expect(c.code, `stdout=${c.stdout} stderr=${c.stderr}`).toBe(0);
     const head = chainOf(repo).branches.main!;
 
-    // show renders the attachment with its hash (existence + hash + size checked at commit-time)
+    // show 的视图带着附件清单（existence + hash + size checked at commit-time）
     const show = await runIn(repo, home, ['show', head]);
     expect(show.code).toBe(0);
-    expect(show.stdout).toContain('attachments:');
-    expect(show.stdout).toContain('fig.png');
-    expect(show.stdout).toContain(entry.hash.slice('sha256:'.length, 'sha256:'.length + 12));
+    const view = json(show.stdout) as { attachments: Record<string, unknown>[] };
+    expect(view.attachments).toHaveLength(1);
+    expect(view.attachments[0]).toMatchObject({ name: 'fig.png', hash: entry.hash, mime: 'image/png', size: bytes.length });
   });
 
   it('a pointer to a missing blob refuses the commit and rolls the chain back', async () => {
@@ -104,8 +108,10 @@ describe('attachment pointers validate against the instance blob channel', () =>
     fs.writeFileSync(workingFile(repo), JSON.stringify(doc, null, 2) + '\n', 'utf8');
     const r = await runIn(repo, home, ['commit', '-m', 'ghost']);
     expect(r.code).toBe(1);
-    expect(r.stderr).toMatch(/E_BLOB_MISSING/);
-    expect(r.stderr).toContain('not committed');
+    // 门禁清单进错误对象的 details（4b-5：拦截行不再打 stderr）
+    expect((json(r.stdout).error.details as { code: string }[]).some((d) => d.code === 'E_BLOB_MISSING')).toBe(true);
+    // 「not committed」的失败原因走统一错误出口（4b-1：stdout JSON）
+    expect(json(r.stdout).error.message).toContain('not committed');
 
     // 链回滚：头仍是 v1，ghost 修订不上链
     expect(chainOf(repo).commits).toHaveLength(1);

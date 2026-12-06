@@ -1,17 +1,35 @@
 import {
-  loadCredentials,
-  saveCredentials,
   isAccessTokenFresh,
-  type Credentials,
+  loadIdentity,
+  loadLegacyCredentials,
+  saveIdentity,
+  saveLegacyCredentials,
+  type Identity,
+  type LegacyCredentials,
 } from './credentials.js';
 import { refreshAccessToken } from './oauth.js';
 import { fetchUrl, type FetchUrlResult } from './net.js';
+import { NotLoggedInError, resolveIdentity, type ResolvedIdentity } from './cli/identity.js';
+import { CliError, hubErrorMessage, missingScopesOf, scopeHint } from './cli/errors.js';
+import { EXIT } from './cli/exit.js';
 import { createFromDoc, loadWorkspace, parseDocument, readBlob, storeBlob } from '@arshdelight/pop-sdk';
 
-/** refresh 被服务端拒绝（token 端点有应答但 HTTP 报错）——凭据已死，需重新 login */
-export class RefreshRejectedError extends Error {}
-/** token 端点不可达（网络/超时）——凭据生死未知，报"连不上"而非"已过期" */
-export class HubUnreachableError extends Error {}
+// hubErrorMessage 的定义挪到了 cli/errors.ts（hubFailure 与错误出口共用）；cmd/collection.ts
+// 仍从这里 import，re-export 保住旧引法（本步不动 collection）
+export { hubErrorMessage };
+
+/** refresh 被服务端拒绝（token 端点有应答但 HTTP 报错）——凭据已死，需重新 login（退出 2） */
+export class RefreshRejectedError extends CliError {
+  constructor(message: string) {
+    super('E_NOT_LOGGED_IN', message, EXIT.NOT_LOGGED_IN);
+  }
+}
+/** token 端点不可达（网络/超时）——凭据生死未知，报"连不上"而非"已过期"（退出 1） */
+export class HubUnreachableError extends CliError {
+  constructor(message: string) {
+    super('E_HUB_UNREACHABLE', message, EXIT.FAILED);
+  }
+}
 
 /**
  * authedFetch 的返回面：旧 Response 形状的极简子集（ok/status/json/text），
@@ -25,7 +43,29 @@ export interface ApiReply {
   text(): Promise<string>;
 }
 
-function toReply(r: FetchUrlResult): ApiReply {
+/**
+ * authedRequest 的返回面（4c-1，practi api 用）：应答体保持**字节**，调用方决定怎么解释
+ * （api 逐字节原样输出；authedFetch 在它之上包出文本视图）。headers 是 net.ts 回传的
+ * 应答头投影（目前只有 content-type，缺省为空对象）。
+ */
+export interface AuthedResult {
+  ok: boolean;
+  status: number;
+  headers: Record<string, string>;
+  bytes: Buffer;
+}
+
+function toAuthed(r: FetchUrlResult): AuthedResult {
+  return {
+    ok: r.ok,
+    status: r.status,
+    headers: r.contentType !== undefined ? { 'content-type': r.contentType } : {},
+    bytes: r.bytes,
+  };
+}
+
+/** 文本视图包装：AuthedResult（authedRequest）与 FetchUrlResult（匿名的 fetchUrl 直调）都收 */
+function toReply(r: { ok: boolean; status: number; bytes: Buffer }): ApiReply {
   const text = r.bytes.toString('utf8');
   return {
     ok: r.ok,
@@ -42,47 +82,102 @@ function toReply(r: FetchUrlResult): ApiReply {
 }
 
 /**
- * 登录态之上的远程请求层：保证请求带有效 Bearer access token。
- * - access token 已过期 → 用 refresh token 换新对（rotation，回写 practi.auth.json）
- * - 401（token 被服务端撤销/aud 不符）→ 刷新一次并重试
- * 刷新失败（refresh 也被撤销/过期）→ 抛错提示 `practi login --reauth`。
+ * 登录态之上的远程请求层：保证请求带有效 Bearer access token。基址取自已解析的身份
+ * （resolveIdentity：PRACTI_TOKEN > --as > 当前身份 > 唯一身份 > 旧的单文件）。
+ * - access token 已过期（仅 oauth）→ 用 refresh token 换新对（rotation），回写该账号的
+ *   身份文件（或旧的单文件）
+ * - 401 且 oauth（token 被服务端撤销/aud 不符）→ 刷新一次并重试；ak/static 不重试，
+ *   按“凭据已失效”抛 NotLoggedInError（退出码 2）
+ * 刷新失败（refresh 也被撤销/过期）→ 抛错提示 `practi login`。
  */
 
-export function requireCredentials(dataDir: string): Credentials {
-  const creds = loadCredentials(dataDir);
-  if (!creds) {
-    throw new Error('not logged in — run `practi login` first');
-  }
-  return creds;
+/** 同步解析身份，不续签（只要令牌本体或“登录了没有”的判断用） */
+export function requireIdentity(dataDir: string): ResolvedIdentity {
+  return resolveIdentity(dataDir);
 }
 
-async function refreshAndSave(dataDir: string, remote: string, creds: Credentials): Promise<Credentials> {
+/** 当前身份已获的范围（空格分隔）。PRACTI_TOKEN、AK 这类不带范围的身份、或没登录 → null
+ *  （给 hubFailure 生成 E_SCOPE 的 hint 用：重登命令要带上人已有的范围，不能弄丢） */
+export function grantedScopes(dataDir: string): string | null {
+  try {
+    const id = resolveIdentity(dataDir);
+    if (id.identity && id.identity.kind === 'oauth') return id.identity.scope ?? null;
+    if (id.legacy) return id.legacy.scope ?? null;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** 身份文件里的 oauth 形（有 refresh_token 可续签）；ak 身份不可续签 */
+function oauthOf(id: ResolvedIdentity): Extract<Identity, { kind: 'oauth' }> | null {
+  return id.identity && id.identity.kind === 'oauth' ? id.identity : null;
+}
+
+/** 身份里 access token 的新鲜度（expires_at 在身份文件或旧文件上） */
+function identityFresh(id: ResolvedIdentity): boolean {
+  return isAccessTokenFresh({ access_token: id.accessToken, expires_at: oauthOf(id)?.expires_at ?? id.legacy?.expires_at });
+}
+
+/** 这个身份的 refresh_token（续签与竞态重读对比用） */
+function refreshTokenOf(id: ResolvedIdentity): string | null {
+  return oauthOf(id)?.refresh_token ?? id.legacy?.refresh_token ?? null;
+}
+
+/** 401 竞态收口的重读：同一个账号的身份文件（或旧文件）里现在的 refresh_token；读不到 → null */
+function reloadedRefreshToken(dataDir: string, id: ResolvedIdentity): string | null {
+  if (id.identity) {
+    const fresh = loadIdentity(dataDir, id.identity.username);
+    return fresh?.kind === 'oauth' ? fresh.refresh_token : null;
+  }
+  if (id.legacy) {
+    return loadLegacyCredentials(dataDir)?.refresh_token ?? null;
+  }
+  return null;
+}
+
+async function refreshAndSave(dataDir: string, id: ResolvedIdentity): Promise<ResolvedIdentity> {
+  const oauth = oauthOf(id);
+  const clientId = oauth?.client_id ?? id.legacy?.client_id ?? '';
+  const refreshToken = oauth?.refresh_token ?? id.legacy?.refresh_token ?? '';
   let next: { access_token: string; refresh_token: string; expires_in: number; scope: string };
   try {
-    next = await refreshAccessToken(remote, creds.client_id, creds.refresh_token);
+    next = await refreshAccessToken(id.hub, clientId, refreshToken);
   } catch (e) {
     const msg = (e as Error).message;
     if (/^token endpoint failed \(HTTP/.test(msg)) {
-      throw new RefreshRejectedError(`session expired or revoked — run \`practi login --reauth\` again (${msg})`);
+      throw new RefreshRejectedError(`session expired or revoked — run \`practi login\` again (${msg})`);
     }
-    throw new HubUnreachableError(`cannot reach ${remote} — is the hub running? (${msg})`);
+    throw new HubUnreachableError(`cannot reach ${id.hub} — is the hub running? (${msg})`);
   }
-  const updated: Credentials = {
-    ...creds,
+  if (oauth) {
+    const updated: Extract<Identity, { kind: 'oauth' }> = {
+      ...oauth,
+      access_token: next.access_token,
+      refresh_token: next.refresh_token,
+      expires_at: Date.now() + next.expires_in * 1000,
+      scope: next.scope || oauth.scope,
+    };
+    // 回写该账号的身份文件；当前身份为空时 saveIdentity 会顺手指过去
+    saveIdentity(dataDir, updated);
+    return { ...id, accessToken: next.access_token, identity: updated };
+  }
+  const updated: LegacyCredentials = {
+    ...id.legacy!,
     access_token: next.access_token,
     refresh_token: next.refresh_token,
     expires_at: Date.now() + next.expires_in * 1000,
-    scope: next.scope || creds.scope,
+    scope: next.scope || id.legacy!.scope,
   };
-  saveCredentials(dataDir, updated);
-  return updated;
+  saveLegacyCredentials(dataDir, updated);
+  return { ...id, accessToken: next.access_token, legacy: updated };
 }
 
-/** 拿到一个未过期的 access token（必要时自动刷新） */
-export async function validAccessToken(dataDir: string, remote: string): Promise<Credentials> {
-  const creds = requireCredentials(dataDir);
-  if (isAccessTokenFresh(creds)) return creds;
-  return refreshAndSave(dataDir, remote, creds);
+/** 拿到一个可用的身份（oauth 且过期时自动刷新；ak/static 原样返回，不续签） */
+export async function validAccessToken(dataDir: string): Promise<ResolvedIdentity> {
+  const id = requireIdentity(dataDir);
+  if (id.kind !== 'oauth' || identityFresh(id)) return id;
+  return refreshAndSave(dataDir, id);
 }
 
 export interface AuthedRequest {
@@ -91,15 +186,18 @@ export interface AuthedRequest {
   body?: string | Uint8Array;
 }
 
-/** 向 remote 发带 Bearer 的请求；401 时刷新一次并重试 */
-export async function authedFetch(
+/**
+ * 带凭据请求的字节底座（4c-1）：解析身份、过期续签、401（oauth）刷新一次重试——这份
+ * 带凭据的逻辑只有这一份；返回状态与应答体字节，不解释应答体。authedFetch（文本/JSON
+ * 视图）与 `practi api`（2xx 应答体逐字节原样输出）共用它。
+ */
+export async function authedRequest(
   dataDir: string,
-  remote: string,
   path: string,
   init?: AuthedRequest
-): Promise<ApiReply> {
-  const creds = await validAccessToken(dataDir, remote);
-  const url = /^https?:\/\//i.test(path) ? path : `${remote}${path}`;
+): Promise<AuthedResult> {
+  const id = await validAccessToken(dataDir);
+  const url = /^https?:\/\//i.test(path) ? path : `${id.hub}${path}`;
   const call = (token: string) =>
     fetchUrl(url, {
       method: init?.method,
@@ -107,19 +205,28 @@ export async function authedFetch(
       body: init?.body,
     });
 
-  let res = await call(creds.access_token as string);
+  let res = await call(id.accessToken);
   if (res.status === 401) {
+    if (id.kind === 'ak') {
+      throw new NotLoggedInError(
+        `access key for "${id.username}" was rejected by the hub (401) — rotate it on the hub (settings → sub-accounts) or run \`practi sub-account rotate-ak ${id.username}\` as the main account`,
+      );
+    }
+    if (id.kind === 'static') {
+      throw new NotLoggedInError('PRACTI_TOKEN was rejected by the hub (401) — it may have expired');
+    }
     try {
-      const refreshed = await refreshAndSave(dataDir, remote, creds);
-      res = await call(refreshed.access_token as string);
+      const refreshed = await refreshAndSave(dataDir, id);
+      res = await call(refreshed.accessToken);
     } catch (e) {
       // 轮换竞态的优雅收口（无锁）：两个并发进程同时 401 时，输家拿旧 refresh_token 去换会被拒。
-      // 被拒 ≠ 凭据死了——重读一次盘，refresh_token 变了说明赢家刚轮换成功，改用新凭据重试。
+      // 被拒 ≠ 凭据死了——重读同一个账号的身份文件（或旧文件），refresh_token 变了说明
+      // 赢家刚轮换成功，改用新凭据重试。
       if (e instanceof RefreshRejectedError) {
-        const reloaded = loadCredentials(dataDir);
-        if (reloaded && reloaded.refresh_token !== creds.refresh_token) {
-          const again = await validAccessToken(dataDir, remote);
-          res = await call(again.access_token as string);
+        const reloaded = reloadedRefreshToken(dataDir, id);
+        if (reloaded !== null && reloaded !== refreshTokenOf(id)) {
+          const again = await validAccessToken(dataDir);
+          res = await call(again.accessToken);
         } else {
           throw e;
         }
@@ -128,7 +235,18 @@ export async function authedFetch(
       }
     }
   }
-  return toReply(res);
+  return toAuthed(res);
+}
+
+/** 发带 Bearer 的请求（基址=身份的 hub）；401 且 oauth 时刷新一次并重试。
+ *  authedRequest 之上的文本视图（json()/text() 是同一份字节的两种读法）——既有调用方
+ *  的形状与行为一字不变。 */
+export async function authedFetch(
+  dataDir: string,
+  path: string,
+  init?: AuthedRequest
+): Promise<ApiReply> {
+  return toReply(await authedRequest(dataDir, path, init));
 }
 
 // ── 发现面（practi ls --remote / search --remote）：hub 实例的 CLI 侧投影 ──
@@ -188,11 +306,12 @@ function toInstance(row: Record<string, unknown>, owner: string | null): RemoteI
   };
 }
 
-/** 我的实例全量（GET /api/v1/instances：owner 视角，私密/公开都在）。需登录。 */
+/** 我的实例全量（GET /api/v1/instances：owner 视角，私密/公开都在）。需登录。
+ *  hub 非 2xx 抛 HubApiError（4b-3：ls --remote / search --remote 的统一错误出口）。 */
 export async function fetchMyInstances(home: string, remote: string): Promise<RemoteInstance[]> {
-  const res = await authedFetch(home, remote, '/api/v1/instances');
+  const res = await authedFetch(home, '/api/v1/instances');
   const body = await res.json().catch(() => ({}) as Record<string, unknown>);
-  if (!res.ok) throw new Error(hubError(res.status, body));
+  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body), grantedScopes(home));
   const results = Array.isArray(body.results) ? (body.results as Record<string, unknown>[]) : [];
   return results.flatMap((r) => {
     const instance = toInstance(r, text(r.owner_account));
@@ -261,7 +380,7 @@ export async function fetchAccountPractices(remote: string, owner: string): Prom
 
 /** 当前登录账号（auth username）——实例地址的 owner 段（/u/{account}/{name}） */
 export async function fetchMyUsername(home: string, remote: string): Promise<string> {
-  const res = await authedFetch(home, remote, '/api/auth/me');
+  const res = await authedFetch(home, '/api/auth/me');
   const body = await res.json().catch(() => ({}) as Record<string, unknown>);
   const username = text(body.username);
   if (username === null) {
@@ -310,9 +429,9 @@ function sourceRow(v: unknown): PopSourceRow | null {
 /** GET /api/v1/pop/source/<hash>：按内容哈希查出处登记（`practi source` 用）。
  *  404 = hub 上读不到那份文档（不存在/不可读），以 HubApiError(status 404) 抛出。 */
 export async function fetchPopSource(dataDir: string, remote: string, hash: string): Promise<{ hash: string; source: PopSourceRow | null }> {
-  const res = await authedFetch(dataDir, remote, `/api/v1/pop/source/${encodeURIComponent(hash)}`);
+  const res = await authedFetch(dataDir, `/api/v1/pop/source/${encodeURIComponent(hash)}`);
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body));
+  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body), grantedScopes(dataDir));
   return { hash: text(body.hash) ?? hash, source: sourceRow(body.source) };
 }
 
@@ -341,7 +460,6 @@ export async function fetchRemoteDoc(
 ): Promise<{ rootHash: string; status: string }> {
   const res = await authedFetch(
     home,
-    remote,
     `/api/v1/instances/${hubRefPath(owner, name, seq)}/revisions/${encodeURIComponent(ref)}`
   );
   const body = (await res.json().catch(() => ({}))) as {
@@ -408,21 +526,25 @@ export interface DirectInstanceView {
 /** hub 应答的非 2xx：带 status 与 E_ 码，写路径按码给可执行的下一步
  *  （E_INSTANCE_NOT_FOUND → 提示 new、E_BRANCH_NOT_FOUND → 建支、E_HEAD_MOVED → 重读）。
  *  message 与 hubErrorMessage 同形——`hub returned HTTP <s> (<code>) — <detail>`；
- *  读路径（show/log/set）只透传 message，行为不变。 */
-export class HubApiError extends Error {
+ *  并进 CliError 体系（4b-1）：code 是 hub 的码（缺省 E_HUB_ERROR）、status 带上，
+ *  退出码 401→2、403→3、其余 1；403 且 E_SCOPE 时 hint 按 scopeHint 生成（调用处拿得到配置家的传 currentScope，hint 里才带得上人已有的范围）。 */
+export class HubApiError extends CliError {
   constructor(
     readonly status: number,
-    readonly code: string | null,
-    message: string
+    code: string | null,
+    message: string,
+    currentScope?: string | null,
   ) {
-    super(message);
+    // code 归一后交给基类（继承的 .code 即生效码：应答没给 → E_HUB_ERROR）
+    super(
+      code ?? 'E_HUB_ERROR',
+      message,
+      status === 401 ? EXIT.NOT_LOGGED_IN : status === 403 ? EXIT.FORBIDDEN : EXIT.FAILED,
+      undefined,
+      status,
+      status === 403 && code === 'E_SCOPE' ? scopeHint(currentScope ?? null, missingScopesOf(message)) : undefined,
+    );
   }
-}
-
-export function hubErrorMessage(status: number, body: Record<string, unknown>): string {
-  const code = text(body.code);
-  const detail = text(body.message) ?? text(body.error) ?? 'failed';
-  return `hub returned HTTP ${status}${code ? ` (${code})` : ''} — ${detail}`;
 }
 
 /** GET 实例视图（show/log 直读共用口径）。authedFetch 先验凭据后联网——未登录在请求前就被拦下 */
@@ -437,11 +559,10 @@ export async function fetchDirectInstance(
   const q = branch !== undefined ? `?branch=${encodeURIComponent(branch)}` : '';
   const res = await authedFetch(
     dataDir,
-    remote,
     `/api/v1/instances/${hubRefPath(owner, name, seq)}${q}`
   );
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body));
+  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body), grantedScopes(dataDir));
   const revisions = Array.isArray(body.revisions) ? (body.revisions as Record<string, unknown>[]) : [];
   // fork 字段：不是对象就给 null；upstream 不是带两个非空字符串的对象就给 null；四个布尔缺省 false
   const forkRaw = typeof body.fork === 'object' && body.fork !== null ? (body.fork as Record<string, unknown>) : null;
@@ -509,11 +630,10 @@ export async function fetchDirectRevision(
 ): Promise<{ root_hash: string; document: unknown; status: string; source: PopSourceRow | null }> {
   const res = await authedFetch(
     dataDir,
-    remote,
     `/api/v1/instances/${hubRefPath(owner, name, seq)}/revisions/${encodeURIComponent(hash)}${opts?.withSource === true ? '?source=1' : ''}`
   );
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body));
+  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body), grantedScopes(dataDir));
   if (body.document === undefined || body.document === null) {
     throw new Error(`${hash} — response missing document`);
   }
@@ -536,7 +656,6 @@ export async function patchInstanceMetadata(
 ): Promise<Record<string, unknown>> {
   const res = await authedFetch(
     dataDir,
-    remote,
     `/api/v1/instances/${hubRefPath(owner, name, seq)}`,
     {
       method: 'PATCH',
@@ -545,7 +664,7 @@ export async function patchInstanceMetadata(
     }
   );
   const body = (await res.json().catch(() => ({})) as Record<string, unknown>);
-  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body));
+  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body), grantedScopes(dataDir));
   return body;
 }
 
@@ -577,7 +696,6 @@ export async function forkInstanceOnHub(
   if (body.mirror !== undefined) payload.mirror = body.mirror;
   const res = await authedFetch(
     dataDir,
-    remote,
     `/api/v1/instances/${hubRefPath(owner, name, seq)}/forks`,
     {
       method: 'POST',
@@ -586,7 +704,7 @@ export async function forkInstanceOnHub(
     }
   );
   const resBody = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) throw new HubApiError(res.status, text(resBody.code), hubErrorMessage(res.status, resBody));
+  if (!res.ok) throw new HubApiError(res.status, text(resBody.code), hubErrorMessage(res.status, resBody), grantedScopes(dataDir));
   return resBody as unknown as ForkResult;
 }
 
@@ -635,8 +753,12 @@ export interface CollectionView {
   updated: string | null;
 }
 
-/** 旧版 hub：还没有读单个实践集的接口（v0.2.32 及更早） */
-export class CollectionUnsupportedError extends Error {}
+/** 旧版 hub：还没有读单个实践集的接口（v0.2.32 及更早）——退出 1（CliError 体系） */
+export class CollectionUnsupportedError extends CliError {
+  constructor(message: string) {
+    super('E_HUB_UNSUPPORTED', message, EXIT.FAILED);
+  }
+}
 
 /** 实践集列表应答体 → 条目行（自己的列表与某账号的公开列表共用同一映射） */
 function collectionList(body: Record<string, unknown>): CollectionListItem[] {
@@ -658,9 +780,9 @@ function collectionList(body: Record<string, unknown>): CollectionListItem[] {
 
 /** GET /api/v1/collections：登录者自己的全部实践集（含私密）。非 2xx 抛 HubApiError */
 export async function fetchMyCollections(dataDir: string, remote: string): Promise<CollectionListItem[]> {
-  const res = await authedFetch(dataDir, remote, '/api/v1/collections');
+  const res = await authedFetch(dataDir, '/api/v1/collections');
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body));
+  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body), grantedScopes(dataDir));
   return collectionList(body);
 }
 
@@ -690,7 +812,6 @@ export async function fetchAccountCollections(remote: string, owner: string): Pr
 export async function fetchCollection(dataDir: string, remote: string, owner: string, name: string, seq?: number): Promise<CollectionView> {
   const res = await authedFetch(
     dataDir,
-    remote,
     `/api/v1/collections/${hubRefPath(owner, name, seq)}`
   );
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
@@ -698,7 +819,7 @@ export async function fetchCollection(dataDir: string, remote: string, owner: st
   if (res.status === 405 || (res.status === 404 && code !== 'E_COLLECTION_NOT_FOUND')) {
     throw new CollectionUnsupportedError(hubErrorMessage(res.status, body));
   }
-  if (!res.ok) throw new HubApiError(res.status, code, hubErrorMessage(res.status, body));
+  if (!res.ok) throw new HubApiError(res.status, code, hubErrorMessage(res.status, body), grantedScopes(dataDir));
   // 条目按 position 升序；instance 是对象且 owner/name 都非空才映射，否则按「已不可用」null；
   // 文本字段缺失给 null、布尔缺省 false
   const rawItems = Array.isArray(body.items) ? (body.items as Record<string, unknown>[]) : [];
@@ -767,7 +888,7 @@ export async function uploadBlob(
   hash: string,
   bytes: Buffer
 ): Promise<string | null> {
-  const res = await authedFetch(home, remote, `/api/v1/blobs/${encodeURIComponent(hash)}`, {
+  const res = await authedFetch(home, `/api/v1/blobs/${encodeURIComponent(hash)}`, {
     method: 'PUT',
     headers: { 'content-type': 'application/octet-stream' },
     body: new Uint8Array(bytes),

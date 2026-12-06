@@ -1,0 +1,149 @@
+# practi 输出契约——每个命令输出什么、失败长什么样、退出码是多少
+
+本文件是 practi 输出的**唯一依据**（stdout 形状、退出码、错误码）。改任何命令的输出、错误码或退出码时，同一次改动里更新它（见仓库根 `AGENTS.md`“输出形状以 docs/output-contract.md 为唯一依据”）。实现与它对不上时按 bug 处理：要么改实现回到本文件，要么定案后改本文件——不要两边各改一点。
+
+## 一、总则
+
+1. **stdout 只有一个 JSON 值**：一条命令成功时，stdout 恰好是一个 JSON 值（`printJson`：两空格缩进、末尾换行），没有任何别的字符。数组也是“一个值”（`ls`、`note list`、`collection ls`）。
+2. **hub 应答原样**：连 hub 的命令，凡是 hub 的应答体就是这个命令的结果，就把应答的 JSON 值原样输出——不包壳、不改字段名、不挑字段。“原样”指值原样，不是字节原样（字节原样是 `practi api` 的事）。命令另有本地事实要给（`clone` 的目录、`delete --local` 删掉的文件夹、后果提示）时，**在同一个对象上加键**，不动 hub 的键。
+3. **已有的 `--json` 形状就是唯一输出**：`log`、`show`、`lint`、`search`、`similar`、`note`、`ls`、`collection ls|show`、`source`、`notifications`、`appeal`、`visibility` 的 `--json` 输出成为默认且唯一的输出；`--json` 开关留着，传不传都一样（兼容，不报错）。
+4. **文本模式里的信息一个都不能丢**：改一个命令之前，把它原文本模式 stdout 上的每一行对应到结果对象的键上；对不上的单独提出来定案。
+5. **哈希一律全形**：结果对象里的哈希都是 `sha256:` 加 64 位十六进制，不用 12 位短哈希。
+6. **后果提示进对象**：后果提示（链与 hub 分叉要 `--force`、工作文件还是改写前的内容、收藏时建的 fork 还在、镜像停了之类）进结果对象的 `warnings` 数组（字符串）；没有就不带这个键。给人看的提示与警告（质量提示、版本检测、“已打开浏览器”、`next:` 指引）走 stderr。
+7. **失败不在命令里打印**：命令遇到失败一律 `throw`，由最外层 `reportFatal` 统一在 stdout 印错误对象、设退出码。命令里不再有“`console.error(...)` 然后 `return 1`”。
+8. **错误对象自带提示**：`{ error: { code, status?, message, hint?, usage?, details? } }`。`hint` 是“下一步执行什么”（比如完整的重登命令），给 agent 读，所以放在对象里而不是 stderr。失败时 stderr 不打印错误的文本。
+9. **四个例外**（stdout 不是 JSON，保持现状）：`--help`／`help`、`spec`、`web` 启动后的那几行、`export` 不带 `-o`（它输出的文档本身就是一个 JSON 值，所以其实也合规）。
+
+## 二、退出码
+
+| 退出码 | 什么时候 |
+|---|---|
+| 0 | 成功（含 `--help`、`version`、lint 有提示——lint 不是门禁，退出码恒 0；`gc` 不带 `--apply` 的预演） |
+| 1 | hub 拒绝（401、403 以外）或出错、hub 应答读不懂、网络不通、本地校验拒绝、找不到对象、未预期的异常 |
+| 2 | 未登录、凭据已失效（AK 或 `PRACTI_TOKEN` 被 hub 拒、OAuth 续签被拒、身份文件的 hub 与 `PRACTI_HUB_URL` 不一致） |
+| 3 | 权限不够（hub 回 403；或本地预检发现凭据缺危险范围） |
+| 64 | 用法错（未知命令、参数不对、缺必填）；**缺 `--yes` 也算**（`delete`、`collection delete`） |
+
+## 三、错误码
+
+| `error.code` | 退出码 | 什么时候 |
+|---|---|---|
+| `E_USAGE` | 64 | 用法错；带 `usage`（这条命令的正确写法，`practi ` 开头） |
+| `E_RETIRED` | 64 | 退役命令 |
+| `E_NOT_LOGGED_IN` | 2 | 没有身份；AK／`PRACTI_TOKEN` 被 hub 回 401；OAuth 续签被拒 |
+| `E_SCOPE` | 3 | hub 回 403 且 code 是 `E_SCOPE`；或本地预检发现凭据缺 `practice:delete` |
+| hub 的 code | 401→2，403→3，其余 1 | hub 回非 2xx 且应答带 `code`（`E_HEAD_MOVED`、`E_DUPLICATE`、`E_INSTANCE_NOT_FOUND`、`E_ANONYMOUS_ADDRESS_TAKEN` …）；`status` 是 HTTP 状态 |
+| `E_HUB_ERROR` | 1 | hub 回非 2xx 但应答没有 `code`；或 2xx 但应答体不是 JSON；或 hub 回的文档验根不符（`show` 远程模式） |
+| `E_HUB_UNREACHABLE` | 1 | 网络、超时、token 端点不可达 |
+| `E_HUB_UNSUPPORTED` | 1 | 旧 hub 没有这个接口 |
+| `E_UPDATE_FAILED` | 1 | `practi update` 自己的各步失败（npm registry 不通、应答不对、安装器起不来、`npm install` 失败）——它连的是 npm 不是 hub，别借用 hub 的码。查不到最新版时没有 `hint`；安装器起不来、`npm install` 失败这两步的 `hint` 是手动安装的命令 |
+| SDK 的 code | 1 | SDK 抛的 `PracticeError`（`E_NOT_FOUND`、`E_PARSE`、`E_SCHEMA`、`E_JSON`、`E_MISSING` …），`code` 原样，`hint` 取它的 `hint` |
+| `E_CLONE_INCOMPLETE` | 1 | `clone` 有修订拉不下来；`details` 逐条列拉不下来的哈希与原因 |
+| `E_LOCAL` | 1 | 本地状态不满足、又没有更具体的码（比如“没有叫这个名字的子账户”“已经在那个位置”） |
+| `E_INTERNAL` | 1 | 其它没预料到的异常（堆栈打到 stderr） |
+| `E_LOGIN_ME_FAILED`、`E_IDENTITY_HUB_MISMATCH` | 1、2 | 登录后读不到账号名；身份文件签发的 hub 与这次要连的不一致 |
+
+`message`：hub 的错误沿用 `hub returned HTTP <status> (<code>) — <detail>` 的形状，`status` 另给。
+
+**`E_SCOPE` 的 `hint`**：完整的重登命令，多行字符串：
+
+```
+this credential has no practice:delete — sign in again with:
+  practi login --scopes "practice:read practice:write practice:delete notification:read ticket:read ticket:write profile:write"
+```
+
+范围这样取：当前身份的范围（身份文件或旧单文件里的 `scope`，按空白拆）并上缺的那一项（hub 的话里 `Requires scope: X` 或 `Requires scope: X or Y`；本地预检就是 `practice:delete`），按 `KNOWN_SCOPES` 的顺序排。不知道当前范围（`PRACTI_TOKEN`、AK、拿不到身份）就只带六项非危险范围，再并上缺的那一项——危险范围（`practice:delete`、`sub-account:manage`）不替人加：知道当前范围时原样保留，不知道时不出现。
+
+## 四、逐命令输出契约
+
+标“现状”的行＝4b 输出统一时从原 `--json` 模式直接转正的形状。`?` 表示没有就不带这个键。
+
+### 账号、内置
+
+| 命令 | 成功时的输出 |
+|---|---|
+| `version` | `{ "version": "<CLI_VERSION>", "pop_spec": "<POP_SPEC_VERSION>" }` |
+| `login` | `{ username, hub, scopes, identity_file }`。`--no-open` 的 `{ "authorize_url": … }` 走 **stderr**（一行 JSON），stdout 仍然只有结果对象 |
+| `logout` | `{ "logged_out": <账号名 \| null> }` |
+| `me` | `{ version, pop_spec, data_dir, hub, identity: { username, source, kind, scopes? }, account: <GET /api/auth/me 的应答 \| null> }` |
+| `remote` | 退役存根：`{ "deprecated": true, "command": "remote", "hub", "use": "PRACTI_HUB_URL" }`，退出 0 |
+
+### 本地命令
+
+| 命令 | 成功时的输出 |
+|---|---|
+| `new` | `{ "practice": "<name>", "path": "<实践文件夹>"（只在本地诞生时带：`--file` 分支不建文件夹，就没有这个键）, "revision": { "seq", "root_hash", "message" } \| null }`。`--base` 建了首版就有 `revision`，否则 `null`。带 `--file` 时多一个 `"instance": <POST /api/v1/instances 的应答原样>` |
+| `commit` | `{ "practice", "branch", "action": "commit" \| "amend" \| "none", "seq"?, "root_hash", "message"?, "dropped"?, "warnings"? }`。`action: "none"` 是没有可提交的改动：`root_hash` 是当前头、`message` 是“nothing to commit — …”，不带 `seq`。带地址提交且 `--force` 时 `dropped` 是 hub 丢弃的不可达修订数 |
+| `export` | 不带 `-o`：文档 JSON。带 `-o`：`{ "hash": "<全哈希>", "file": "<文件路径>" }` |
+| `branch`（列表） | `{ "practice", "current": "<当前支>", "branches": [{ "name", "head": "<全哈希>" \| null }] }`，顺序照支表登记顺序 |
+| `branch <name> [--from …]` | `{ "practice", "created": "<name>", "head": "<全哈希>" }` |
+| `branch <name> --delete` | `{ "practice", "deleted": "<name>", "current": "<删完后的当前支>" }` |
+| `switch` | `{ "practice", "branch", "head": "<全哈希>" \| null }`（空支的 `head` 是 `null`） |
+| `merge` | `{ "practice", "branch": "<当前支>", "merged": "<被合进来的支>", "action": "up-to-date" \| "fast-forward" \| "merged", "head": "<全哈希>", "warnings"? }` |
+| `log` | `{ practice, branch, revisions: [{ seq, root_hash, parent_hash, message, pushed }] }`。`--limit N` 两个模式都认：只输出最新的 N 条，真被截断时多带 `truncated: true` 与 `total`（截断前的条数）。带 `<owner>/<name>` 地址时每条多 `created_at`、`status`（hub 侧） |
+| `history reword` | `{ "practice", "branch", "action": "reword", "seq", "root_hash", "message", "warnings"? }` |
+| `history squash` | `{ "practice", "branch", "action": "squash", "seq": <留下来的版本号>, "squashed": [<并进去的版本号…>], "root_hash", "warnings"? }` |
+| `history drop` | `{ "practice", "branch", "action": "drop", "dropped": <版本号>, "head": "<全哈希>", "warnings"? }` |
+| `history reset` | `{ "practice", "branch", "action": "reset", "seq", "head": "<全哈希>", "warnings"? }` |
+| `show` | 现状。有缺失的引用时退出 1，`{ error: { code: "E_MISSING", message, details: [{ code: "E_MISSING", message, hash, parent_hash, parent_name }] } }`（`parent_*` 是引用它的那个父节点——agent 才知道去哪修）。`--doc` 输出文档 JSON |
+| `lint` | `{ head, practice, branch, nodes, total, byCode: [{ code, count, message }], items: [{ code, hash, name, message }] }`；退出码恒 0 |
+| `search` / `similar` | 现状 |
+| `note add` / `note edit` | 现状（NoteEntry） |
+| `note list` | 现状（NoteEntry 数组） |
+| `note delete` | 被删掉的那条 NoteEntry |
+| `blob add` | `{ "name", "hash", "mime", "size", "storage": "local" \| "hub" }`。“粘贴到 action 的 attachments 里”那段指引走 stderr |
+| `gc` | `{ "orphans": [{ "hash": "<全哈希>", "size": <字节> }], "bytes": <合计字节>, "removed": boolean }`。不带 `--apply` 时 `removed: false`、退出 0 |
+| `fix` | `{ "file", "action": "none" \| "dry-run" \| "fixed", "removed_fields": [{ "path": "<路径>.<字段>", "value": <原值> }], "root_hash": "<全哈希>" \| null }` |
+| `skill install` / `skill update` | `{ "action": "install" \| "update", "skill": "use-practi", "dir", "status": "up-to-date" \| "changed", "written": ["<相对路径>"…], "unchanged": <条数>, "pruned": ["<相对路径>"…], "migrated_from"?: "<旧目录>" }` |
+| `skill uninstall` | `{ "action": "uninstall", "skill": "use-practi", "dir" }` |
+| `skill import` | `{ "action": "import", "root_hash": "<全哈希>", "nodes": <节点数>, "source", "warnings": string[] }`。“还不在链上”那句 `next:` 指引走 stderr |
+| `skill export` | `{ "action": "export", "root_hash": "<全哈希>", "dir", "files": ["<相对路径>"…] }` |
+| `update` | `{ "current", "latest", "status": "up-to-date" \| "updated" \| "installing", "log"?: "<日志路径>" }`。npm 子进程的输出不进 stdout（丢弃或转 stderr） |
+| `web` | 启动后那几行走 stdout（例外，见总则 9），不是 JSON |
+
+### hub 命令
+
+| 命令 | 成功时的输出 |
+|---|---|
+| `push` | `{ "practice": "<owner>/<name>", "branch", "created": boolean, "action": "up-to-date" \| "pushed" \| "forced", "revisions": <这次推上去的条数>, "head": "<全哈希>", "seq", "dropped"?, "blobs_uploaded"?, "warnings"? }`。`seq` 是推上去之后本地的头版本号（`up-to-date` 时就是当前头）；`dropped` 只在 `forced` 时带（可以是 0）；`blobs_uploaded` 只在大于 0 时带 |
+| `pull` | `{ "practice", "branch", "action": "up-to-date" \| "pulled", "documents": <条数>, "revisions": <条数>, "head": "<全哈希>" \| null, "warnings"? }` |
+| `clone` | `{ "practice": "<owner>/<name>", "path": "<目录>", "visibility", "branch", "revisions": <条数>, "head": "<全哈希>" \| null, "missing"?: <条数> }`。`practice` 取 hub 视图里的 `ref`（匿名实例是三段 `anonymous/<名>/<序号>`）；空实例的 `head` 是 `null`。有修订拉不下来时抛 `E_CLONE_INCOMPLETE`，`message` 里写明目录与条数 |
+| `set` | 最后一次 `PATCH` 的 hub 应答原样。第一步（关镜像）成功、第二步失败时，错误对象的 `hint` 写明“它已经不在镜像了” |
+| `fork` | hub 应答原样；`--clone` 时多一个 `"clone": { "path", "branch", "head", "revisions" }`；镜像相关的后果提示进 `"warnings"` |
+| `delete` | hub 应答原样；`--local` 时多一个 `"local_removed": "<目录>"`。没带 `--yes` → `E_USAGE`、退出 64，`message` 是“permanently deletes …”，`usage` 是 `practi delete <owner>/<name> --yes`。`--dry-run` 时 `{ dry_run: true, would_delete: "<owner>/<name>", local_would_be_removed?: "<目录>" }`（不连 hub、退出 0，带不带 `--yes` 都一样） |
+| `visibility` / `source` / `notifications` / `appeal submit` / `appeal list` | 现状 |
+| `ls` / `search --remote` | 现状。`ls --remote <owner>` 的账号不存在 → `E_NOT_FOUND`（`message` 用 `no account named …`） |
+| `collection ls` / `collection show` | 现状 |
+| `collection new` / `set` / `add` / `remove` | hub 应答原样；`add`、`remove` 的后果提示进同一对象上的 `warnings` |
+| `collection move` | hub 应答原样；已经在目标位置（不连 hub、退出 0）时 `{ "position": <位置>, "moved": false }` |
+| `collection delete` | hub 应答原样；`--dry-run` 时 `{ dry_run: true, would_delete: "<命令行里的地址>", practices_stay: true }`（不连 hub、退出 0）。没带 `--yes` → `E_USAGE`、退出 64 |
+
+### 通用接口与子账户
+
+| 命令 | 成功时的输出 |
+|---|---|
+| `api [方法] <路径> [-f 键=值] [-H 头:值] [--input <文件\|->]` | 2xx 的应答体**字节原样**（是 JSON 就原样是 JSON，不是就原样不是；空体什么都不输出），退出 0。方法省略是 `GET`；`-f` 在 `GET`／`HEAD` 进查询串、其余方法进 JSON 体；值像数字、`true`／`false`／`null`、`{…}`／`[…]`／`"…"` 的按字面量解析（**超出安全整数的不转、加引号强制成字符串**：`-f phone="13800000000"`）；完整网址、覆盖 `authorization`／`host`、`-f` 与 `--input` 同用 → `E_USAGE`。非 2xx 走统一错误出口 |
+| `sub-account list` | hub 应答原样（`{ subAccounts: […] }`） |
+| `sub-account create <名字> [--cap <字节>]` | `{ username, id, ak, identity_file, current: true }`——AK 落成一份身份并成为当前身份 |
+| `sub-account rotate-ak <名字>` | `{ username, ak, prefix, identity_updated }`（盘上没有它的 AK 身份时 `identity_updated: false`） |
+| `sub-account revoke <名字>` | `{ username, revoked: true, identity_removed }` |
+| `sub-account set-cap <名字> <字节\|none>` | `{ username, storage_cap_bytes }`（`none` 是 `null`） |
+| `sub-account delete <名字>` | 不带 `--code` 只发验证码（发到主账户手机）：`{ username, sms_required: true, phone }`，退出 0；stderr 提示带 `--code` 的重跑命令 |
+| `sub-account delete <名字> --code <验证码>` | `{ username, deleted: true, identity_removed }`。错码／过期／没先发码 → hub 的 `smsCodeInvalid`、退出 1，`hint` 是重跑提示 |
+
+子账户命令**不做本地范围预检**：缺 `sub-account:manage` 由 hub 的 `403 E_SCOPE` 来分（退出 3，`hint` 是补上这一项后的完整重登命令）；子账户自己的身份来调是 `403 E_SUB_FORBIDDEN`（退出 3，`hint` 叫它 `practi --as <主账户> …`）。按账号名找不到子账户 → `E_LOCAL`（退出 1）。
+
+## 五、预检与兜底
+
+- `delete`、`collection delete` 在连 hub 之前先看凭据：没有身份 → `E_NOT_LOGGED_IN`（2）；凭据的范围里没有 `practice:delete` → `E_SCOPE`（3）并带上面那个 `hint`。**范围预检只对范围已知的凭据做**（OAuth 身份文件、旧的单文件凭据）；AK 与 `PRACTI_TOKEN` 不带范围（AK 就是子账户的全部权限），本地不预检，请求照发、由 hub 判。
+- 参数本身非法（格式、类型、互斥、缺必填）→ `UsageError`（64）；参数合法但对象不存在或状态不允许 → `E_LOCAL`／SDK 已有的码（1）。
+- **身份**：凭据按账号存 `accounts/<账号名>.json`，`accounts/current.json` 是当前身份；一次命令用哪个身份按 `PRACTI_TOKEN` > `--as <账号>` > 当前身份 > 唯一身份 > 旧的单文件凭据。`--as` 写在命令前后都认（`practi --as <账号> <命令>`、`practi <命令> --as <账号>`）。盘上有好几个身份却没有当前身份（当前的那个被登出或删掉了）→ `E_NOT_LOGGED_IN`（2），`message` 列出已有的账号，`hint` 是 `practi --as <account> <command>`。
+- **网络**：一律走 `cli/src/net.ts`（读环境变量与 Windows 系统代理）；回环地址（`localhost`、`127.0.0.0/8`、`::1`）一律直连、不经代理——本机常驻的代理转发 plain-HTTP 时会丢掉 DELETE 的请求体。
+- **hub 地址**：practi 只连 practihub.com；`PRACTI_HUB_URL` 只给本地测试用（必须 https origin，本机回环 `127.0.0.1`／`localhost`／`[::1]` 可 http）。
+
+## 六、测试断言的改法
+
+- 成功路径：`const out = json(r.stdout)`，再断言字段。从输出里取哈希的测试改成读字段，不再正则抠文本（`committedRoot(stdout)` 读 `root_hash`）。
+- 失败路径：断言 `r.code` 与 `json(r.stdout).error.code`（有 `hint`／`usage` 的一起断言）。
+- stderr 只在契约说有提示时才断言（质量提示、`next:` 指引、`login --no-open` 的 `authorize_url`）。
+- **不删用例**：每条用例原来测什么场景，改完还测那个场景，只换取值方式。

@@ -1,0 +1,445 @@
+import { runNew } from '../../cmd/new.js';
+import { runCommit } from '../../cmd/commit.js';
+import { runExport } from '../../cmd/export.js';
+import { runShow } from '../../cmd/show.js';
+import { runBranch } from '../../cmd/branch.js';
+import { runSwitch } from '../../cmd/switch.js';
+import { runMerge } from '../../cmd/merge.js';
+import { runLog } from '../../cmd/log.js';
+import { runHistory } from '../../cmd/history.js';
+import { runLint } from '../../cmd/lint.js';
+import { runSearch } from '../../cmd/search.js';
+import { runSimilar } from '../../cmd/similar.js';
+import { runNote } from '../../cmd/note.js';
+import { runBlobAdd } from '../../cmd/blob.js';
+import { runGc } from '../../cmd/gc.js';
+import { runWeb } from '../../web.js';
+import { str, type CommandSpec } from '../command.js';
+import { UsageError } from '../errors.js';
+
+/**
+ * 本地实践：围绕实践文件夹本体（工作文件、链、池）的命令。
+ * 条目内容照抄原 index.ts 的 USAGE 与各 case 的 help 行；run 里除个数检查（交给分发器）外的
+ * 语义闸原样保留（commit 的两道前置闸本步起改抛 UsageError——统一错误出口）。
+ * 本地组命令的输出已统一成 JSON（4b-1）；帮助文字里的 --json 提法与文本模式残留已在 4b-5 清理。
+ */
+export const localCommands: CommandSpec[] = [
+  {
+    name: 'new',
+    usage: ['new <name> [--base <file.json>] [-m <msg>]', 'new <name> --file <path|-> [-m <msg>]'],
+    summary: 'birth a practice folder in cwd',
+    notes: [
+      'birth a practice folder in cwd; --base seeds the first revision from a',
+      'pop document (hub-side copy is born by the first push)',
+      '',
+      'create the instance on the hub (private) and land the first revision —',
+      'no local folder is born (name taken? add to it with commit --file instead)',
+    ],
+    options: {
+      base: { type: 'string' as const },
+      file: { type: 'string' as const },
+      message: { type: 'string' as const, short: 'm' },
+      dir: { type: 'string' as const },
+    },
+    run: (args) =>
+      runNew({
+        positional: args.positionals,
+        base: args.values.base as string | undefined,
+        file: args.values.file as string | undefined,
+        message: args.values.message as string | undefined,
+        dataDir: str(args.values['data-dir']),
+      }),
+  },
+  {
+    name: 'commit',
+    usage: [
+      'commit [-m <msg>] [--amend]',
+      'commit <owner>/<name>[@branch] --file <path|-> [-m <msg>] [--base <hash|vN>] [--amend] [--force]',
+    ],
+    summary: 'snapshot the working file as a new revision',
+    notes: [
+      '(nothing to commit when it matches the head; --amend replaces the head',
+      'instead; with an <owner>/<name> address it commits straight to the hub —',
+      'see below)',
+      '',
+      'committing straight to the hub: appended on top of the branch head (--base',
+      'pins the parent and is checked before anything is sent); --amend replaces',
+      'the head revision (older ones stay); --force replaces the chain with this',
+      'one document (earlier versions become unreachable)',
+    ],
+    options: {
+      message: { type: 'string' as const, short: 'm' },
+      amend: { type: 'boolean' as const },
+      file: { type: 'string' as const },
+      base: { type: 'string' as const },
+      force: { type: 'boolean' as const },
+      dir: { type: 'string' as const },
+    },
+    run: (args) => {
+      // 语义闸原样搬自原 case（个数以外的检查不归分发器管）——本步起走统一错误出口
+      if (args.positionals.length > 0) {
+        if (!args.positionals[0]!.includes('/')) {
+          throw new UsageError(
+            'commit takes no arguments — the working file <name>.json is what gets committed',
+            'commit [-m <msg>] [--amend]   (local)   |   practi commit <owner>/<name>[@branch] --file <path|-> [-m <msg>] [--base <hash|vN>] [--amend] [--force]',
+          );
+        }
+        if (args.values.file === undefined) {
+          throw new UsageError(
+            'commit with an address needs the document — pass --file <path|-> (- reads stdin)',
+            'commit <owner>/<name>[@branch] --file <path|-> [-m <msg>] [--base <hash|vN>] [--amend] [--force]   |   practi commit [-m <msg>] [--amend]   (local)',
+          );
+        }
+      }
+      return runCommit({
+        positional: args.positionals,
+        message: args.values.message as string | undefined,
+        amend: args.values.amend === true,
+        file: args.values.file as string | undefined,
+        base: args.values.base as string | undefined,
+        force: args.values.force === true,
+        dir: args.values.dir as string | undefined,
+        dataDir: str(args.values['data-dir']),
+      });
+    },
+  },
+  {
+    name: 'export',
+    usage: ['export <hash> [-o <file>]'],
+    summary: 'write a revision back out as a document',
+    notes: ['the current one is the working file already', 'export is the read-back door; the working file is the write door'],
+    options: {
+      out: { type: 'string' as const, short: 'o' },
+      dir: { type: 'string' as const },
+    },
+    run: (args) =>
+      runExport({
+        positional: args.positionals,
+        out: args.values.out as string | undefined,
+        dir: args.values.dir as string | undefined,
+      }),
+  },
+  {
+    name: 'branch',
+    usage: ['branch [name] [-d <name>] [--from <hash>]'],
+    summary: 'list / create / delete branches',
+    notes: ['`current` is the branch you are on'],
+    options: {
+      from: { type: 'string' as const },
+      delete: { type: 'string' as const, short: 'd' },
+      dir: { type: 'string' as const },
+    },
+    optionNotes: {
+      from: 'create a new branch at <hash>',
+      delete: 'delete branch <name>',
+    },
+    run: (args) =>
+      runBranch({
+        positional: args.positionals,
+        from: args.values.from as string | undefined,
+        deleteBranch: args.values.delete as string | undefined,
+        dir: args.values.dir as string | undefined,
+      }),
+  },
+  {
+    name: 'switch',
+    usage: ['switch <branch>'],
+    summary: 'switch branches',
+    notes: ['the working file follows the head; refuses when it has uncommitted changes'],
+    options: { dir: { type: 'string' as const } },
+    run: (args) => runSwitch({ positional: args.positionals, dir: args.values.dir as string | undefined }),
+  },
+  {
+    name: 'merge',
+    usage: ['merge <branch>'],
+    summary: 'fast-forward, else a pointer move',
+    notes: ['same-tree commits are identical'],
+    options: { dir: { type: 'string' as const } },
+    run: (args) => runMerge({ positional: args.positionals, dir: args.values.dir as string | undefined }),
+  },
+  {
+    name: 'log',
+    usage: ['log [--branch <b>] [--limit N] [--json]', 'log <owner>/<name>[@branch] [--limit N] [--json]'],
+    summary: 'the commit history (tip first)',
+    notes: [
+      'with an <owner>/<name>[@branch] ref: the hub revision history (tip first,',
+      'dated)',
+    ],
+    options: {
+      branch: { type: 'string' as const },
+      limit: { type: 'string' as const },
+      json: { type: 'boolean' as const },
+      dir: { type: 'string' as const },
+    },
+    run: (args) => {
+      const logLimit = args.values.limit ? Number(args.values.limit) : undefined;
+      // --json 开关留在选项袋里（兼容，不报错）；输出统一 JSON 后不再往下传
+      return runLog({
+        branch: args.values.branch as string | undefined,
+        limit: logLimit !== undefined && Number.isInteger(logLimit) && logLimit > 0 ? logLimit : undefined,
+        dir: args.values.dir as string | undefined,
+        ref: args.positionals[0],
+        dataDir: str(args.values['data-dir']),
+      });
+    },
+  },
+  {
+    name: 'history',
+    usage: ['history reword|squash|drop|reset'],
+    summary: 'rewrite the local commit chain (git-style)',
+    notes: ['push reconciles with the hub — divergence needs --force'],
+    subcommands: [
+      {
+        name: 'reword',
+        usage: ['history reword <seq> -m <msg>'],
+        summary: "rename a commit's message",
+        options: {
+          dir: { type: 'string' as const },
+          message: { type: 'string' as const, short: 'm' },
+        },
+        // runHistory 的动作读 positional[0]——分发器吃掉了子命令名，这里补回去
+        run: (args) =>
+          runHistory({
+            positional: ['reword', ...args.positionals],
+            dir: args.values.dir as string | undefined,
+            message: args.values.message as string | undefined,
+          }),
+      },
+      {
+        name: 'squash',
+        usage: ['history squash <seq>'],
+        summary: 'fold a commit and its successor into one',
+        options: { dir: { type: 'string' as const } },
+        run: (args) => runHistory({ positional: ['squash', ...args.positionals], dir: args.values.dir as string | undefined }),
+      },
+      {
+        name: 'drop',
+        usage: ['history drop <seq>'],
+        summary: 'remove a commit from the chain',
+        options: { dir: { type: 'string' as const } },
+        run: (args) => runHistory({ positional: ['drop', ...args.positionals], dir: args.values.dir as string | undefined }),
+      },
+      {
+        name: 'reset',
+        usage: ['history reset <seq>'],
+        summary: 'rewind the branch to <seq> (later revisions dropped)',
+        options: { dir: { type: 'string' as const } },
+        run: (args) => runHistory({ positional: ['reset', ...args.positionals], dir: args.values.dir as string | undefined }),
+      },
+    ],
+  },
+  {
+    name: 'show',
+    usage: ['show <hash> [--json] [--doc]', 'show <owner>/<name>[@branch] [--rev <hash|vN>] [--json] [--doc]'],
+    summary: 'inspect a revision',
+    notes: [
+      'a <hash> is a local revision node (hash prefix OK);',
+      'an <owner>/<name>[@branch] is a hub revision, no local folder needed',
+      '(default = the branch head; vN = the Nth revision; --doc prints the',
+      'document JSON and hints the --base for the next commit)',
+    ],
+    options: {
+      json: { type: 'boolean' as const },
+      doc: { type: 'boolean' as const },
+      rev: { type: 'string' as const },
+      dir: { type: 'string' as const },
+    },
+    positionals: { min: 1 },
+    run: (args) =>
+      runShow({
+        hash: args.positionals[0]!,
+        doc: args.values.doc === true,
+        rev: args.values.rev as string | undefined,
+        dir: args.values.dir as string | undefined,
+        dataDir: str(args.values['data-dir']),
+      }),
+  },
+  {
+    name: 'lint',
+    usage: ['lint'],
+    summary: 'quality hints on the current branch head',
+    notes: ['read-only, exit 0'],
+    options: {
+      json: { type: 'boolean' as const },
+      dir: { type: 'string' as const },
+    },
+    // --json 开关留着（兼容，不报错）；输出统一 JSON 后不再往下传
+    run: (args) => runLint({ dir: str(args.values.dir) }),
+  },
+  {
+    name: 'search',
+    usage: ['search [query...] [--limit N] [--json] [--notes]', 'search --remote [query...] [--limit N] [--json]'],
+    summary: "search this practice's revisions",
+    notes: [
+      'with --remote: practices on the hub — public ones (hub ranking) plus',
+      'yours; no query = browse the newest public',
+    ],
+    options: {
+      limit: { type: 'string' as const },
+      json: { type: 'boolean' as const },
+      notes: { type: 'boolean' as const },
+      remote: { type: 'boolean' as const },
+      dir: { type: 'string' as const },
+    },
+    run: (args) => {
+      const limit = args.values.limit ? Number(args.values.limit) : 20;
+      // --json 开关留在选项袋里（兼容，不报错）；输出统一 JSON 后不再往下传
+      return runSearch({
+        positional: args.positionals,
+        limit: Number.isInteger(limit) && limit > 0 ? Math.min(limit, 50) : 20,
+        notes: args.values.notes === true,
+        dir: args.values.dir as string | undefined,
+        remote: args.values.remote === true,
+        dataDir: str(args.values['data-dir']),
+      });
+    },
+  },
+  {
+    name: 'similar',
+    usage: ['similar <hash> [--limit N] [--json]'],
+    summary: 'content neighbours within this practice',
+    options: {
+      limit: { type: 'string' as const },
+      json: { type: 'boolean' as const },
+      dir: { type: 'string' as const },
+    },
+    positionals: { min: 1 },
+    run: (args) => {
+      const simLimit = args.values.limit ? Number(args.values.limit) : 10;
+      return runSimilar({
+        ref: args.positionals[0]!,
+        limit: Number.isInteger(simLimit) && simLimit > 0 ? Math.min(simLimit, 50) : 10,
+        dir: args.values.dir as string | undefined,
+      });
+    },
+  },
+  {
+    name: 'note',
+    usage: ['note add|list|edit|delete'],
+    summary: 'local learning notes pinned to node hashes',
+    notes: ['.practi/notes.json, never uploaded'],
+    subcommands: [
+      {
+        name: 'add',
+        usage: ['note add <node> -m "<text>" [--json]'],
+        summary: 'pin a learning/reproduction note to a node hash',
+        notes: ['prefix OK; local only, never uploaded'],
+        options: {
+          message: { type: 'string' as const, short: 'm' },
+          json: { type: 'boolean' as const },
+          dir: { type: 'string' as const },
+        },
+        // runNote 的动作读 positional[0]——分发器吃掉了子命令名，这里补回去
+        run: (args) =>
+          runNote({
+            positional: ['add', ...args.positionals],
+            message: args.values.message as string | undefined,
+            dir: args.values.dir as string | undefined,
+          }),
+      },
+      {
+        name: 'list',
+        usage: ['note list [hash] [--json]'],
+        summary: 'list notes (grouped by owning document)',
+        notes: ["no arg = all notes; hash = only notes within that node's subtree"],
+        options: {
+          json: { type: 'boolean' as const },
+          dir: { type: 'string' as const },
+        },
+        run: (args) =>
+          runNote({
+            positional: ['list', ...args.positionals],
+            dir: args.values.dir as string | undefined,
+          }),
+      },
+      {
+        name: 'edit',
+        usage: ['note edit <note-id> -m "<new text>" [--json]'],
+        summary: "change a note's text",
+        options: {
+          message: { type: 'string' as const, short: 'm' },
+          json: { type: 'boolean' as const },
+          dir: { type: 'string' as const },
+        },
+        run: (args) =>
+          runNote({
+            positional: ['edit', ...args.positionals],
+            message: args.values.message as string | undefined,
+            dir: args.values.dir as string | undefined,
+          }),
+      },
+      {
+        name: 'delete',
+        usage: ['note delete <note-id>'],
+        summary: 'delete a note',
+        options: {
+          json: { type: 'boolean' as const },
+          dir: { type: 'string' as const },
+        },
+        run: (args) =>
+          runNote({
+            positional: ['delete', ...args.positionals],
+            dir: args.values.dir as string | undefined,
+          }),
+      },
+    ],
+  },
+  {
+    name: 'blob',
+    usage: ['blob add'],
+    summary: 'store an attachment\'s bytes',
+    subcommands: [
+      {
+        name: 'add',
+        usage: ['blob add <file-or-url> [--name <name>]', 'blob add <owner>/<name> <file-or-url> [--name <name>]'],
+        summary: 'store an attachment\'s bytes in the pool',
+        notes: [
+          'with an <owner>/<name> address: upload them straight to the hub and',
+          'print the ready-to-paste entry (no local pool touched)',
+        ],
+        options: {
+          name: { type: 'string' as const },
+          dir: { type: 'string' as const },
+        },
+        run: (args) =>
+          runBlobAdd({
+            name: args.values.name as string | undefined,
+            dir: args.values.dir as string | undefined,
+            positional: args.positionals,
+            dataDir: str(args.values['data-dir']),
+          }),
+      },
+    ],
+  },
+  {
+    name: 'gc',
+    usage: ['gc [--apply]'],
+    summary: 'free orphan blobs',
+    notes: ['dry-run by default'],
+    options: {
+      apply: { type: 'boolean' as const },
+      dir: { type: 'string' as const },
+    },
+    run: (args) => runGc({ dir: str(args.values.dir), apply: args.values.apply === true }),
+  },
+  {
+    name: 'web',
+    usage: ['web [--port 4317] [--no-open]'],
+    summary: 'browse practices in a local web UI',
+    notes: ['a practice folder serves it; anywhere else serves the practices home'],
+    options: {
+      port: { type: 'string' as const },
+      open: { type: 'boolean' as const, default: true },
+      'no-open': { type: 'boolean' as const },
+      dir: { type: 'string' as const },
+    },
+    run: (args) => {
+      const port = args.values.port ? Number(args.values.port) : 4317;
+      return runWeb({
+        dir: str(args.values.dir),
+        port: Number.isInteger(port) && port > 0 ? port : 4317,
+        open: args.values['no-open'] !== true,
+      });
+    },
+  },
+];

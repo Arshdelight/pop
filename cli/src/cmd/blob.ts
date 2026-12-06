@@ -4,7 +4,10 @@ import { createHash } from 'node:crypto';
 import { storeBlob } from '@arshdelight/pop-sdk';
 import { resolveRepo } from '../practice.js';
 import { fetchUrl } from '../net.js';
-import { defaultDataDir, remoteUrl } from '../state.js';
+import { defaultDataDir } from '../state.js';
+import { printJson, hint } from '../cli/output.js';
+import { CliError, EXIT, UsageError } from '../cli/errors.js';
+import { hubUrl } from '../cli/hub.js';
 import { uploadBlob } from '../client.js';
 import { parseCloneRef } from './clone.js';
 
@@ -35,6 +38,7 @@ export interface BlobEntry {
  * - `<owner>/<name> <file-or-url>`（两个位置参数且第一个带 /）：字节直接 PUT 上 hub，
  *   不落本地池——条目算法与本地完全一致（直连 hub 的写路径，2026-11-27）。
  *
+ * stdout 只有一个 JSON 值：条目 + storage（字节落了哪）；粘贴指引走 stderr。
  * Attachments are immutable content: the emitted entry goes into the author's
  * document JSON, never mutated onto an existing node.
  */
@@ -46,24 +50,30 @@ function safeDecode(s: string): string {
 export async function runBlobAdd(opts: BlobOpts): Promise<number> {
   const target = opts.positional[0];
   if (!target) {
-    console.error('usage: practi blob add <file-or-url> [--name <name>]   |   practi blob add <owner>/<name> <file-or-url> [--name <name>]   (straight to the hub)');
-    return 1;
+    throw new UsageError(
+      'blob add needs a file or URL',
+      'blob add <file-or-url> [--name <name>]   |   practi blob add <owner>/<name> <file-or-url> [--name <name>]   (straight to the hub)',
+    );
   }
   // 两个位置参数且第一个带 / = 直传 hub（地址只做合法性校验，不参与请求）
   if (target.includes('/') && opts.positional.length === 2) {
     const parsed = parseCloneRef(target);
     if (!parsed || parsed.owner === undefined) {
-      console.error('error: a hub practice needs its owner — `practi blob add <owner>/<name> <file-or-url> [--name <name>]`');
-      return 1;
+      throw new UsageError(
+        'a hub practice needs its owner — `practi blob add <owner>/<name> <file-or-url> [--name <name>]`',
+        'blob add <owner>/<name> <file-or-url> [--name <name>]',
+      );
     }
     const dataDir = opts.dataDir ?? defaultDataDir();
-    const remote = remoteUrl(dataDir);
+    const remote = hubUrl();
     return opts.positional[1]!.match(/^https?:\/\//i)
       ? blobFromUrl(opts.positional[1]!, opts.name, { dataDir, remote })
       : blobFromFile(opts.positional[1]!, opts.name, { dataDir, remote });
   }
   const repo = resolveRepo({ dir: opts.dir, verb: 'blob add' });
-  if (repo === null) return 1;
+  if (repo === null) {
+    throw new CliError('E_LOCAL', 'blob add works inside a practice folder — cd into one (or `practi new <name> --base <file>` / `practi clone <owner>/<name>`)', EXIT.FAILED);
+  }
   if (/^https?:\/\//i.test(target)) return blobFromUrl(target, opts.name, { poolDir: repo.poolDir });
   return blobFromFile(target, opts.name, { poolDir: repo.poolDir });
 }
@@ -112,42 +122,33 @@ type BlobSink = { poolDir: string } | { dataDir: string; remote: string };
 async function blobFromFile(target: string, name: string | undefined, sink: BlobSink): Promise<number> {
   const { entry, bytes } = entryFromFile(target, name);
   const failed = await sinkBytes(entry, bytes, sink);
-  if (failed !== null) {
-    console.error(`error: ${failed}`);
-    return 1;
-  }
-  printEntry(entry);
-  return 0;
+  if (failed !== null) throw new CliError('E_HUB_ERROR', failed, EXIT.FAILED);
+  return emitEntry(entry, sink);
 }
 
 async function blobFromUrl(url: string, name: string | undefined, sink: BlobSink): Promise<number> {
   const { entry, bytes } = await entryFromUrl(url, name);
   const failed = await sinkBytes(entry, bytes, sink);
-  if (failed !== null) {
-    console.error(`error: ${failed}`);
-    return 1;
-  }
-  printEntry(entry);
+  if (failed !== null) throw new CliError('E_HUB_ERROR', failed, EXIT.FAILED);
+  return emitEntry(entry, sink);
+}
+
+/** 成功出口：stdout 只印条目 + storage（字节落了哪）；粘贴指引走 stderr */
+function emitEntry(entry: BlobEntry, sink: BlobSink): number {
+  const storage: 'local' | 'hub' = 'poolDir' in sink ? 'local' : 'hub';
+  printJson({ ...entry, storage });
+  hint('paste this object into an action\'s "attachments", then reference it in content as ![caption](<name>)');
   return 0;
 }
 
-/** 把字节落到池（本地）或 hub（远程）。返回 null=成功；字符串=失败原因（已定形，调用方打） */
+/** 把字节落到池（本地）或 hub（远程）。返回 null=成功；字符串=失败原因（已定形，调用方抛） */
 async function sinkBytes(entry: BlobEntry, bytes: Buffer, sink: BlobSink): Promise<string | null> {
   if ('poolDir' in sink) {
     const stored = storeBlob(sink.poolDir, bytes);
     if (stored !== entry.hash) throw new Error('internal error: stored blob hash mismatch');
-    console.log(`stored:  ${stored}  (in ${sink.poolDir})`);
     return null;
   }
-  const err = await uploadBlob(sink.dataDir, sink.remote, entry.hash, bytes);
-  if (err !== null) return err;
-  console.log(`uploaded:  ${entry.hash}  (on the hub)`);
-  return null;
-}
-
-function printEntry(entry: BlobEntry): void {
-  console.log(JSON.stringify(entry, null, 2));
-  console.log('\npaste this object into an action\'s "attachments", then reference it in content as ![caption](<name>)');
+  return uploadBlob(sink.dataDir, sink.remote, entry.hash, bytes);
 }
 
 function sha256(bytes: Buffer): string {

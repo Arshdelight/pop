@@ -2,8 +2,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { exportSkill, importSkill, PracticeError, resolveNodeRef } from '@arshdelight/pop-sdk';
+import { exportSkill, importSkill, resolveNodeRef } from '@arshdelight/pop-sdk';
 import { openPool, resolveRepo } from '../practice.js';
+import { printJson, hint } from '../cli/output.js';
+import { CliError, EXIT, UsageError } from '../cli/errors.js';
 
 /**
  * practi skill 子命令：
@@ -15,6 +17,7 @@ import { openPool, resolveRepo } from '../practice.js';
  *   --dir <skills-dir> 覆盖；安装形态 <skills-dir>/use-practi/SKILL.md。
  *   install 幂等同步（含清理源里已不存在的陈旧文件），并顺带移除改名前安装的
  *   旧 use-pop 目录（CLI 自管产物）；update 要求已安装；uninstall 删整个目录。
+ *   stdout 只有一个 JSON 值（同步了哪些文件、跳过几个、清了哪些）；逐文件行不再打。
  * - import|export：skill ⇄ POP 转换（spec §1/§8），跑在 cwd 所在实例的内容池里。
  *   export 把池里的 POP 投影成可安装的技能目录（SKILL.md + 附件 +
  *   pop.doc.json sidecar）；import 是它的逆运算——sidecar 精确回放（附件文件
@@ -53,37 +56,29 @@ function sameBytes(a: string, b: string): boolean {
   return fa.length === fb.length && fa.equals(fb);
 }
 
-const kb = (n: number): string => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB`);
-
 /** 把包内 skill 目录同步到 target：写入缺失/有差异的文件，清理源里已不存在的陈旧文件 */
-function syncTo(src: string, target: string): { written: number; unchanged: number; pruned: number } {
+function syncTo(src: string, target: string): { written: string[]; unchanged: number; pruned: string[] } {
   const files = listFiles(src);
   const want = new Set(files);
-  let written = 0;
-  let unchanged = 0;
+  const written: string[] = [];
   for (const rel of files) {
     const from = path.join(src, rel);
     const to = path.join(target, rel);
-    if (fs.existsSync(to) && sameBytes(from, to)) {
-      unchanged++;
-      continue;
-    }
+    if (fs.existsSync(to) && sameBytes(from, to)) continue;
     fs.mkdirSync(path.dirname(to), { recursive: true });
     fs.copyFileSync(from, to);
-    console.log(`  ${rel}  written (${kb(fs.statSync(from).size)})`);
-    written++;
+    written.push(rel);
   }
-  let pruned = 0;
+  const pruned: string[] = [];
   if (fs.existsSync(target)) {
     for (const rel of listFiles(target)) {
       if (!want.has(rel)) {
         fs.rmSync(path.join(target, rel));
-        console.log(`  ${rel}  pruned (no longer in the package)`);
-        pruned++;
+        pruned.push(rel);
       }
     }
   }
-  return { written, unchanged, pruned };
+  return { written, unchanged: files.length - written.length, pruned };
 }
 
 export function runSkill(opts: SkillOpts): number {
@@ -95,42 +90,41 @@ export function runSkill(opts: SkillOpts): number {
 
   if (opts.action === 'uninstall') {
     if (!fs.existsSync(target)) {
-      console.error(`error: nothing to remove — ${target} does not exist`);
-      return 1;
+      throw new CliError('E_LOCAL', `nothing to remove — ${target} does not exist`, EXIT.FAILED);
     }
     if (!fs.existsSync(path.join(target, 'SKILL.md'))) {
-      console.error(`error: ${target} exists but has no SKILL.md — does not look like the ${SKILL_NAME} skill; remove it manually`);
-      return 1;
+      throw new CliError('E_LOCAL', `${target} exists but has no SKILL.md — does not look like the ${SKILL_NAME} skill; remove it manually`, EXIT.FAILED);
     }
     fs.rmSync(target, { recursive: true });
-    console.log(`removed:  ${SKILL_NAME} → ${target}`);
+    printJson({ action: 'uninstall', skill: SKILL_NAME, dir: target });
     return 0;
   }
 
   const src = sourceDir();
   if (!fs.existsSync(src)) {
-    console.error(`error: bundled skill not found at ${src} — the cli package is broken; reinstall it (npm install -g @arshdelight/practi)`);
-    return 1;
+    throw new CliError('E_LOCAL', `bundled skill not found at ${src} — the cli package is broken; reinstall it (npm install -g @arshdelight/practi)`, EXIT.FAILED);
   }
   if (opts.action === 'update' && !fs.existsSync(target)) {
-    console.error(`error: ${SKILL_NAME} is not installed in ${skillsDir} — run \`practi skill install\` first`);
-    return 1;
+    throw new CliError('E_LOCAL', `${SKILL_NAME} is not installed in ${skillsDir} — run \`practi skill install\` first`, EXIT.FAILED);
   }
 
   const existed = fs.existsSync(target);
   const { written, unchanged, pruned } = syncTo(src, target);
-  if (written === 0 && pruned === 0) {
-    console.log(`up to date: ${SKILL_NAME} → ${target} (${unchanged} file(s), nothing changed)`);
-  } else {
-    const verb = existed ? 'updated' : 'installed';
-    console.log(`${verb}: ${SKILL_NAME} → ${target} (${written} written, ${unchanged} unchanged${pruned > 0 ? `, ${pruned} pruned` : ''})`);
-  }
   // 改名迁移：旧 CLI 装的 use-pop 是本 CLI 自管产物，装新版时顺带移除，避免两份并存
   const legacyTarget = path.join(skillsDir, LEGACY_SKILL_NAME);
-  if (fs.existsSync(path.join(legacyTarget, 'SKILL.md'))) {
-    fs.rmSync(legacyTarget, { recursive: true });
-    console.log(`removed:   ${LEGACY_SKILL_NAME} → ${legacyTarget}  (replaced by ${SKILL_NAME})`);
-  }
+  const migrated = fs.existsSync(path.join(legacyTarget, 'SKILL.md'));
+  if (migrated) fs.rmSync(legacyTarget, { recursive: true });
+
+  printJson({
+    action: opts.action,
+    skill: SKILL_NAME,
+    dir: target,
+    status: written.length + pruned.length > 0 ? 'changed' : 'up-to-date',
+    written,
+    unchanged,
+    pruned,
+    ...(migrated ? { migrated_from: legacyTarget } : {}),
+  });
   return 0;
 }
 
@@ -147,65 +141,53 @@ function slugOrHash(name: string, hash: string): string {
 /** practi skill import <dir>：回放 `practi skill export` 导出的目录（sidecar 精确复放，附件重新入库入池） */
 function runSkillImport(opts: SkillOpts): number {
   if (!opts.positional) {
-    console.error('usage: practi skill import <skill-dir>');
-    return 1;
+    throw new UsageError('skill import needs a skill directory', 'skill import <skill-dir>');
   }
   const repo = resolveRepo({ verb: 'skill import' });
-  if (repo === null) return 1;
+  if (repo === null) {
+    throw new CliError('E_LOCAL', 'skill import works inside a practice folder — cd into one (or `practi new <name> --base <file>` / `practi clone <owner>/<name>`)', EXIT.FAILED);
+  }
   const skillDir = path.resolve(opts.positional);
   const ws = openPool(repo);
-
+  // SDK 的 PracticeError（E_NO_SIDECAR / E_BLOB_MISSING …）直接冒到统一错误出口
   const warns: string[] = [];
-  let res;
-  try {
-    res = importSkill(ws, skillDir, { warn: (m) => warns.push(m) });
-  } catch (e) {
-    const detail = e instanceof Error ? e.message : String(e);
-    console.error(`import failed: ${skillDir} — ${detail}`);
-    if (e instanceof PracticeError && e.hint) console.error(`  hint: ${e.hint}`);
-    return 1;
-  }
+  const res = importSkill(ws, skillDir, { warn: (m) => warns.push(m) });
 
-  console.log(`imported:  ${res.root}  (${res.count} node(s))`);
-  console.log(`  source:   ${res.sidecarUsed ? 'pop.doc.json sidecar replay (byte-identical hash)' : 'edited SKILL.md body (sidecar out of sync — new hash)'}`);
-  for (const w of warns) console.log(`  warning:  ${w}`);
-  console.log('  next:     staged in the pool, not on the chain — `practi commit -m "..."` records it');
+  hint('  next:     staged in the pool, not on the chain — `practi commit -m "..."` records it');
+  printJson({
+    action: 'import',
+    root_hash: res.root,
+    nodes: res.count,
+    source: res.sidecarUsed
+      ? 'pop.doc.json sidecar replay (byte-identical hash)'
+      : 'edited SKILL.md body (sidecar out of sync — new hash)',
+    warnings: warns,
+  });
   return 0;
 }
 
 /** practi skill export <ref> [--dir <out>]：POP → 技能目录（SKILL.md 投影 + 附件 + sidecar） */
 function runSkillExport(opts: SkillOpts): number {
   if (!opts.positional) {
-    console.error('usage: practi skill export <ref> [--dir <out-dir>]');
-    return 1;
+    throw new UsageError('skill export needs a node reference', 'skill export <ref> [--dir <out-dir>]');
   }
   const repo = resolveRepo({ verb: 'skill export' });
-  if (repo === null) return 1;
-  const ws = openPool(repo);
-
-  let rootHash: string;
-  try {
-    rootHash = resolveNodeRef(ws, opts.positional);
-  } catch (e) {
-    const detail = e instanceof Error ? e.message : String(e);
-    console.error(`export failed: ${opts.positional} — ${detail}`);
-    return 1;
+  if (repo === null) {
+    throw new CliError('E_LOCAL', 'skill export works inside a practice folder — cd into one (or `practi new <name> --base <file>` / `practi clone <owner>/<name>`)', EXIT.FAILED);
   }
+  const ws = openPool(repo);
+  const rootHash = resolveNodeRef(ws, opts.positional);
   const name = ws.nodes.get(rootHash)?.name ?? rootHash;
   const outDir = opts.dir ? path.resolve(opts.dir) : path.resolve(process.cwd(), slugOrHash(name, rootHash));
 
-  let res;
-  try {
-    res = exportSkill(ws, opts.positional, outDir);
-  } catch (e) {
-    const detail = e instanceof Error ? e.message : String(e);
-    console.error(`export failed: ${rootHash} — ${detail}`);
-    return 1;
-  }
+  // SDK 的 PracticeError（E_EXISTS / E_BLOB_MISSING …）直接冒到统一错误出口
+  const res = exportSkill(ws, opts.positional, outDir);
 
-  console.log(`exported:  ${res.rootHash} → ${outDir}`);
-  console.log(`  SKILL.md  (projection of the document)`);
-  for (const f of res.files) console.log(`  ${f}`);
-  console.log(`  pop.doc.json  (sidecar — re-import replays this exact document, lossless round-trip)`);
+  printJson({
+    action: 'export',
+    root_hash: res.rootHash,
+    dir: outDir,
+    files: ['SKILL.md', ...res.files, 'pop.doc.json'],
+  });
   return 0;
 }

@@ -2,40 +2,40 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { defaultDataDir } from '../state.js';
 import { chainPathFor, loadChain } from '../practice.js';
-import { shortHash } from '../render.js';
+import { UsageError } from '../cli/errors.js';
+import { hint, printJson } from '../cli/output.js';
 import { runLsRemote, runLsRemoteAccount } from './discover.js';
 
 export interface LsOpts {
   dataDir?: string;
-  json?: boolean;
   /** 列 hub 上我的实例（owner 全量视角），不扫本地家目录 */
   remote?: boolean;
   /** --remote 后面可选的账号：给了就列那个账号的公开实践 */
   positional?: string[];
 }
 
+const LS_USAGE = 'ls [--remote [<owner>]] [--json]';
+
 /**
- * practi ls [--json]：practices 家目录的跨实践概览（anywhere 命令，cwd 无关）。
+ * practi ls：practices 家目录的跨实践概览（anywhere 命令，cwd 无关）。
  * 家目录 = 配置家下的 practices/（与 `practi web` 家目录总览同源同判定：子目录含
  * .practi/chain.json 即收录）。unpushed = 全链 pushedAt 缺失的提交数——与 push 的
  * dirtyChain 判定同口径（本地 commit 未推、reword/squash 重写清戳都计入；push 后归零）。
- * `--remote <owner>` 列某个账号的公开实践（匿名可读）。
- * 2026-11-18 恢复：旧集中 workspace 的 direct/indirect 注册表语义已随实例文件夹模型
- * 退役（4ab7987），本命令是新语义重写，不是旧实现复用。
+ * `--remote <owner>` 列某个账号的公开实践（匿名可读）。本地与两种 --remote 都输出各自的
+ * JSON 数组（空是 []）；空态提示走 stderr。2026-11-18 恢复：旧集中 workspace 的
+ * direct/indirect 注册表语义已随实例文件夹模型退役（4ab7987），本命令是新语义重写。
  */
 export async function runLs(opts: LsOpts): Promise<number> {
   const owner = opts.positional?.[0];
   if (opts.positional !== undefined && opts.positional.length > 1) {
-    console.error('usage: practi ls [--remote [<owner>]] [--json]');
-    return 1;
+    throw new UsageError('ls takes at most one owner name (with --remote)', LS_USAGE);
   }
   if (opts.remote === true) {
-    if (owner !== undefined) return runLsRemoteAccount({ dataDir: opts.dataDir, json: opts.json === true, owner });
+    if (owner !== undefined) return runLsRemoteAccount({ dataDir: opts.dataDir, owner });
     return runLsRemote(opts);
   }
   if (owner !== undefined) {
-    console.error("error: an account goes with --remote — `practi ls --remote <owner>` lists that account's public practices");
-    return 1;
+    throw new UsageError("an account goes with --remote — `practi ls --remote <owner>` lists that account's public practices", LS_USAGE);
   }
   const home = path.join(opts.dataDir ?? defaultDataDir(), 'practices');
 
@@ -75,23 +75,9 @@ export async function runLs(opts: LsOpts): Promise<number> {
   }
   entries.sort((a, b) => (b.updated ?? '').localeCompare(a.updated ?? '') || a.name.localeCompare(b.name));
 
-  if (opts.json) {
-    console.log(JSON.stringify(entries, null, 2));
-    return 0;
-  }
-
   if (entries.length === 0) {
-    console.log(`(no practices in ${home} — create one with \`practi new <name>\`, or \`practi clone <owner>/<name>\`)`);
-    return 0;
+    hint(`(no practices in ${home} — create one with \`practi new <name>\`, or \`practi clone <owner>/<name>\`)`);
   }
-
-  const nameW = Math.min(Math.max(...entries.map((e) => e.name.length), 4), 28);
-  console.log(`${'name'.padEnd(nameW)}  branch       head          revs  unpushed`);
-  for (const e of entries) {
-    console.log(
-      `${e.name.padEnd(nameW)}  ${e.branch.padEnd(12)}${(e.head ? shortHash(e.head) : '-').padEnd(14)}` +
-        `${String(e.revisions).padStart(4)}  ${e.unpushed > 0 ? String(e.unpushed).padStart(8) : '-'.padStart(8)}`
-    );
-  }
+  printJson(entries);
   return 0;
 }

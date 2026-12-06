@@ -1,6 +1,9 @@
-import { defaultDataDir, remoteUrl } from '../state.js';
+import { defaultDataDir } from '../state.js';
+import { hubUrl } from '../cli/hub.js';
 import { fetchRemoteDoc } from '../client.js';
 import { fetchInstanceChain } from '../sync.js';
+import { CliError, EXIT } from '../cli/errors.js';
+import { printJson } from '../cli/output.js';
 import { dirtyGuardMessage, isDirty, openPool, resolveRepo, saveChain, writeWorkingFile } from '../practice.js';
 import { shortHash } from '../render.js';
 
@@ -16,20 +19,22 @@ export interface PullOpts {
  * - 远端支头前进且为本地链的延伸 → 支指针快进，工作文件回写到新头
  * - 远端头不在本地链（分叉）→ 报错（本地有未推修订时提示 --force 对账）
  * 实例须已推送过（owner 就位）——本地新实例没有远端可拉。工作文件有未提交改动时拒拉。
+ * 成功 printJson 结果对象；失败一律 throw（统一错误出口）。
  */
 export async function runPull(opts: PullOpts): Promise<number> {
   const dataDir = opts.dataDir ?? defaultDataDir();
-  const remote = remoteUrl(dataDir);
+  const remote = hubUrl();
   const repo = resolveRepo({ dir: opts.dir, verb: 'pull' });
-  if (repo === null) return 1;
+  if (repo === null) {
+    throw new CliError('E_LOCAL', 'pull works inside a practice folder — cd into one (or `practi new <name> --base <file>` / `practi clone <owner>/<name>`)', EXIT.FAILED);
+  }
   const chain = repo.chain;
   if (chain.owner === null) {
-    console.error(`error: practice "${chain.name}" has never been pushed — nothing to pull from`);
-    return 1;
+    throw new CliError('E_LOCAL', `practice "${chain.name}" has never been pushed — nothing to pull from`, EXIT.FAILED);
   }
+  const practice = `${chain.owner}/${chain.name}`;
   if (isDirty(repo)) {
-    console.error(`error: ${dirtyGuardMessage(repo)}`);
-    return 1;
+    throw new CliError('E_LOCAL', dirtyGuardMessage(repo), EXIT.FAILED);
   }
   openPool(repo); // 池标记就绪检查（practice.yaml/nodes 缺失即在此报）
 
@@ -46,8 +51,7 @@ export async function runPull(opts: PullOpts): Promise<number> {
         await fetchRemoteDoc(dataDir, repo.poolDir, remote, chain.owner, chain.name, chain.seq, rev.root_hash);
         fetched++;
       } catch (e) {
-        console.error(`pull failed: ${(e as Error).message}`);
-        return 1;
+        throw new CliError('E_HUB_ERROR', `pull failed: ${(e as Error).message}`, EXIT.FAILED);
       }
       chain.commits.push({
         seq: rev.seq,
@@ -81,13 +85,14 @@ export async function runPull(opts: PullOpts): Promise<number> {
   if (localHead !== null && hubHead !== null && !hubHeadKnown) {
     const localUnpushed = chain.commits.some((c) => c.pushedAt === undefined);
     saveChain(repo);
-    console.error(
+    throw new CliError(
+      'E_LOCAL',
       `pull: the hub's ${chain.name}@${chain.current} is at ${shortHash(hubHead)}, not in your local chain` +
         (localUnpushed
           ? ' — and you have unpushed local revisions. Reconcile by hand (history reset), then `practi push --force`'
-          : ' — consider `practi push --force` to overwrite the hub')
+          : ' — consider `practi push --force` to overwrite the hub'),
+      EXIT.FAILED,
     );
-    return 1;
   }
 
   if (hubHead !== null && hubHead !== localHead) {
@@ -96,14 +101,19 @@ export async function runPull(opts: PullOpts): Promise<number> {
   }
 
   saveChain(repo);
+  const head = chain.branches[chain.current];
   if (fetched === 0 && added === 0 && hubHead === localHead) {
-    console.log('up to date — nothing new to pull');
+    printJson({ practice, branch: chain.current, action: 'up-to-date', documents: 0, revisions: 0, head });
     return 0;
   }
-  const head = chain.branches[chain.current];
   if (head !== null) writeWorkingFile(repo, head);
-  console.log(
-    `pulled:  ${fetched} document(s), ${added} chain revision(s) — ${chain.name}@${chain.current} → ${shortHash(head ?? '')}  (working file updated)`
-  );
+  printJson({
+    practice,
+    branch: chain.current,
+    action: 'pulled',
+    documents: fetched,
+    revisions: added,
+    head,
+  });
   return 0;
 }

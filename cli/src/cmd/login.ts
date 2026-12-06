@@ -1,122 +1,115 @@
-import { DEFAULT_REMOTE_URL, defaultDataDir, describeDataDir, loadState, remoteUrl } from '../state.js';
+import { defaultDataDir, describeDataDir } from '../state.js';
 import { CLI_VERSION, POP_SPEC_VERSION } from '../version.js';
 import {
-  saveCredentials,
-  deleteCredentials,
-  loadCredentials,
+  deleteIdentity,
+  deleteLegacyCredentials,
+  identityFilePath,
   isAccessTokenFresh,
-  authPath,
-  type Credentials,
+  loadLegacyCredentials,
+  saveIdentity,
+  setCurrentIdentity,
+  type Identity,
 } from '../credentials.js';
+import { KNOWN_SCOPES, DEFAULT_LOGIN_SCOPES } from '../cli/scopes.js';
+import { hubUrl } from '../cli/hub.js';
+import { CliError, UsageError } from '../cli/errors.js';
+import { EXIT } from '../cli/exit.js';
+import { hint, printJson } from '../cli/output.js';
+import { resolveIdentity } from '../cli/identity.js';
 import {
   cliResource,
-  clientExists,
+  clientInfo,
   discoverAs,
   registerClient,
   createLoopbackSession,
   generatePkcePair,
   buildAuthorizeUrl,
-  openAuthorizeUrl,
   exchangeCode,
   revokeToken,
-  LOGIN_SCOPES,
 } from '../oauth.js';
 import {
   loadRegisteredClientId,
   saveRegisteredClientId,
   forgetRegisteredClientId,
 } from '../client-registry.js';
-import { authedFetch, validAccessToken, HubUnreachableError } from '../client.js';
+import { validAccessToken } from '../client.js';
+import { fetchUrl } from '../net.js';
+import { openBrowser } from '../web.js';
 
 export interface LoginOpts {
   dataDir?: string;
-  /** 不自动开浏览器，只打印授权 URL（适合无头环境/agent） */
+  /** 不自动开浏览器，授权 URL 走 stderr（单行 JSON：{ authorize_url }；适合无头环境/agent） */
   noOpen?: boolean;
-  /** 退出并重登一步到位：先 revoke + 清凭据再走完整登录；未登录时无痕退化为纯 login */
+  /** 保留兼容旧调用，不再做事——现在每次登录都是“给这个账号换一份凭据”，不需要先退出 */
   reauth?: boolean;
+  /** 申请的范围（原始串：空格或逗号分隔；缺省=六项非危险范围） */
+  scopes?: string;
+}
+
+/** 登录范围：没给就是默认六项；给了就拆开、去重、按 KNOWN_SCOPES 的顺序排；有不认识的报用法错 */
+export function resolveScopes(raw: string | undefined): string[] {
+  if (raw === undefined || raw.trim() === '') return [...DEFAULT_LOGIN_SCOPES];
+  const picked = [...new Set(raw.split(/[\s,]+/).filter((s) => s !== ''))];
+  const unknown = picked.filter((s) => !(KNOWN_SCOPES as readonly string[]).includes(s));
+  if (unknown.length > 0) {
+    throw new UsageError(
+      `unknown scope${unknown.length > 1 ? 's' : ''}: ${unknown.join(', ')} — valid scopes: ${KNOWN_SCOPES.join(' ')}`,
+    );
+  }
+  return picked.sort((a, b) => KNOWN_SCOPES.indexOf(a as (typeof KNOWN_SCOPES)[number]) - KNOWN_SCOPES.indexOf(b as (typeof KNOWN_SCOPES)[number]));
+}
+
+/** 问 hub 这个 access token 是哪个账号的（GET /api/auth/me）；问不出 → null */
+async function usernameForToken(hub: string, accessToken: string): Promise<string | null> {
+  try {
+    const r = await fetchUrl(`${hub}/api/auth/me`, {
+      headers: { authorization: `Bearer ${accessToken}`, accept: 'application/json' },
+    });
+    const body = JSON.parse(r.bytes.toString('utf8')) as { username?: unknown };
+    return typeof body.username === 'string' && body.username !== '' ? body.username.toLowerCase() : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
- * 升级衔接：删旧凭据前，把凭据里的 client_id 抢救进登记文件（该 remote 还没有登记时）——
- * 0.29 之前的用户第一次重登不用新登记。只认与本次 resource 一致的凭据，
- * 另一个 hub 签发的 client_id 对当前 remote 没有意义。
- */
-function carryOverRegisteredClient(dataDir: string, remote: string, resource: string, creds: Credentials): void {
-  if (!creds.client_id) return;
-  if (creds.resource && creds.resource !== resource) return;
-  if (loadRegisteredClientId(dataDir, remote) !== null) return;
-  saveRegisteredClientId(dataDir, remote, creds.client_id);
-}
-
-/**
- * practi login：OAuth 2.1 Authorization Code + PKCE（loopback 回调）登录 practihub。
- * 浏览器授权 → 换 access+refresh token → 凭证存 $dataDir/practi.auth.json（独立于 workspace 状态）。
- * 之后命令自动用 refresh token 续期（rotation），无需再次交互。
- * client_id 按 remote 记在 $dataDir/practi.client.json：登记一次就复用，不再每次登录都往 hub
- * 新增一条登记（hub 对回环回调忽略端口比较，RFC 8252——一个登记可以一直用）。
- * 登记在 hub 侧没了（client-info 404）才重新登记——每次登录前先问一次。
- * --reauth：已登录时不必先 logout——一步重换凭据（revoke 是 best-effort，不阻塞）。
+ * practi login [--scopes …] [--no-open]：OAuth 2.1 Authorization Code + PKCE（loopback 回调）
+ * 登录 practihub。默认申请六项非危险范围；申请超出已登记客户端的登记范围时重新登记客户端
+ * （新 client_id 覆盖记进登记文件）。成功后凭据落在该账号名下（accounts/<账号名>.json）
+ * 并成为当前身份。多身份下再登录是正常操作（没有 already logged in 一说）。
+ * 升级衔接：盘上还有旧的单文件凭据（practi.auth.json）时，登录顺手把它迁入新布局——
+ * 问得出账号名就存成它自己的身份，问不出（过期/另一个 hub 签的）直接丢，旧文件必删。
  */
 export async function runLogin(opts: LoginOpts): Promise<number> {
   const dataDir = opts.dataDir ?? defaultDataDir();
-  const remote = remoteUrl(dataDir);
-  const resource = cliResource(remote);
-  const existing = loadCredentials(dataDir);
-  if (opts.reauth === true && existing) {
-    const revokeTarget = existing.resource && existing.resource !== resource
-      ? existing.resource.replace(/\/cli$/, '')
-      : remote;
-    await revokeToken(revokeTarget, existing.client_id, existing.refresh_token, 'refresh_token');
-    carryOverRegisteredClient(dataDir, remote, resource, existing);
-    deleteCredentials(dataDir);
-    console.log('logged out');
-  } else if (existing) {
-    if (existing.resource && existing.resource !== resource) {
-      // 凭据由另一个 hub 签发，对当前 remote 无用——清掉直接走新登录
-      // （client_id 不抢救：那是另一个 hub 的登记）
-      console.error(`note: stored credentials were issued for ${existing.resource}, not ${resource} — clearing them`);
-      deleteCredentials(dataDir);
-    } else if (isAccessTokenFresh(existing)) {
-      console.error('error: already logged in — use `practi login --reauth` (or logout first)');
-      return 1;
-    } else {
-      // access 已过期：探一次 refresh。被拒=凭据已死，自动清除后继续；连不上=生死未知，保留并退出
-      try {
-        await validAccessToken(dataDir, remote);
-        console.error('error: already logged in — use `practi login --reauth` (or logout first)');
-        return 1;
-      } catch (e) {
-        if (e instanceof HubUnreachableError) {
-          console.error(`error: already logged in, but the session cannot be verified — ${e.message}`);
-          console.error('        use `practi login --reauth` to force a fresh session');
-          return 1;
-        }
-        console.error(`note: stored credentials are dead — clearing them (${(e as Error).message})`);
-        carryOverRegisteredClient(dataDir, remote, resource, existing);
-        deleteCredentials(dataDir);
-      }
-    }
-  }
-  console.log(`logging in to ${remote}`);
-  console.log(`resource: ${resource}`);
-  console.log(`scopes:   ${LOGIN_SCOPES}`);
+  const hub = hubUrl();
+  const resource = cliResource(hub);
+  const scopes = resolveScopes(opts.scopes);
 
-  const meta = await discoverAs(remote);
   const session = createLoopbackSession();
   try {
-    // client_id 复用：登记文件里有就先问 hub 是否还认——exists/unknown 都复用（unknown 是
-    // 网络失败或应答形状不对，不能因此多登记一条），只有 missing（hub 确认没了）才重登记。
-    let clientId = loadRegisteredClientId(dataDir, remote);
-    if (clientId !== null && (await clientExists(remote, clientId)) === 'missing') {
-      forgetRegisteredClientId(dataDir, remote);
-      clientId = null;
+    // client_id 复用：登记文件里有就先问 hub——missing（确认没了）→ 丢掉重登记；
+    // exists 且申请的范围超出登记范围 → 重新登记一个（声明这次申请的范围）；unknown → 复用。
+    let clientId = loadRegisteredClientId(dataDir, hub);
+    if (clientId !== null) {
+      const info = await clientInfo(hub, clientId);
+      if (info.state === 'missing') {
+        forgetRegisteredClientId(dataDir, hub);
+        clientId = null;
+      } else if (
+        info.state === 'exists' &&
+        !scopes.every((s) => info.scope.includes(s))
+      ) {
+        clientId = null;
+      }
     }
     if (clientId === null) {
-      const { client_id: fresh } = await registerClient(remote, session.redirectUri);
+      const { client_id: fresh } = await registerClient(hub, session.redirectUri, scopes);
       // 立刻记账，赶在打开浏览器之前：授权随时可能被中途放弃，登记先落盘，下次登录直接复用
-      saveRegisteredClientId(dataDir, remote, fresh);
+      saveRegisteredClientId(dataDir, hub, fresh);
       clientId = fresh;
     }
+    const meta = await discoverAs(hub);
     const pkce = generatePkcePair();
     const url = buildAuthorizeUrl({
       authorizationEndpoint: meta.authorization_endpoint,
@@ -125,44 +118,106 @@ export async function runLogin(opts: LoginOpts): Promise<number> {
       state: session.state,
       codeChallenge: pkce.challenge,
       resource,
+      scope: scopes,
     });
-    openAuthorizeUrl(url, opts.noOpen !== true);
+    if (opts.noOpen === true) {
+      // 授权网址走 stderr 的一行 JSON（方便逐行读）；stdout 只留最后的结果对象
+      process.stderr.write(JSON.stringify({ authorize_url: url }) + '\n');
+    } else {
+      openBrowser(url);
+      hint(`opened ${hub} in the browser — waiting for the authorization…`);
+    }
 
     const code = await session.waitForCode();
-    const tokens = await exchangeCode(remote, {
+    const tokens = await exchangeCode(hub, {
       clientId,
       redirectUri: session.redirectUri,
       code,
       verifier: pkce.verifier,
     });
 
-    saveCredentials(dataDir, {
+    // 问 hub 账号名：凭据按账号名落文件，没有它就没法落盘
+    const grantedScopes = tokens.scope.split(/\s+/).filter((s) => s !== '');
+    const username = await usernameForToken(hub, tokens.access_token);
+    if (username === null) {
+      throw new CliError('E_LOGIN_ME_FAILED', 'login succeeded but the account name could not be read from the hub', EXIT.FAILED);
+    }
+
+    const identity: Identity = {
       schema: 1,
+      kind: 'oauth',
+      username,
+      hub,
       client_id: clientId,
       resource,
-      scope: tokens.scope || LOGIN_SCOPES,
+      scope: tokens.scope || scopes.join(' '),
       client_name: 'practi cli',
       access_token: tokens.access_token,
       refresh_token: tokens.refresh_token,
       expires_at: Date.now() + tokens.expires_in * 1000,
+    };
+    // 先落新身份并设为当前（登录＝切到这个账号），再迁旧文件——顺序保证旧迁移不抢当前身份
+    saveIdentity(dataDir, identity);
+    setCurrentIdentity(dataDir, username);
+
+    // 旧的单文件凭据迁走：access 还新鲜就问出它的账号名，是另一个账号就存成它自己的身份；
+    // 问不出（过期、另一个 hub 签的）直接丢。无论哪种，旧文件必删。
+    const legacy = loadLegacyCredentials(dataDir);
+    if (legacy !== null) {
+      if (isAccessTokenFresh(legacy)) {
+        const legacyHub = legacy.resource.replace(/\/cli$/, '');
+        const legacyName = await usernameForToken(legacyHub, legacy.access_token ?? '');
+        if (legacyName !== null && legacyName !== username) {
+          saveIdentity(dataDir, {
+            schema: 1,
+            kind: 'oauth',
+            username: legacyName,
+            hub: legacyHub,
+            client_id: legacy.client_id,
+            resource: legacy.resource,
+            scope: legacy.scope,
+            client_name: legacy.client_name,
+            access_token: legacy.access_token,
+            expires_at: legacy.expires_at,
+            refresh_token: legacy.refresh_token,
+          });
+        }
+      }
+      deleteLegacyCredentials(dataDir);
+    }
+
+    printJson({
+      username,
+      hub,
+      scopes: grantedScopes.length > 0 ? grantedScopes : scopes,
+      identity_file: identityFilePath(dataDir, username),
     });
-    console.log(`logged in to ${remote} — credentials stored in ${authPath(dataDir)}`);
     return 0;
   } finally {
     session.close();
   }
 }
 
-/** practi logout：服务端 revoke（best-effort）+ 删除本地凭证 */
+/**
+ * practi logout [--as <账号>]：oauth 身份先对它的 hub 尽力 revoke（best-effort，不阻塞），
+ * 再删那一个身份文件（--as 或当前身份；来自旧文件的删旧文件）；PRACTI_TOKEN 环境身份
+ * 什么都不删。输出 JSON { logged_out: <账号名 | null> }。
+ */
 export async function runLogout(opts: { dataDir?: string }): Promise<number> {
   const dataDir = opts.dataDir ?? defaultDataDir();
-  const state = loadState(dataDir);
-  const creds = loadCredentials(dataDir);
-  if (creds && state.remote) {
-    await revokeToken(state.remote.url, creds.client_id, creds.refresh_token, 'refresh_token');
+  const id = resolveIdentity(dataDir);
+  if (id.kind === 'oauth') {
+    const oauth = id.identity && id.identity.kind === 'oauth' ? id.identity : null;
+    const clientId = oauth?.client_id ?? id.legacy?.client_id ?? '';
+    const refreshToken = oauth?.refresh_token ?? id.legacy?.refresh_token ?? '';
+    await revokeToken(id.hub, clientId, refreshToken, 'refresh_token');
   }
-  deleteCredentials(dataDir);
-  console.log('logged out');
+  if (id.source === 'legacy') {
+    deleteLegacyCredentials(dataDir);
+  } else if (id.source !== 'env') {
+    if (id.username !== null) deleteIdentity(dataDir, id.username);
+  }
+  printJson({ logged_out: id.username });
   return 0;
 }
 
@@ -170,31 +225,39 @@ export interface MeOpts {
   dataDir?: string;
 }
 
-/** practi me：登录态 + 配置面（原 `practi config` 并入，2026-11-27）。未登录也打印
- *  配置家与 remote（标明默认值还是 remote set 设的），并指路 `practi login`。 */
+/**
+ * practi me：版本、配置家、这次连的 hub、身份与 hub 应答（全 JSON）。未登录抛
+ * NotLoggedInError（冒到最外层：JSON 错误、退出码 2）。/api/auth/me 不是 200 → account: null。
+ */
 export async function runMe(opts: MeOpts): Promise<number> {
   const dataDir = opts.dataDir ?? defaultDataDir();
-  const { dir, via } = describeDataDir(opts.dataDir);
-  const state = loadState(dataDir);
-  const configured = state.remote !== undefined;
-  const remote = configured ? state.remote!.url : DEFAULT_REMOTE_URL;
-  console.log(`practi:    ${CLI_VERSION}   pop-spec: ${POP_SPEC_VERSION}`);
-  console.log(`config home: ${dir}  (via ${via})  — credentials + remote; practice folders live anywhere`);
-  console.log(`remote:     ${remote}${configured ? '  (set with `practi remote set`)' : '  (default — change with `practi remote set <url>`)'}`);
-  const creds = loadCredentials(dataDir);
-  if (!creds) {
-    console.error('not logged in — run `practi login` first');
-    return 1;
+  const { dir } = describeDataDir(opts.dataDir);
+  // oauth 身份的 access token 过期就先续签；续签失败不拦（me 是用来看现状的，account 报 null 即可）。
+  // 没登录时两边都抛 NotLoggedInError。
+  const id = await validAccessToken(dataDir).catch(() => resolveIdentity(dataDir));
+  let account: Record<string, unknown> | null = null;
+  try {
+    const r = await fetchUrl(`${id.hub}/api/auth/me`, {
+      headers: { authorization: `Bearer ${id.accessToken}`, accept: 'application/json' },
+    });
+    if (r.ok) account = JSON.parse(r.bytes.toString('utf8')) as Record<string, unknown>;
+  } catch {
+    account = null;
   }
-  const res = await authedFetch(dataDir, remote, '/api/auth/me');
-  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) {
-    console.error(`error: not authenticated — ${typeof body.error === 'string' ? body.error : `HTTP ${res.status}`}`);
-    return 1;
-  }
-  console.log(`username:     ${body.username ?? '(unknown)'}`);
-  console.log(`profile:      ${body.profileUsername ?? '(none)'}`);
-  if (body.role) console.log(`role:         ${body.role}`);
-  if (creds.scope) console.log(`scopes:       ${creds.scope}`);
+  const scope = id.identity && id.identity.kind === 'oauth' ? id.identity.scope : id.legacy?.scope;
+  const scopes = typeof scope === 'string' && scope !== '' ? scope.split(/\s+/).filter((s) => s !== '') : undefined;
+  printJson({
+    version: CLI_VERSION,
+    pop_spec: POP_SPEC_VERSION,
+    data_dir: dir,
+    hub: id.hub,
+    identity: {
+      username: id.username,
+      source: id.source,
+      kind: id.kind,
+      ...(scopes !== undefined ? { scopes } : {}),
+    },
+    account,
+  });
   return 0;
 }

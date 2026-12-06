@@ -59,6 +59,15 @@ describe('resolveProxyFor', () => {
     expect(p?.port).toBe('7897');
   });
 
+  it('never proxies loopback targets, whatever the env or the system proxy says', () => {
+    const env = { HTTP_PROXY: 'http://p:1', HTTPS_PROXY: 'http://p:1', ALL_PROXY: 'http://p:1' };
+    for (const u of ['http://127.0.0.1:3001/api', 'http://localhost:3001/', 'http://[::1]:3001/', 'http://127.5.4.3/', 'http://api.localhost/']) {
+      expect(resolveProxyFor(new URL(u), { env, systemProxy: sys }), u).toBeNull();
+    }
+    // 非回环照常走代理
+    expect(resolveProxyFor(new URL('http://x.test/'), { env, systemProxy: sys })?.port).toBe('1');
+  });
+
   it('returns null when the system proxy is disabled or absent', () => {
     expect(resolveProxyFor(new URL('https://x.test/'), { env: {}, systemProxy: null })).toBeNull();
   });
@@ -84,14 +93,15 @@ describe('resolveProxyFor', () => {
 /* ── 端到端（真 socket）── */
 
 describe('fetchUrl', () => {
-  /** 一个只会说「代理语」的极简 HTTP 代理：转发绝对 URI 请求 */
+  /** 一个只会说「代理语」的极简 HTTP 代理：收绝对 URI 请求，一律转给本机的源站（主机名随意，
+   *  这样用例可以拿非回环的主机名当目标——回环地址 practi 从不走代理） */
   async function startProxy(): Promise<{ port: number; seen: string[] }> {
     const seen: string[] = [];
     const server = http.createServer((req, res) => {
       seen.push(req.url ?? '');
       const target = new URL(req.url ?? '');
       const up = http.request(
-        { host: target.hostname, port: target.port, path: `${target.pathname}${target.search}`, method: 'GET' },
+        { host: '127.0.0.1', port: target.port, path: `${target.pathname}${target.search}`, method: 'GET' },
         (upRes) => {
           res.writeHead(upRes.statusCode ?? 502, upRes.headers);
           upRes.pipe(res);
@@ -128,7 +138,7 @@ describe('fetchUrl', () => {
   it('routes the request through the proxy when one is configured', async () => {
     const origin = await startOrigin();
     const proxy = await startProxy();
-    const r = await fetchUrl(`http://127.0.0.1:${origin}/via-proxy`, {
+    const r = await fetchUrl(`http://hub.test:${origin}/via-proxy`, {
       proxy: { env: { HTTP_PROXY: `http://127.0.0.1:${proxy.port}` }, systemProxy: null },
     });
     expect(r.ok).toBe(true);
@@ -137,6 +147,17 @@ describe('fetchUrl', () => {
     expect(proxy.seen).toHaveLength(1);
     expect(proxy.seen[0]).toContain('/via-proxy');
     expect(proxy.seen[0].startsWith('http://')).toBe(true);
+  });
+
+  it('never routes a loopback target through the proxy (DELETE bodies get dropped by forwarding proxies)', async () => {
+    const origin = await startOrigin();
+    const proxy = await startProxy();
+    const r = await fetchUrl(`http://127.0.0.1:${origin}/direct`, {
+      proxy: { env: { HTTP_PROXY: `http://127.0.0.1:${proxy.port}`, NO_PROXY: '' }, systemProxy: { server: `127.0.0.1:${proxy.port}` } },
+    });
+    expect(r.ok).toBe(true);
+    expect(r.bytes.toString()).toBe('hello through the proxy');
+    expect(proxy.seen).toEqual([]);
   });
 
   it('follows redirects itself when going through a proxy', async () => {
@@ -153,12 +174,13 @@ describe('fetchUrl', () => {
       void listen(server).then(resolve);
     });
     const proxy = await startProxy();
-    const r = await fetchUrl(`http://127.0.0.1:${origin}/start`, {
+    const r = await fetchUrl(`http://hub.test:${origin}/start`, {
       proxy: { env: { HTTP_PROXY: `http://127.0.0.1:${proxy.port}` }, systemProxy: null },
     });
     expect(r.status).toBe(200);
     expect(r.bytes.toString()).toBe('landed');
     expect(r.finalUrl).toContain('/end');
+    expect(proxy.seen.length).toBeGreaterThan(0);
   });
 
   it('enforces the byte cap', async () => {

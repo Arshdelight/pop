@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parseDocument } from '@arshdelight/pop-sdk';
-import { freePort, init, pop, runIn, tempDataDir, chainOf, workingFile, poolFile, writeDoc } from './helpers.js';
+import { freePort, init, json, pop, runIn, tempDataDir, chainOf, workingFile, poolFile, writeDoc, useHubUrl, restoreHubUrl } from './helpers.js';
 
 /**
  * 实例文件夹 + hub 桥集成测试（文件夹模型，2026-10-20）：本地 mock hub 打桩端点，
@@ -185,6 +185,7 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
+  restoreHubUrl();
   server.close();
 });
 
@@ -192,8 +193,7 @@ afterAll(() => {
 async function hubHome(): Promise<string> {
   const dir = tempDataDir();
   await init(dir);
-  const rs = await pop(dir, ['remote', 'set', baseUrl]);
-  if (rs.code !== 0) throw new Error(`remote set failed: ${rs.stderr}`);
+  useHubUrl(baseUrl);
   fs.writeFileSync(
     path.join(dir, 'practi.auth.json'),
     JSON.stringify({
@@ -237,7 +237,8 @@ describe('new：实例文件夹诞生', () => {
 
     const again = await runIn(parent, home, ['new', 'my-practice']);
     expect(again.code).toBe(1);
-    expect(again.stderr).toMatch(/already exists/);
+    // 目录已存在的具体原因进 stdout 的错误对象（4b-5：createRepo 抛 CliError，不再打 stderr）
+    expect(json(again.stdout).error.message).toMatch(/already exists/);
   });
 
   it('new 空仓库：链空支 null，工作文件不存在时 commit 给指引', async () => {
@@ -248,7 +249,7 @@ describe('new：实例文件夹诞生', () => {
     expect(chainOf(repo).branches).toEqual({ main: null });
     const c = await runIn(repo, home, ['commit', '-m', 'x']);
     expect(c.code).toBe(1);
-    expect(c.stderr).toMatch(/working file empty-practice\.json not found/);
+    expect(json(c.stdout).error.message).toMatch(/working file empty-practice\.json not found/);
   });
 });
 
@@ -272,7 +273,8 @@ describe('commit：快照工作文件（本地）', () => {
 
     const again = await runIn(repo, home, ['commit', '-m', 'noop']);
     expect(again.code).toBe(0);
-    expect(again.stdout).toMatch(/nothing to commit/);
+    expect(json(again.stdout).action).toBe('none');
+    expect(json(again.stdout).message).toMatch(/nothing to commit/);
     expect(chainOf(repo).commits).toHaveLength(2);
   });
 
@@ -293,7 +295,7 @@ describe('commit：快照工作文件（本地）', () => {
     fs.writeFileSync(wf, '{ not json', 'utf8');
     const out = await runIn(repo, home, ['commit', '-m', 'bad']);
     expect(out.code).toBe(1);
-    expect(out.stderr).toMatch(/E_JSON/);
+    expect(json(out.stdout).error.code).toBe('E_JSON');
     expect(chainOf(repo).commits.length).toBe(before);
   });
 
@@ -333,25 +335,27 @@ describe('export：修订 → 文档文件', () => {
 });
 
 describe('branch / switch：支指针 + dirty 守卫', () => {
-  it('branch 建删列；* 标当前支；switch 回写工作文件，dirty 拒切', async () => {
+  it('branch 建删列；switch 回写工作文件，dirty 拒切', async () => {
     const home = await hubHome();
     const { repo, root } = await practiceWithCommit(home);
     await runIn(repo, home, ['branch', 'feat']);
-    const list1 = await runIn(repo, home, ['branch']);
-    expect(list1.stdout).toMatch(/\* main/);
-    expect(list1.stdout).toMatch(/^  feat/m);
+    const list1 = json((await runIn(repo, home, ['branch'])).stdout) as { practice: string; current: string; branches: { name: string; head: string | null }[] };
+    expect(list1.current).toBe('main');
+    expect(list1.branches.map((b) => b.name)).toEqual(['main', 'feat']);
+    expect(list1.branches[0]!.head).toBe(chainOf(repo).branches.main);
 
     const sw = await runIn(repo, home, ['switch', 'feat']);
     expect(sw.code).toBe(0);
-    const list2 = await runIn(repo, home, ['branch']);
-    expect(list2.stdout).toMatch(/\* feat/);
+    expect(json(sw.stdout)).toMatchObject({ practice: 'my-practice', branch: 'feat' });
+    const list2 = json((await runIn(repo, home, ['branch'])).stdout) as { current: string };
+    expect(list2.current).toBe('feat');
 
     // dirty：改工作文件后拒切，头不变
     const wf = workingFile(repo);
     fs.writeFileSync(wf, JSON.stringify({ ...DOC, content: 'dirty' }, null, 2) + '\n', 'utf8');
     const refused = await runIn(repo, home, ['switch', 'main']);
     expect(refused.code).toBe(1);
-    expect(refused.stderr).toMatch(/uncommitted changes/);
+    expect(json(refused.stdout).error.message).toMatch(/uncommitted changes/);
     expect(chainOf(repo).current).toBe('feat');
 
     fs.writeFileSync(wf, JSON.stringify(DOC, null, 2) + '\n', 'utf8');
@@ -386,13 +390,13 @@ describe('merge：FF 与指针移动 + dirty 守卫', () => {
 
     const ff = await runIn(repo, home, ['switch', 'main']).then(() => runIn(repo, home, ['merge', 'feat']));
     expect(ff.code).toBe(0);
-    expect(ff.stdout).toMatch(/fast-forward: main/);
+    expect(json(ff.stdout)).toMatchObject({ branch: 'main', merged: 'feat', action: 'fast-forward', head: featHead });
     const chain = chainOf(repo);
     expect(chain.branches.main).toBe(featHead);
     expect(chain.commits).toHaveLength(2); // FF 零新提交
     expect((JSON.parse(fs.readFileSync(wf, 'utf8')) as { name: string }).name).toBe(DOC2.name); // 工作文件跟头
 
-    // 分叉：topic 从 v1 建支，独立提交 → main 合并 = 指针移动
+    // 分叉：topic 从 v1 建支，独立提交 → main 合并 = 指针移动（divergence 提示进 warnings）
     await runIn(repo, home, ['branch', 'topic', '--from', chain.commits[0]!.root]);
     await runIn(repo, home, ['switch', 'topic']);
     fs.writeFileSync(wf, JSON.stringify({ name: 'Topic pop', content: 'topic body' }, null, 2) + '\n', 'utf8');
@@ -400,24 +404,28 @@ describe('merge：FF 与指针移动 + dirty 守卫', () => {
     await runIn(repo, home, ['switch', 'main']);
     const diverged = await runIn(repo, home, ['merge', 'topic']);
     expect(diverged.code).toBe(0);
-    expect(diverged.stdout).toMatch(/pointer move/);
+    const dm = json(diverged.stdout) as { action: string; warnings?: string[] };
+    expect(dm.action).toBe('merged');
+    expect(dm.warnings?.join(' ')).toMatch(/push --force/);
     expect(chainOf(repo).branches.main).toBe(chainOf(repo).branches.topic);
 
     // dirty 拒合并
     fs.writeFileSync(wf, JSON.stringify({ ...DOC, content: 'dirty merge' }, null, 2) + '\n', 'utf8');
     const refused = await runIn(repo, home, ['merge', 'feat']);
     expect(refused.code).toBe(1);
-    expect(refused.stderr).toMatch(/uncommitted changes/);
+    expect(json(refused.stdout).error.message).toMatch(/uncommitted changes/);
   });
 });
 
 describe('push：首推创建/缺支自动创建/FF/分叉/--force', () => {
-  it('首推在 hub 诞生实例（回填 owner）；FF 逐条；再推 up to date', async () => {
+  it('首推在 hub 诞生实例（created:true、revisions=推上去的条数）；再推 up-to-date、revisions:0', async () => {
     const home = await hubHome();
     const { repo, root } = await practiceWithCommit(home);
     const out = await runIn(repo, home, ['push']);
     expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
-    expect(out.stdout).toMatch(new RegExp(`created on the hub: ${ME.username}/my-practice`));
+    const body = json(out.stdout) as { practice: string; created: boolean; action: string; revisions: number; head: string };
+    expect(body).toMatchObject({ practice: `${ME.username}/my-practice`, created: true, action: 'pushed', revisions: 1, head: root });
+    expect(out.stderr).toMatch(/invisible to others — request publication with: practi visibility/);
     expect(mock.createdInstances).toEqual([{ name: 'my-practice', visibility: 'PRIVATE' }]);
     expect(mock.storeCalls).toBe(1);
     expect(chainOf(repo).owner).toBe(ME.username);
@@ -426,7 +434,7 @@ describe('push：首推创建/缺支自动创建/FF/分叉/--force', () => {
     mock.mainChain = [{ seq: 1, root_hash: root, parent_hash: null }]; // hub 视角已有这条链
     const again = await runIn(repo, home, ['push']);
     expect(again.code).toBe(0);
-    expect(again.stdout).toMatch(/up to date/);
+    expect(json(again.stdout)).toMatchObject({ practice: `${ME.username}/my-practice`, created: false, action: 'up-to-date', revisions: 0, head: root });
     expect(mock.storeCalls).toBe(1);
     mock.mainChain = [];
   });
@@ -444,7 +452,7 @@ describe('push：首推创建/缺支自动创建/FF/分叉/--force', () => {
     await runIn(repo, home, ['commit', '-m', 'feat revision']);
     const out = await runIn(repo, home, ['push']);
     expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
-    expect(out.stdout).toMatch(/branch created on the hub: feat/);
+    expect(json(out.stdout)).toMatchObject({ practice: `${ME.username}/my-practice`, branch: 'feat', action: 'pushed', revisions: 1 });
     expect(mock.createdBranches).toEqual(['feat']);
   });
 
@@ -467,21 +475,24 @@ describe('push：首推创建/缺支自动创建/FF/分叉/--force', () => {
     mock.parentHashes = [];
     const out = await runIn(repo, home, ['push']);
     expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(json(out.stdout)).toMatchObject({ action: 'pushed', revisions: 2, head: root3, seq: 3 });
     expect(mock.parentHashes).toEqual([root1, root2]);
     expect(mock.mainChain![0]!.root_hash).toBe(root3);
 
-    // 模拟并发：hub 在推送中途回 409 E_HEAD_MOVED → 指去 practi pull，退出 1
+    // 模拟并发：hub 在推送中途回 409 E_HEAD_MOVED → 错误对象指去 practi pull，退出 1
     fs.writeFileSync(wf, JSON.stringify({ name: 'Fourth pop', content: 'fourth body' }, null, 2) + '\n', 'utf8');
     await runIn(repo, home, ['commit', '-m', 'fourth']);
     mock.rejectOnce = { status: 409, body: { code: 'E_HEAD_MOVED', message: 'branch head moved during push' } };
     const failed = await runIn(repo, home, ['push']);
     expect(failed.code).toBe(1);
-    expect(failed.stderr).toMatch(/E_HEAD_MOVED/);
-    expect(failed.stderr).toMatch(/practi pull/);
+    const err = json(failed.stdout).error;
+    expect(err.code).toBe('E_HEAD_MOVED');
+    expect(err.message).toMatch(/E_HEAD_MOVED/);
+    expect(err.message).toMatch(/practi pull/);
     mock.mainChain = [];
   });
 
-  it('分叉报错；--force 全链覆盖（hub dropped 回执透传）', async () => {
+  it('分叉报错；--force 全链覆盖（dropped 回执进结果对象）', async () => {
     const home = await hubHome();
     const parent = tempDataDir();
     const { repo, root } = await practiceWithCommit(home, parent);
@@ -494,13 +505,12 @@ describe('push：首推创建/缺支自动创建/FF/分叉/--force', () => {
     expect(rewritten).not.toBe(root);
     const rejected = await runIn(repo, home, ['push']);
     expect(rejected.code).toBe(1);
-    expect(rejected.stderr).toMatch(/push --force/);
+    expect(json(rejected.stdout).error.message).toMatch(/push --force/);
 
     mock.forceDropped = 1;
     const forced = await runIn(repo, home, ['push', '--force']);
     expect(forced.code, `stdout=${forced.stdout} stderr=${forced.stderr}`).toBe(0);
-    expect(forced.stdout).toMatch(/forced:\s+1 revision\(s\)/);
-    expect(forced.stdout).toMatch(/hub dropped 1 unreachable/);
+    expect(json(forced.stdout)).toMatchObject({ practice: `${ME.username}/my-practice`, action: 'forced', revisions: 1, head: rewritten, dropped: 1 });
     expect(mock.lastForceCommits).toEqual([
       { seq: 1, root_hash: rewritten, parent_hash: null, message: 'rewritten locally' },
     ]);
@@ -523,11 +533,11 @@ describe('push：首推创建/缺支自动创建/FF/分叉/--force', () => {
 
     const rejected = await runIn(repo, home, ['push']);
     expect(rejected.code).toBe(1);
-    expect(rejected.stderr).toMatch(/push --force/);
+    expect(json(rejected.stdout).error.message).toMatch(/push --force/);
 
     const forced = await runIn(repo, home, ['push', '--force']);
     expect(forced.code, `stdout=${forced.stdout} stderr=${forced.stderr}`).toBe(0);
-    expect(forced.stdout).toMatch(/forced:\s+1 revision\(s\)/);
+    expect(json(forced.stdout)).toMatchObject({ action: 'forced', revisions: 1, head: root });
     expect(mock.lastForceCommits).toEqual([
       { seq: 1, root_hash: root, parent_hash: null, message: 'better message' },
     ]);
@@ -535,7 +545,7 @@ describe('push：首推创建/缺支自动创建/FF/分叉/--force', () => {
     mock.mainChain = [];
   });
 
-  it('往镜像里写：pushed / forced 行后提示这次提交退出了镜像（视图 fork.mirror_on）；非镜像无提示', async () => {
+  it('往镜像里写：warnings 提示这次提交退出了镜像（视图 fork.mirror_on）；非镜像无 warnings', async () => {
     const home = await hubHome();
     const parent = tempDataDir();
     const { repo } = await practiceWithCommit(home, parent);
@@ -544,18 +554,20 @@ describe('push：首推创建/缺支自动创建/FF/分叉/--force', () => {
 
     const out = await runIn(repo, home, ['push']);
     expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
-    expect(out.stdout).toMatch(/pushed:/);
-    expect(out.stdout).toContain(note);
+    const body = json(out.stdout) as { action: string; warnings?: string[] };
+    expect(body.action).toBe('pushed');
+    expect(body.warnings).toEqual([note]);
 
     // force 路径同样提示：本地重写后与 hub 分叉，--force 覆盖
     fs.writeFileSync(workingFile(repo), JSON.stringify({ ...DOC, content: 'rewritten on the mirror' }, null, 2) + '\n', 'utf8');
     await runIn(repo, home, ['commit', '--amend', '-m', 'rewritten on the mirror']);
     const forced = await runIn(repo, home, ['push', '--force']);
     expect(forced.code, `stdout=${forced.stdout} stderr=${forced.stderr}`).toBe(0);
-    expect(forced.stdout).toMatch(/forced:/);
-    expect(forced.stdout).toContain(note);
+    const forcedBody = json(forced.stdout) as { action: string; warnings?: string[] };
+    expect(forcedBody.action).toBe('forced');
+    expect(forcedBody.warnings).toEqual([note]);
 
-    // 视图不再带镜像 fork：无提示
+    // 视图不再带镜像 fork：无 warnings
     mock.viewFork = null;
     mock.mainChain = [];
   });
@@ -581,19 +593,20 @@ describe('pull：对账 + dirty 守卫', () => {
     try {
       const out = await runIn(repo, home, ['pull']);
       expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+      expect(json(out.stdout)).toMatchObject({ practice: 'tester/my-practice', branch: 'main', action: 'pulled', documents: 1, revisions: 1, head: root2 });
       const chain = chainOf(repo);
       expect(chain.commits).toHaveLength(2);
       expect(chain.branches.main).toBe(root2);
       expect((JSON.parse(fs.readFileSync(workingFile(repo), 'utf8')) as { name: string }).name).toBe(DOC2.name);
 
       const again = await runIn(repo, home, ['pull']);
-      expect(again.stdout).toMatch(/up to date/);
+      expect(json(again.stdout)).toMatchObject({ action: 'up-to-date', documents: 0, revisions: 0, head: root2 });
 
       // dirty 拒拉
       fs.writeFileSync(workingFile(repo), JSON.stringify({ ...DOC, content: 'dirty' }, null, 2) + '\n', 'utf8');
       const refused = await runIn(repo, home, ['pull']);
       expect(refused.code).toBe(1);
-      expect(refused.stderr).toMatch(/uncommitted changes/);
+      expect(json(refused.stdout).error.message).toMatch(/uncommitted changes/);
     } finally {
       mock.mainChain = [];
       mock.remoteDocs.delete(root1);
@@ -607,7 +620,7 @@ describe('pull：对账 + dirty 守卫', () => {
     await runIn(parent, home, ['new', 'fresh']);
     const never = await runIn(path.join(parent, 'fresh'), home, ['pull']);
     expect(never.code).toBe(1);
-    expect(never.stderr).toMatch(/never been pushed/);
+    expect(json(never.stdout).error.message).toMatch(/never been pushed/);
   });
 });
 
@@ -621,6 +634,8 @@ describe('clone：全链落实例文件夹', () => {
     try {
       const out = await runIn(parent, home, ['clone', 'tester/my-practice']);
       expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+      expect(json(out.stdout)).toMatchObject({ practice: 'tester/my-practice', path: path.join(parent, 'my-practice'), visibility: 'PRIVATE', branch: 'main', revisions: 1, head: root1 });
+      expect(out.stderr).toMatch(/next:    cd my-practice/);
       const repo = path.join(parent, 'my-practice');
       const chain = chainOf(repo);
       expect(chain.owner).toBe('tester');
@@ -629,6 +644,30 @@ describe('clone：全链落实例文件夹', () => {
       expect(chain.commits[0]!.pushedAt).toBeDefined();
       expect((JSON.parse(fs.readFileSync(workingFile(repo), 'utf8')) as { name: string }).name).toBe(DOC.name);
       expect(fs.existsSync(poolFile(repo, root1))).toBe(true);
+    } finally {
+      mock.mainChain = [];
+      mock.remoteDocs.delete(root1);
+    }
+  });
+
+  it('有修订拉不下来 → E_CLONE_INCOMPLETE 退出 1（4b-3 新增用例）', async () => {
+    const home = await hubHome();
+    const parent = tempDataDir();
+    const root1 = parseDocument(DOC).rootHash;
+    const root2 = parseDocument(DOC2).rootHash;
+    // 链上有两版，但 root2 的文档不在 hub 上（修订端点 404）
+    mock.remoteDocs.set(root1, DOC);
+    mock.mainChain = [
+      { seq: 2, root_hash: root2, parent_hash: root1 },
+      { seq: 1, root_hash: root1, parent_hash: null },
+    ];
+    try {
+      const out = await runIn(parent, home, ['clone', 'tester/my-practice', '--dir', path.join(parent, 'incomplete')]);
+      expect(out.code).toBe(1);
+      const err = json(out.stdout).error;
+      expect(err.code).toBe('E_CLONE_INCOMPLETE');
+      expect(err.message).toMatch(/clone incomplete: 1 revision\(s\) failed to fetch/);
+      expect(err.message).toMatch(/incomplete/);
     } finally {
       mock.mainChain = [];
       mock.remoteDocs.delete(root1);
@@ -689,9 +728,10 @@ describe('history：本地链重写', () => {
     expect(chain.commits).toHaveLength(1);
     expect(chain.branches.main).toBe(root1);
     expect(chain.branches.feat).toBe(root1); // v2 的重写前 parent = v1（存活）
-    // 工作树不动：文件仍持 v2 内容（相对新头=未提交改动），输出给处置提示
+    // 工作树不动：文件仍持 v2 内容（相对新头=未提交改动），warnings 给处置提示
     expect(JSON.parse(fs.readFileSync(workingFile(repo), 'utf8'))).toEqual(DOC2);
-    expect(out.stdout).toMatch(/working file still holds the pre-rewrite content/);
+    const resetOut = json(out.stdout) as { warnings?: string[] };
+    expect(resetOut.warnings?.join(' ')).toMatch(/working file still holds the pre-rewrite content/);
 
     // 未提交改动不阻塞 reset——commit 可把它留在新头上
     const wf = workingFile(repo);
@@ -700,20 +740,57 @@ describe('history：本地链重写', () => {
     expect(again.code).toBe(0);
     expect(chainOf(repo).commits).toHaveLength(2);
   });
+
+  it('链已经推过再 reword → warnings 提示与 hub 分叉要 push --force', async () => {
+    const home = await hubHome();
+    const parent = tempDataDir();
+    const { repo, root: root1 } = await practiceWithCommit(home, parent);
+    await runIn(repo, home, ['push']); // 已推送：v1 带 pushedAt 戳
+    expect(chainOf(repo).commits[0]!.pushedAt).toBeDefined();
+
+    const out = await runIn(repo, home, ['history', 'reword', '1', '-m', 'reworded after push']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    const body = json(out.stdout) as { action: string; seq: number; root_hash: string; message: string; warnings: string[] };
+    expect(body.action).toBe('reword');
+    expect(body.seq).toBe(1);
+    expect(body.root_hash).toBe(root1); // reword 只改说明，root 不动
+    expect(body.message).toBe('reworded after push');
+    expect(body.warnings.join(' ')).toMatch(/push --force/);
+    expect(chainOf(repo).commits[0]!.pushedAt).toBeUndefined(); // 戳已清，对账靠 push --force
+    mock.mainChain = [];
+  });
 });
 
 describe('log：提交历史', () => {
-  it('tip 在前；--json 出结构', async () => {
+  it('tip 在前（唯一形状是 JSON）；--json 传不传都一样', async () => {
     const home = await hubHome();
     const { repo, root1, root2 } = await practiceWithTwoCommits(home);
     const out = await runIn(repo, home, ['log']);
     expect(out.code).toBe(0);
-    expect(out.stdout).toMatch(new RegExp(`v2\\s+${root2.slice(7, 19)}`));
-    expect(out.stdout).toMatch(new RegExp(`v1\\s+${root1.slice(7, 19)}`));
-    const j = await runIn(repo, home, ['log', '--json']);
-    const parsed = JSON.parse(j.stdout) as { branch: string; revisions: { seq: number }[] };
+    const parsed = json(out.stdout) as { practice: string; branch: string; revisions: { seq: number; root_hash: string; pushed: boolean }[] };
     expect(parsed.branch).toBe('main');
-    expect(parsed.revisions).toHaveLength(2);
+    expect(parsed.revisions.map((r) => r.seq)).toEqual([2, 1]); // tip 在前
+    expect(parsed.revisions[0]!.root_hash).toBe(root2);
+    expect(parsed.revisions[1]!.root_hash).toBe(root1);
+    expect(parsed.revisions.every((r) => r.pushed === false)).toBe(true); // 未推送
+
+    const j = await runIn(repo, home, ['log', '--json']);
+    expect(json(j.stdout)).toEqual(parsed); // --json 开关不再改变输出
+  });
+
+  it('--limit N 只输出最新的 N 条，并带 truncated 与 total；没截断就不带这两个键', async () => {
+    const home = await hubHome();
+    const { repo, root2 } = await practiceWithTwoCommits(home);
+    const one = await runIn(repo, home, ['log', '--limit', '1']);
+    expect(one.code, `stdout=${one.stdout} stderr=${one.stderr}`).toBe(0);
+    const parsed = json(one.stdout) as { revisions: { seq: number; root_hash: string }[]; truncated?: boolean; total?: number };
+    expect(parsed.revisions.map((r) => r.seq)).toEqual([2]); // 只留最新的一版
+    expect(parsed.revisions[0]!.root_hash).toBe(root2);
+    expect(parsed.truncated).toBe(true);
+    expect(parsed.total).toBe(2);
+    const all = await runIn(repo, home, ['log', '--limit', '10']);
+    expect((json(all.stdout) as { truncated?: boolean; revisions: unknown[] }).revisions).toHaveLength(2);
+    expect((json(all.stdout) as { truncated?: boolean }).truncated).toBeUndefined();
   });
 });
 
@@ -846,9 +923,9 @@ describe('web：实例浏览器', () => {
       child.kill();
     }
 
-    // 显式 --dir 指向非实例文件夹仍是硬错误（用户点名了文件夹）
+    // 显式 --dir 指向非实例文件夹仍是硬错误（用户点名了文件夹；4b-5 起错误文本进 stdout 对象）
     const bad = await runIn(parent, home, ['web', '--dir', parent, '--no-open']);
     expect(bad.code).toBe(1);
-    expect(bad.stderr).toContain('not a practice folder');
+    expect(json(bad.stdout).error.message).toContain('not a practice folder');
   });
 });

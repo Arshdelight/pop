@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parseDocument } from '@arshdelight/pop-sdk';
-import { freePort, init, pop, runIn, tempDataDir, writeDoc, sha256 } from './helpers.js';
+import { freePort, init, json, pop, runIn, tempDataDir, writeDoc, sha256, useHubUrl, restoreHubUrl } from './helpers.js';
 
 /**
  * 直写面（带地址直接操作 hub 的写路径，2026-11-27）：
@@ -323,6 +323,7 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
+  restoreHubUrl();
   server.close();
 });
 
@@ -330,8 +331,7 @@ afterAll(() => {
 async function hubHome(): Promise<string> {
   const dir = tempDataDir();
   await init(dir);
-  const rs = await pop(dir, ['remote', 'set', baseUrl]);
-  if (rs.code !== 0) throw new Error(`remote set failed: ${rs.stderr}`);
+  useHubUrl(baseUrl);
   fs.writeFileSync(
     path.join(dir, 'practi.auth.json'),
     JSON.stringify({
@@ -349,13 +349,13 @@ async function hubHome(): Promise<string> {
 }
 
 describe('commit 直写 hub：默认追加', () => {
-  it('body 含 document 与 message、不含 parent_hash（否定断言）；输出 pushed 行', async () => {
+  it('body 含 document 与 message、不含 parent_hash（否定断言）；结果对象 action=commit', async () => {
     seedTwoRevs();
     const home = await hubHome();
     const file = writeDoc(tempDataDir(), 'third.json', DOC3);
     const out = await pop(home, ['commit', REF, '--file', file, '-m', 'third revision']);
     expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
-    expect(out.stdout).toMatch(new RegExp(`pushed:\\s+${REF}@main v3\\s+${r3.slice(7, 19)}\\s+third revision`));
+    expect(json(out.stdout)).toEqual({ practice: REF, branch: 'main', action: 'commit', seq: 3, root_hash: r3, message: 'third revision' });
     expect(revisionPosts).toHaveLength(1);
     expect(revisionPosts[0]!.force).toBe(false);
     expect(revisionPosts[0]!.body.message).toBe('third revision');
@@ -372,16 +372,16 @@ describe('commit 直写 hub：默认追加', () => {
     expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
     expect(revisionPosts).toHaveLength(1);
     expect(revisionPosts[0]!.body.parent_hash).toBe(r1);
-    expect(out.stdout).toMatch(/pushed:\s+tester\/direct-p@main v2/);
+    expect(json(out.stdout)).toMatchObject({ practice: REF, branch: 'main', action: 'commit', seq: 2 });
   });
 
-  it('--base v99 找不到 → 退出 1，零写请求', async () => {
+  it('--base v99 找不到 → 退出 1（stdout JSON），零写请求', async () => {
     seedTwoRevs();
     const home = await hubHome();
     const file = writeDoc(tempDataDir(), 'x.json', DOC3);
     const out = await pop(home, ['commit', REF, '--file', file, '--base', 'v99']);
     expect(out.code).toBe(1);
-    expect(out.stderr).toMatch(/no revision v99/);
+    expect(json(out.stdout).error.message).toMatch(/no revision v99/);
     expect(revisionPosts).toHaveLength(0);
     expect(requestLog).toEqual([]);
   });
@@ -392,20 +392,25 @@ describe('commit 直写 hub：默认追加', () => {
     const file = writeDoc(tempDataDir(), 'x.json', DOC3);
     const out = await pop(home, ['commit', REF, '--file', file, '--base', 'v1']);
     expect(out.code).toBe(1);
-    expect(out.stderr).toMatch(/--base v1/);
-    expect(out.stderr).toMatch(/head of tester\/direct-p@main is v2/);
-    expect(out.stderr).toMatch(/practi show/);
+    const body = json(out.stdout).error;
+    expect(body.message).toMatch(/--base v1/);
+    expect(body.message).toMatch(/head of tester\/direct-p@main is v2/);
+    expect(body.hint).toMatch(/practi show/);
     expect(revisionPosts).toHaveLength(0);
     expect(requestLog).toEqual([]);
   });
 
-  it('文档等于支头 → nothing to commit，零写请求，退出 0', async () => {
+  it('文档等于支头 → action "none"，零写请求，退出 0', async () => {
     seedTwoRevs();
     const home = await hubHome();
     const file = writeDoc(tempDataDir(), 'head.json', DOC2);
     const out = await pop(home, ['commit', REF, '--file', file]);
     expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
-    expect(out.stdout).toMatch(new RegExp(`nothing to commit — the document matches ${REF}@main v2 \\(${r2.slice(7, 19)}\\)`));
+    const body = json(out.stdout);
+    expect(body.action).toBe('none');
+    expect(body.root_hash).toBe(r2); // 当前头
+    expect(body.message).toMatch(new RegExp(`nothing to commit — the document matches ${REF}@main v2`));
+    expect(body.seq).toBeUndefined(); // none 不带 seq
     expect(revisionPosts).toHaveLength(0);
     expect(requestLog).toEqual([]);
   });
@@ -416,27 +421,28 @@ describe('commit 直写 hub：默认追加', () => {
     const eFile = writeDoc(tempDataDir(), 'broken.json', DOC_E);
     const e = await pop(home, ['commit', REF, '--file', eFile, '-m', 'x']);
     expect(e.code).toBe(1);
-    expect(e.stderr).toMatch(/E_SCHEMA/);
+    expect(json(e.stdout).error.code).toBe('E_SCHEMA');
     expect(revisionPosts).toHaveLength(0);
     expect(requestLog).toEqual([]);
 
     const mFile = writeDoc(tempDataDir(), 'media.json', DOC_MEDIA);
     const m = await pop(home, ['commit', REF, '--file', mFile, '-m', 'x']);
     expect(m.code).toBe(1);
-    // createFromDoc 在导入时就拒悬空媒体引用（码是 E_SCHEMA，指名道姓说 media reference）
-    expect(m.stderr).toMatch(/E_SCHEMA/);
-    expect(m.stderr).toMatch(/media reference/);
+    // createFromDoc 在导入时就拒悬空媒体引用（SDK 的码是 E_MEDIA_REF，指名道姓说 media reference）
+    const mBody = json(m.stdout).error;
+    expect(mBody.code).toBe('E_MEDIA_REF');
+    expect(mBody.message).toMatch(/media reference/);
     expect(revisionPosts).toHaveLength(0);
     expect(requestLog).toEqual([]);
   });
 
-  it('W_ 级提示出现在 stderr 且退出 0', async () => {
+  it('W_ 级提示出现在 stderr 且退出 0（stdout 是结果对象）', async () => {
     seedTwoRevs();
     const home = await hubHome();
     const file = writeDoc(tempDataDir(), 'thin.json', DOC_W);
     const out = await pop(home, ['commit', REF, '--file', file, '-m', 'thin']);
     expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
-    expect(out.stdout).toMatch(/pushed:/);
+    expect(json(out.stdout).action).toBe('commit');
     expect(out.stderr).toMatch(/W_NO_VERIFY/);
     expect(revisionPosts).toHaveLength(1);
   });
@@ -451,18 +457,20 @@ describe('commit 直写 hub：默认追加', () => {
     expect(revisionPosts[0]!.body.message).toBe('via stdin');
   });
 
-  it('409 E_HEAD_MOVED → 退出 1，提示 practi show', async () => {
+  it('409 E_HEAD_MOVED → 退出 1，hint 指 practi show', async () => {
     seedTwoRevs();
     const home = await hubHome();
     failNextRevision = { status: 409, body: { code: 'E_HEAD_MOVED', message: 'branch head moved' } };
     const file = writeDoc(tempDataDir(), 'x.json', DOC3);
     const out = await pop(home, ['commit', REF, '--file', file, '-m', 'x']);
     expect(out.code).toBe(1);
-    expect(out.stderr).toMatch(/E_HEAD_MOVED/);
-    expect(out.stderr).toMatch(/practi show tester\/direct-p@main --doc/);
+    const body = json(out.stdout).error;
+    expect(body.code).toBe('E_HEAD_MOVED');
+    expect(body.status).toBe(409);
+    expect(body.hint).toMatch(/practi show tester\/direct-p@main --doc/);
   });
 
-  it('400 E_BLOB_MISSING → 提示 practi blob add 并列出缺失哈希', async () => {
+  it('400 E_BLOB_MISSING → hint 指 practi blob add，details 列缺失哈希', async () => {
     seedTwoRevs();
     const home = await hubHome();
     const doc = {
@@ -474,8 +482,10 @@ describe('commit 直写 hub：默认追加', () => {
     const file = writeDoc(tempDataDir(), 'blobby.json', doc);
     const out = await pop(home, ['commit', REF, '--file', file, '-m', 'attach']);
     expect(out.code).toBe(1);
-    expect(out.stderr).toMatch(/practi blob add tester\/direct-p <file-or-url>/);
-    expect(out.stderr).toContain(FIG_HASH);
+    const body = json(out.stdout).error;
+    expect(body.code).toBe('E_BLOB_MISSING');
+    expect(body.hint).toMatch(/practi blob add tester\/direct-p <file-or-url>/);
+    expect(JSON.stringify(body.details)).toContain(FIG_HASH);
   });
 
   it('实例不存在 → 报错并提示 practi new', async () => {
@@ -484,8 +494,9 @@ describe('commit 直写 hub：默认追加', () => {
     const file = writeDoc(tempDataDir(), 'x.json', DOC3);
     const out = await pop(home, ['commit', REF, '--file', file, '-m', 'x']);
     expect(out.code).toBe(1);
-    expect(out.stderr).toMatch(/does not exist on the hub yet/);
-    expect(out.stderr).toMatch(/practi new direct-p --file/);
+    const body = json(out.stdout).error;
+    expect(body.message).toMatch(/does not exist on the hub yet/);
+    expect(body.hint).toMatch(/practi new direct-p --file/);
     expect(revisionPosts).toHaveLength(0);
     expect(createdInstances).toHaveLength(0);
   });
@@ -501,28 +512,27 @@ describe('commit 直写 hub：默认追加', () => {
     expect(revisionPosts).toHaveLength(1);
     expect(revisionPosts[0]!.branch).toBe('dev');
     expect('parent_hash' in revisionPosts[0]!.body).toBe(false);
-    expect(out.stdout).toMatch(/pushed:\s+tester\/direct-p@dev v3/);
+    expect(json(out.stdout)).toMatchObject({ practice: REF, branch: 'dev', action: 'commit', seq: 3 });
   });
 
-  it('视图是镜像（fork.mirror_on）：pushed 行后提示这次提交退出了镜像；视图无 fork 无这行', async () => {
+  it('视图是镜像（fork.mirror_on）：warnings 提示这次提交退出了镜像；视图无 fork 无这个键', async () => {
     seedTwoRevs();
     const home = await hubHome();
     const file = writeDoc(tempDataDir(), 'mirror.json', DOC3);
     viewFork = { upstream_available: true, upstream: { owner: 'alice', name: 'deploy' }, mirror_on: true, upstream_lost: false, can_mirror: false };
     const out = await pop(home, ['commit', REF, '--file', file, '-m', 'into the mirror']);
     expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
-    expect(out.stdout).toMatch(/pushed:\s+tester\/direct-p@main v3/);
-    expect(out.stdout).toContain(
+    const body = json(out.stdout) as { warnings?: string[] };
+    expect(body.warnings?.join(' ')).toContain(
       'tester/direct-p was a mirror of alice/deploy — this commit stopped the mirroring; it now holds its own versions'
     );
 
-    // 视图不再带 fork 字段：同样的成功输出后面没有这行
+    // 视图不再带 fork 字段：同样的成功输出没有 warnings
     viewFork = null;
     const thinFile = writeDoc(tempDataDir(), 'thin2.json', DOC_W);
     const plain = await pop(home, ['commit', REF, '--file', thinFile, '-m', 'no mirror now']);
     expect(plain.code, `stdout=${plain.stdout} stderr=${plain.stderr}`).toBe(0);
-    expect(plain.stdout).toMatch(/pushed:\s+tester\/direct-p@main v4/);
-    expect(plain.stdout).not.toContain('was a mirror');
+    expect((json(plain.stdout) as { warnings?: string[] }).warnings).toBeUndefined();
   });
 });
 
@@ -535,7 +545,7 @@ describe('commit 直写 hub：--amend', () => {
     const file = writeDoc(tempDataDir(), 'amend.json', DOC3);
     const out = await pop(home, ['commit', REF, '--file', file, '-m', 'amended message', '--amend']);
     expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
-    expect(out.stdout).toMatch(new RegExp(`amended:\\s+${REF}@main v2\\s+${r3.slice(7, 19)}\\s+amended message`));
+    expect(json(out.stdout)).toEqual({ practice: REF, branch: 'main', action: 'amend', seq: 2, root_hash: r3, message: 'amended message' });
     expect(revisionPosts).toHaveLength(1);
     const post = revisionPosts[0]!;
     expect(post.force).toBe(true);
@@ -558,7 +568,7 @@ describe('commit 直写 hub：--amend', () => {
       { root_hash: r3, parent_hash: r1, message: 'second revision' },
       { root_hash: r1, parent_hash: null, message: 'first revision' },
     ]);
-    expect(out.stdout).toMatch(/second revision/); // 输出行带沿用说明
+    expect(json(out.stdout).message).toMatch(/second revision/); // 结果对象带沿用说明
     // mock 按 payload 重建后：log 看到的是 v1 → 新版本（r2 已不在链上）
     const after = await pop(home, ['log', REF, '--json']);
     expect(after.code).toBe(0);
@@ -584,8 +594,9 @@ describe('commit 直写 hub：--amend', () => {
     const file = writeDoc(tempDataDir(), 'amend.json', DOC3);
     const out = await pop(home, ['commit', REF, '--file', file, '-m', 'amended', '--amend']);
     expect(out.code).toBe(1);
-    expect(out.stderr).toMatch(/moved while this document was being prepared/);
-    expect(out.stderr).toMatch(/practi show/);
+    const body = json(out.stdout).error;
+    expect(body.message).toMatch(/moved while this document was being prepared/);
+    expect(body.hint).toMatch(/practi show/);
     expect(revisionPosts).toHaveLength(0);
     expect(requestLog).toEqual([]);
   });
@@ -596,13 +607,13 @@ describe('commit 直写 hub：--amend', () => {
     const file = writeDoc(tempDataDir(), 'amend.json', DOC3);
     const out = await pop(home, ['commit', REF, '--file', file, '-m', 'amended', '--amend']);
     expect(out.code).toBe(1);
-    expect(out.stderr).toMatch(/has no revisions to amend/);
+    expect(json(out.stdout).error.message).toMatch(/has no revisions to amend/);
     expect(revisionPosts).toHaveLength(0);
   });
 });
 
 describe('commit 直写 hub：--force', () => {
-  it('请求体只有一条提交（parent null、支表只留目标支）；输出带 dropped 与不可达声明', async () => {
+  it('请求体只有一条提交（parent null、支表只留目标支）；结果对象带 dropped', async () => {
     seedTwoRevs();
     forceDropped = 2;
     const home = await hubHome();
@@ -615,30 +626,32 @@ describe('commit 直写 hub：--force', () => {
     expect(post.body.commits).toEqual([{ root_hash: r3, parent_hash: null, message: 'fresh start' }]);
     expect(post.body.documents).toEqual([{ root_hash: r3, document: DOC3 }]);
     expect(post.body.branches).toEqual({ main: r3 });
-    expect(out.stdout).toMatch(new RegExp(`forced:\\s+${REF}@main v1\\s+${r3.slice(7, 19)}\\s+fresh start`));
-    expect(out.stdout).toMatch(/hub dropped 2 unreachable/);
-    expect(out.stdout).toMatch(/no longer reachable/);
+    expect(json(out.stdout)).toEqual({ practice: REF, branch: 'main', action: 'commit', seq: 1, root_hash: r3, message: 'fresh start', dropped: 2 });
   });
 
-  it('--amend 与 --force 同给 → 用法 + 退出 1，零请求', async () => {
+  it('--amend 与 --force 同给 → 用法错（64，E_USAGE 带 usage），零请求', async () => {
     seedTwoRevs();
     const home = await hubHome();
     const file = writeDoc(tempDataDir(), 'x.json', DOC3);
     const out = await pop(home, ['commit', REF, '--file', file, '--amend', '--force']);
-    expect(out.code).toBe(1);
-    expect(out.stderr).toMatch(/mutually exclusive/);
-    expect(out.stderr).toMatch(/usage: practi commit/);
+    expect(out.code).toBe(64);
+    const body = json(out.stdout).error;
+    expect(body.code).toBe('E_USAGE');
+    expect(body.message).toMatch(/mutually exclusive/);
+    expect(body.usage).toMatch(/practi commit/);
     expect(requestLog).toEqual([]);
     expect(revisionPosts).toHaveLength(0);
   });
 
-  it('没给 --file → 用法 + 退出 1，零请求', async () => {
+  it('没给 --file → 用法错（64，E_USAGE），零请求', async () => {
     seedTwoRevs();
     const home = await hubHome();
     const out = await pop(home, ['commit', REF, '-m', 'x']);
-    expect(out.code).toBe(1);
-    expect(out.stderr).toMatch(/--file/);
-    expect(out.stderr).toMatch(/usage: practi commit/);
+    expect(out.code).toBe(64);
+    const body = json(out.stdout).error;
+    expect(body.code).toBe('E_USAGE');
+    expect(body.message).toMatch(/--file/);
+    expect(body.usage).toMatch(/practi commit/);
     expect(requestLog).toEqual([]);
   });
 });
@@ -659,19 +672,25 @@ describe('new --file：hub 上诞生实例', () => {
     expect(revisionPosts[0]!.body.document).toEqual(DOC3);
     expect(requestLog).toEqual(['instances', 'revision']);
     expect(fs.existsSync(path.join(parent, NAME))).toBe(false);
-    expect(out.stdout).toMatch(new RegExp(`created on the hub: ${REF}  \\(PRIVATE\\)`));
-    expect(out.stdout).toMatch(new RegExp(`pushed:\\s+${REF}@main v1\\s+${r3.slice(7, 19)}\\s+first`));
-    expect(out.stdout).toMatch(new RegExp(`practi visibility ${REF} public`));
+    // 结果对象：revision 是首版、instance 是 hub 应答原样、没有 path（未建文件夹）；
+    // 「invisible to others」指引走 stderr
+    expect(json(out.stdout)).toEqual({
+      practice: NAME,
+      revision: { seq: 1, root_hash: r3, message: 'first' },
+      instance: { id: 'inst-dw', name: NAME, visibility: 'PRIVATE', owner: OWNER },
+    });
+    expect(out.stderr).toMatch(new RegExp(`practi visibility ${REF} public`));
   });
 
-  it('重名 409 → 提示 practi commit <owner>/<name> --file', async () => {
+  it('重名 409 → 报错并提示 practi commit <owner>/<name> --file', async () => {
     resetHub(); // 实例已存在
     const home = await hubHome();
     const file = writeDoc(tempDataDir(), 'first.json', DOC3);
     const out = await pop(home, ['new', NAME, '--file', file, '-m', 'first']);
     expect(out.code).toBe(1);
-    expect(out.stderr).toMatch(/already exists under tester/);
-    expect(out.stderr).toMatch(new RegExp(`practi commit ${REF} --file`));
+    const body = json(out.stdout).error;
+    expect(body.message).toMatch(/already exists under tester/);
+    expect(body.hint).toMatch(new RegExp(`practi commit ${REF} --file`));
     expect(revisionPosts).toHaveLength(0);
     expect(createdInstances).toHaveLength(1);
   });
@@ -682,24 +701,25 @@ describe('new --file：hub 上诞生实例', () => {
     const file = writeDoc(tempDataDir(), 'broken.json', DOC_E);
     const out = await pop(home, ['new', NAME, '--file', file]);
     expect(out.code).toBe(1);
-    expect(out.stderr).toMatch(/E_SCHEMA/);
+    expect(json(out.stdout).error.code).toBe('E_SCHEMA');
     expect(createdInstances).toHaveLength(0);
     expect(revisionPosts).toHaveLength(0);
     expect(requestLog).toEqual([]);
   });
 
-  it('--file 与 --base 同给 → 用法 + 退出 1', async () => {
+  it('--file 与 --base 同给 → 用法错（64，E_USAGE）', async () => {
     const home = await hubHome();
     const file = writeDoc(tempDataDir(), 'first.json', DOC3);
     const out = await pop(home, ['new', NAME, '--file', file, '--base', file]);
-    expect(out.code).toBe(1);
-    expect(out.stderr).toMatch(/mutually exclusive/);
+    expect(out.code).toBe(64);
+    expect(json(out.stdout).error.code).toBe('E_USAGE');
+    expect(json(out.stdout).error.message).toMatch(/mutually exclusive/);
     expect(requestLog).toEqual([]);
   });
 });
 
 describe('blob add 直传 hub', () => {
-  it('PUT body 就是文件字节；条目与本地算法一致（name/hash/mime/size）', async () => {
+  it('PUT body 就是文件字节；条目与本地算法一致（storage: hub）', async () => {
     seedTwoRevs();
     const home = await hubHome();
     const dir = tempDataDir();
@@ -709,12 +729,10 @@ describe('blob add 直传 hub', () => {
     expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
     expect(blobWrites.get(FIG_HASH)).toBeTruthy();
     expect(blobWrites.get(FIG_HASH)!.equals(BLOB_BYTES)).toBe(true);
-    expect(out.stdout).toMatch(new RegExp(`uploaded:  ${FIG_HASH}  \\(on the hub\\)`));
-    const entry = JSON.parse(out.stdout.match(/\{[^{}]*\}/s)![0]);
-    expect(entry).toEqual({ name: 'fig.png', hash: FIG_HASH, mime: 'image/png', size: BLOB_BYTES.length });
+    expect(json(out.stdout)).toEqual({ name: 'fig.png', hash: FIG_HASH, mime: 'image/png', size: BLOB_BYTES.length, storage: 'hub' });
   });
 
-  it('hub 拒绝 → 打印原因，退出 1', async () => {
+  it('hub 拒绝 → 统一错误出口，退出 1', async () => {
     seedTwoRevs();
     const home = await hubHome();
     const dir = tempDataDir();
@@ -723,18 +741,18 @@ describe('blob add 直传 hub', () => {
     blobRejectOnce = 'rejected by the moderation gate';
     const out = await pop(home, ['blob', 'add', REF, file]);
     expect(out.code).toBe(1);
-    expect(out.stderr).toMatch(/rejected by the moderation gate/);
+    expect(json(out.stdout).error.message).toMatch(/rejected by the moderation gate/);
     expect(blobWrites.size).toBe(0);
   });
 
-  it('地址 owner 段不合法 → 用法错误，零请求', async () => {
+  it('地址 owner 段不合法 → 用法错（64），零请求', async () => {
     const home = await hubHome();
     const dir = tempDataDir();
     const file = path.join(dir, 'fig.png');
     fs.writeFileSync(file, BLOB_BYTES);
     const out = await pop(home, ['blob', 'add', 'Tester/direct-p', file]); // 大写不合法
-    expect(out.code).toBe(1);
-    expect(out.stderr).toMatch(/needs its owner/);
+    expect(out.code).toBe(64);
+    expect(json(out.stdout).error.message).toMatch(/needs its owner/);
     expect(requestLog).toEqual([]);
   });
 });

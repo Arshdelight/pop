@@ -1,5 +1,6 @@
 import { openPool, chainHead, resolveRepo, type Repo } from '../practice.js';
-import { shortHash } from '../render.js';
+import { printJson, hint } from '../cli/output.js';
+import { CliError, EXIT } from '../cli/errors.js';
 import { notesByNode } from '../notes.js';
 import {
   nodeIndexFields,
@@ -14,7 +15,6 @@ export interface SearchOpts {
   dir?: string;
   positional: string[]; // 查询词；多词 = AND（见 help），带引号可传整串
   limit: number;
-  json: boolean;
   /** 把本地笔记（.practi/notes.json）一并纳入索引文本；默认关，避免改变既有命中集合 */
   notes: boolean;
   /** 查 hub 上的实践（公开 + 我的）而不是这个实践的节点池；anywhere 命令 */
@@ -40,63 +40,41 @@ interface LocalHit {
  *   纯 hex 查询词（≥4 位）额外按哈希前缀匹配（索引为检索期派生，不进节点哈希）；
  * - 多词 = AND，支持 field: 限定；结果按 title-first 打分排序并标注命中字段；
  * - 空查询 = 列出当前支头文档。
+ * - stdout 只有一个 JSON 值（原 --json 的形状）；措辞指引与尾注这类给人看的话走 stderr。
  * - （--semantic 本地向量召回已随 2026-11-17 早期精简移除；hub 侧语义检索同轮拆除）
  */
 export async function runSearch(opts: SearchOpts): Promise<number> {
   if (opts.remote === true) return runSearchRemote(opts);
   const repo = resolveRepo({ dir: opts.dir, verb: 'search' });
-  if (repo === null) return 1;
+  if (repo === null) {
+    throw new CliError('E_LOCAL', 'search works inside a practice folder — cd into one (or `practi new <name> --base <file>` / `practi clone <owner>/<name>`)', EXIT.FAILED);
+  }
   const query = parseQuery(opts.positional);
 
   const { hits, nodesCount, mode } = collectLocal(repo, opts.positional, opts.notes);
   const shown = hits.slice(0, opts.limit);
-  if (opts.json) {
-    console.log(JSON.stringify({ query: query.raw, mode, results: shown, total: hits.length }, null, 2));
-    return 0;
-  }
   if (hits.length === 0) {
-    if (query.raw === '') {
-      console.log(`(empty) ${repo.chain.name}@${repo.chain.current}`);
-      return 0;
+    if (query.raw !== '') {
+      // 实测结论（772 节点真实语料）：换个说法的查询在词法层是**结构性**搜不到的
+      // ——不是调参能救的（7 条真·改写查询 0 命中），所以这里给的是下一步动作，
+      // 而不是一句死路。这也是为什么 CLI 不假装懂语义：假装的结果是自信的错误。
+      hint(`no local matches for "${query.raw}"`);
+      hint('  this search is literal (character bigram) — a paraphrase sharing no wording cannot match.');
+      hint('  next:');
+      hint(`    practi search ${opts.positional.join(' ')} --notes   # your notes use your own words`);
+      hint('    practi similar <hash>              # start from a node you do have, find what is like it');
+    } else {
+      hint(`(empty) ${repo.chain.name}@${repo.chain.current}`);
     }
-    console.log(`no local matches for "${query.raw}"`);
-    // 实测结论（772 节点真实语料）：换个说法的查询在词法层是**结构性**搜不到的
-    // ——不是调参能救的（7 条真·改写查询 0 命中），所以这里给的是下一步动作，
-    // 而不是一句死路。这也是为什么 CLI 不假装懂语义：假装的结果是自信的错误。
-    console.log('  this search is literal (character bigram) — a paraphrase sharing no wording cannot match.');
-    console.log('  next:');
-    console.log(`    practi search ${opts.positional.join(' ')} --notes   # your notes use your own words`);
-    console.log('    practi similar <hash>              # start from a node you do have, find what is like it');
-    return 0;
+  } else if (mode === 'browse') {
+    hint(`current head of ${repo.chain.name}@${repo.chain.current}, ${nodesCount} node(s) in the pool — inspect with \`practi show <hash>\``);
+  } else {
+    const relaxed = mode === 'or' ? '  (relaxed: partial match — not every term was required)' : '';
+    const more = hits.length > shown.length ? ` of ${hits.length}` : '';
+    hint(`${shown.length}${more} matched (instance pool)${relaxed} — inspect with \`practi show <hash>\``);
   }
-  if (mode === 'browse') {
-    for (const hit of shown) printBrowseHit(hit);
-    console.log(`\ncurrent head of ${repo.chain.name}@${repo.chain.current}, ${nodesCount} node(s) in the pool — inspect with \`practi show <hash>\``);
-    return 0;
-  }
-  for (const hit of shown) printLocalHit(hit, mode === 'or');
-  const relaxed = mode === 'or' ? '  (relaxed: partial match — not every term was required)' : '';
-  const more = hits.length > shown.length ? ` of ${hits.length}` : '';
-  console.log(`\n${shown.length}${more} matched (instance pool)${relaxed} — inspect with \`practi show <hash>\``);
+  printJson({ query: query.raw, mode, results: shown, total: hits.length });
   return 0;
-}
-
-function printBrowseHit(hit: LocalHit): void {
-  const tag = hit.type === 'practice' ? `[practice·${hit.op}]` : '[action]';
-  console.log(`  ${shortHash(hit.hash)}  ${tag}  ${hit.name}`);
-}
-
-function printLocalHit(hit: LocalHit, partial: boolean): void {
-  const tag = hit.type === 'practice' ? `[practice·${hit.op}]` : '[action]';
-  const why = hit.matchedIn !== undefined && hit.matchedIn.length > 0
-    ? hit.matchedIn.join(', ')
-    : '—';
-  // 放宽出来的一行必须自己带上「这不是全中」的标记：分数与标题命中看起来一样权威，
-  // 不标就会被当成答案（实测过：OR 档把完全无关的实践排到第一）
-  const mark = partial ? 'partial match — only part of the query hit' : '';
-  const score = hit.score !== undefined ? `  ·  score ${hit.score}` : '';
-  console.log(`  ${shortHash(hit.hash)}  ${tag}  ${hit.name}`);
-  console.log(`    ← ${why}${mark === '' ? '' : `  ·  ${mark}`}${score}`);
 }
 
 /**

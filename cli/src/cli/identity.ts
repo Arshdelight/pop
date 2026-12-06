@@ -1,0 +1,144 @@
+import { CliError, NotLoggedInError } from './errors.js';
+import { EXIT } from './exit.js';
+import { hint } from './output.js';
+import { hubUrl } from './hub.js';
+import {
+  currentIdentityName,
+  listIdentityNames,
+  loadIdentity,
+  loadLegacyCredentials,
+  type Identity,
+  type LegacyCredentials,
+} from '../credentials.js';
+
+// NotLoggedInError 的唯一定义在 errors.ts；这里 re-export 给身份解析的调用方（client.ts 等）
+export { NotLoggedInError } from './errors.js';
+
+export type IdentitySource = 'env' | 'named' | 'current' | 'only' | 'legacy';
+
+export interface ResolvedIdentity {
+  source: IdentitySource;
+  /** 账号名；来自环境变量时不知道（null） */
+  username: string | null;
+  /** 这次请求的基址 */
+  hub: string;
+  /** oauth＝可续签；ak＝访问令牌；static＝环境变量给的裸令牌（不是 prak_ 开头，也不续签） */
+  kind: 'oauth' | 'ak' | 'static';
+  accessToken: string;
+  /** kind 是 oauth、且来自身份文件或旧文件时有；续签要回写它 */
+  identity?: Identity;
+  legacy?: LegacyCredentials;
+}
+
+/** 本次进程 `--as` 指到的账号名（分发器在解析完参数后调 selectIdentity 记下） */
+let selectedAs: string | undefined;
+
+/** 这次进程选定的身份（分发器在解析完参数后调一次）。一次进程只跑一条命令，所以进程级一份就够 */
+export function selectIdentity(opts: { as?: string }): void {
+  selectedAs = opts.as;
+}
+
+/** 存好的身份（身份文件）必须属于这次要连的 hub；不等＝换错了 hub，按未登录处理（退出码 2） */
+function hubMismatch(username: string, issued: string, hub: string): CliError {
+  return new CliError(
+    'E_IDENTITY_HUB_MISMATCH',
+    `identity "${username}" was issued by ${issued}, but this command connects to ${hub} — re-run without PRACTI_HUB_URL or log in again`,
+    EXIT.NOT_LOGGED_IN,
+  );
+}
+
+function fromStoredIdentity(source: IdentitySource, id: Identity, hub: string): ResolvedIdentity {
+  if (id.hub !== hub) throw hubMismatch(id.username, id.hub, hub);
+  return {
+    source,
+    username: id.username,
+    hub,
+    kind: id.kind,
+    accessToken: id.access_token ?? '',
+    identity: id,
+  };
+}
+
+/**
+ * 按优先级解析这次进程的身份：PRACTI_TOKEN > --as > 当前身份 > 唯一身份 > 旧的单文件 >
+ * 没有就抛 NotLoggedInError（退出码 2）。
+ * 存好的身份的 hub 必须等于 hubUrl()，不等抛 CliError('E_IDENTITY_HUB_MISMATCH', …, 2)；
+ * 旧的单文件凭据不查这个（它不知道自己属于哪个 hub 配置，以它自己的 resource 为准，
+ * 换 hub 的老用法到这一版就没有了，但不该因此把人锁在外面）。
+ * hubUrl() 抛的 UsageError 原样往上抛（退出码 64）。
+ */
+export function resolveIdentity(dataDir: string): ResolvedIdentity {
+  const hub = hubUrl();
+
+  const envToken = process.env.PRACTI_TOKEN?.trim();
+  if (envToken) {
+    hint('PRACTI_TOKEN is set — --as and the stored identity are ignored');
+    return {
+      source: 'env',
+      username: null,
+      hub,
+      kind: envToken.startsWith('prak_') ? 'ak' : 'static',
+      accessToken: envToken,
+    };
+  }
+
+  if (selectedAs !== undefined) {
+    const name = selectedAs.toLowerCase();
+    const id = loadIdentity(dataDir, name);
+    if (id === null) {
+      const stored = listIdentityNames(dataDir);
+      if (stored.length > 0) {
+        throw new NotLoggedInError(
+          `no stored identity for "${selectedAs}" — stored: ${stored.join(', ')} — run \`practi login\` to add one`,
+        );
+      }
+      throw new NotLoggedInError();
+    }
+    return fromStoredIdentity('named', id, hub);
+  }
+
+  const current = currentIdentityName(dataDir);
+  if (current !== null) {
+    const id = loadIdentity(dataDir, current);
+    if (id !== null) return fromStoredIdentity('current', id, hub);
+  }
+
+  const names = listIdentityNames(dataDir);
+  if (names.length === 1) {
+    const id = loadIdentity(dataDir, names[0]!);
+    if (id !== null) return fromStoredIdentity('only', id, hub);
+  }
+
+  const legacy = loadLegacyCredentials(dataDir);
+  if (legacy !== null) {
+    return {
+      source: 'legacy',
+      username: null,
+      // 以旧凭据自己的 resource 为准（去掉结尾的 /cli）——不与 hubUrl() 比对
+      hub: legacy.resource.replace(/\/cli$/, ''),
+      kind: 'oauth',
+      accessToken: legacy.access_token ?? '',
+      legacy,
+    };
+  }
+
+  // 盘上有好几个身份却没有当前身份（当前的那个被登出或删掉了）：说清楚有哪些、怎么挑，别让人白去登录
+  if (names.length > 1) {
+    throw new NotLoggedInError(
+      `no current identity — pick one with --as (stored: ${names.join(', ')})`,
+      'practi --as <account> <command>',
+    );
+  }
+
+  throw new NotLoggedInError();
+}
+
+/** 有没有可用身份（不抛错；`--as` 点了不存在的名字算没有）——给“未登录时换个行为”的命令用 */
+export function hasIdentity(dataDir: string): boolean {
+  try {
+    resolveIdentity(dataDir);
+    return true;
+  } catch {
+    return false;
+  }
+}

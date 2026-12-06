@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { chainOf, init, runIn, tempDataDir, writeDoc, workingFile } from './helpers.js';
+import { chainOf, init, json, runIn, tempDataDir, writeDoc, workingFile } from './helpers.js';
 
 // similar：按内容找近邻（字面 bigram 相似度）。补的是中文「换个说法就搜不到」的短板。
 // 文件夹模型下搜索对象=本实例池：多篇文档以修订史共存于一个实例（v1/v2/v3），
@@ -64,9 +64,9 @@ describe('similar: content neighbours', () => {
 
     const r = await runIn(repo, home, ['similar', roots[0]]);
     expect(r.code).toBe(0);
-    expect(r.stdout).toContain('shared:');
-    expect(r.stdout).toContain('复制');
-    expect(r.stdout).toContain('similar node(s)');
+    const body = JSON.parse(r.stdout) as { results: { shared: string[] }[] };
+    expect(body.results[0].shared).toContain('复制');
+    expect(r.stderr).toContain('similar node(s)'); // 字面检索的免责尾注走 stderr
   });
 
   it('--json is byte-identical across runs (deterministic)', async () => {
@@ -90,18 +90,16 @@ describe('similar: content neighbours', () => {
       { name: '目录权限修复', content: 'chmod 修复目录权限' },
     );
 
-    const json = JSON.parse((await runIn(repo, home, ['similar', roots[0], '--json'])).stdout);
-    expect(json.results[0].scorePct).toBe(100);
-    expect(json.results[0].score).toBeGreaterThan(0);
-    expect(json.results[0].score).toBeLessThanOrEqual(1);
-    for (const r of json.results as { scorePct: number }[]) {
-      expect(r.scorePct).toBeGreaterThan(0);
-      expect(r.scorePct).toBeLessThanOrEqual(100);
+    const r = await runIn(repo, home, ['similar', roots[0]]);
+    const body = JSON.parse(r.stdout) as { results: { score: number; scorePct: number }[] };
+    expect(body.results[0].scorePct).toBe(100); // 最接近的命中 = 100%
+    expect(body.results[0].score).toBeGreaterThan(0);
+    expect(body.results[0].score).toBeLessThanOrEqual(1);
+    for (const row of body.results) {
+      expect(row.scorePct).toBeGreaterThan(0);
+      expect(row.scorePct).toBeLessThanOrEqual(100);
     }
-
-    const text = await runIn(repo, home, ['similar', roots[0]]);
-    expect(text.stdout).toContain('100%');
-    expect(text.stdout).toContain('relative to the closest hit');
+    expect(r.stderr).toContain('relative to the closest hit'); // 相对刻度的解释走 stderr
   });
 
   it('says so when nothing is close enough, and rejects an unknown hash', async () => {
@@ -110,18 +108,22 @@ describe('similar: content neighbours', () => {
       { name: '配置目录复制', content: '把配置目录复制走' },
     );
 
-    // 与泡菜无任何共享措辞 → 空集（相似度不用单字，停用词不会造成假近邻）
-    const none = await runIn(repo, home, ['similar', roots[0], '--json']);
+    // 与泡菜无任何共享措辞 → 空集（相似度不用单字，停用词不会造成假近邻）；无尾注
+    const none = await runIn(repo, home, ['similar', roots[0]]);
     expect(none.code).toBe(0);
-    expect(JSON.parse(none.stdout).results).toEqual([]);
-    const text = await runIn(repo, home, ['similar', roots[0]]);
-    expect(text.stdout).toContain('no similar nodes');
+    expect((JSON.parse(none.stdout) as { results: unknown[] }).results).toEqual([]);
+    expect(none.stderr).toBe('');
 
     const ghost = await runIn(repo, home, ['similar', 'f'.repeat(64)]);
     expect(ghost.code).toBe(1);
-    expect(ghost.stderr).toContain('E_NOT_FOUND');
+    // SDK 的 PracticeError 走统一错误出口（4b-1：stdout JSON）
+    expect(json(ghost.stdout).error.code).toBe('E_NOT_FOUND');
 
+    // 用法错改走分发器（2026-12-06 骨架）：个数不对 → 64 + stdout 的 E_USAGE JSON
     const noArg = await runIn(repo, home, ['similar']);
-    expect(noArg.code).toBe(1);
+    expect(noArg.code).toBe(64);
+    const noArgBody = json(noArg.stdout);
+    expect(noArgBody.error.code).toBe('E_USAGE');
+    expect(noArgBody.error.usage).toBe('practi similar <hash> [--limit N] [--json]');
   });
 });

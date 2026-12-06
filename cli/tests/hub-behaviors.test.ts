@@ -2,7 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { freePort, init, pop, runIn, tempDataDir } from './helpers.js';
+import { freePort, init, json, pop, runIn, tempDataDir, useHubUrl, restoreHubUrl } from './helpers.js';
 
 /**
  * 用户行为面命令组（2026-11-19，practi 从工具面补齐 hub 用户行为）：
@@ -33,8 +33,7 @@ async function readBody(req: http.IncomingMessage): Promise<string> {
 async function hubHome(): Promise<string> {
   const dir = tempDataDir();
   await init(dir);
-  const rs = await pop(dir, ['remote', 'set', baseUrl]);
-  if (rs.code !== 0) throw new Error(`remote set failed: ${rs.stderr}`);
+  useHubUrl(baseUrl);
   fs.writeFileSync(
     path.join(dir, 'practi.auth.json'),
     JSON.stringify({
@@ -111,17 +110,19 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
+  restoreHubUrl();
   server.close();
 });
 
 describe('appeal（审核申诉）', () => {
-  it('submit：POST {rootHash, reason}，受理回执带工单号', async () => {
+  it('submit：POST {rootHash, reason}，输出 hub 受理回执原样（带工单号）', async () => {
     const home = await hubHome();
     const rs = await pop(home, ['appeal', 'submit', 'liz/thing', '--root', ROOT, '--reason', '自有运维，机审误判']);
     expect(rs.code).toBe(0);
     expect(last?.path).toBe('/api/v1/instances/liz/thing/appeals');
     expect(last?.body).toMatchObject({ rootHash: ROOT, reason: '自有运维，机审误判' });
-    expect(rs.stdout).toContain('ticket ticket-1');
+    expect(json(rs.stdout)).toEqual({ id: 'ticket-1' });
+    expect(rs.stderr).toMatch(/check `practi notifications`/);
   });
 
   it('submit：裸 64-hex 自动补 sha256: 前缀', async () => {
@@ -131,31 +132,39 @@ describe('appeal（审核申诉）', () => {
     expect(last?.body).toMatchObject({ rootHash: ROOT });
   });
 
-  it('submit：缺 --root / 缺 --reason 拒绝', async () => {
+  it('submit：缺 --root / 缺 --reason → 用法错 64（E_USAGE 带 usage），零请求', async () => {
     const home = await hubHome();
-    expect((await pop(home, ['appeal', 'submit', 'liz/thing', '--reason', 'x'])).code).toBe(1);
-    expect((await pop(home, ['appeal', 'submit', 'liz/thing', '--root', ROOT])).code).toBe(1);
+    last = null;
+    const noRoot = await pop(home, ['appeal', 'submit', 'liz/thing', '--reason', 'x']);
+    expect(noRoot.code).toBe(64);
+    expect(json(noRoot.stdout).error.code).toBe('E_USAGE');
+    expect(json(noRoot.stdout).error.usage).toMatch(/practi appeal submit/);
+    const noReason = await pop(home, ['appeal', 'submit', 'liz/thing', '--root', ROOT]);
+    expect(noReason.code).toBe(64);
+    expect(json(noReason.stdout).error.code).toBe('E_USAGE');
+    expect(last).toBeNull();
   });
 
-  it('list：申诉单 + 头审核态', async () => {
+  it('list：hub 应答原样（申诉单 + 头审核态）', async () => {
     const home = await hubHome();
     const rs = await pop(home, ['appeal', 'list', 'liz/thing']);
     expect(rs.code).toBe(0);
-    expect(rs.stdout).toContain('NOT_REVIEWED');
-    expect(rs.stdout).toContain('PENDING');
-    expect(rs.stdout).toContain(ROOT.slice(0, 17));
+    const body = json(rs.stdout) as { items: { id: string; status: string; root_hash: string }[]; head: { review_result: string | null } };
+    expect(body.items).toHaveLength(1);
+    expect(body.items[0]).toMatchObject({ id: 'ticket-1', status: 'PENDING', root_hash: ROOT });
+    expect(body.head.review_result).toBeNull();
   });
 });
 
 describe('visibility（实例可见性，pop#1）', () => {
-  it('public：PATCH {visibility:"PUBLIC"} + 即公开的提示', async () => {
+  it('public：PATCH {visibility:"PUBLIC"}，输出 hub 应答原样', async () => {
     const home = await hubHome();
     const rs = await pop(home, ['visibility', 'liz/thing', 'public']);
     expect(rs.code).toBe(0);
     expect(last?.method).toBe('PATCH');
     expect(last?.path).toBe('/api/v1/instances/liz/thing');
     expect(last?.body).toMatchObject({ visibility: 'PUBLIC' });
-    expect(rs.stdout).toContain('visibility set to PUBLIC — the instance is public now.');
+    expect(json(rs.stdout)).toEqual({ ok: true });
   });
 
   it('private：PATCH {visibility:"PRIVATE"}', async () => {
@@ -163,101 +172,161 @@ describe('visibility（实例可见性，pop#1）', () => {
     const rs = await pop(home, ['visibility', 'liz/thing', 'private']);
     expect(rs.code).toBe(0);
     expect(last?.body).toMatchObject({ visibility: 'PRIVATE' });
+    expect(json(rs.stdout)).toEqual({ ok: true });
   });
 
-  it('非法模式拒绝', async () => {
+  it('非法模式 → 用法错 64（E_USAGE）', async () => {
     const home = await hubHome();
-    expect((await pop(home, ['visibility', 'liz/thing', 'draft'])).code).toBe(1);
+    const r = await pop(home, ['visibility', 'liz/thing', 'draft']);
+    expect(r.code).toBe(64);
+    expect(json(r.stdout).error.code).toBe('E_USAGE');
+    expect(json(r.stdout).error.usage).toMatch(/practi visibility/);
   });
 
-  it('anonymous：PATCH {visibility:"ANONYMOUS"} + 匿名地址行与作者身份提示', async () => {
+  it('anonymous：PATCH {visibility:"ANONYMOUS"}，匿名地址在应答的 ref 键里', async () => {
     const home = await hubHome();
     const rs = await pop(home, ['visibility', 'liz/thing', 'anonymous']);
     expect(rs.code, `stdout=${rs.stdout} stderr=${rs.stderr}`).toBe(0);
     expect(last?.method).toBe('PATCH');
     expect(last?.path).toBe('/api/v1/instances/liz/thing');
     expect(last?.body).toMatchObject({ visibility: 'ANONYMOUS' });
-    expect(rs.stdout).toContain('visibility set to ANONYMOUS');
-    expect(rs.stdout).toContain(`anonymous address: anonymous/thing/7  (${baseUrl}/u/anonymous/thing/7)`);
-    expect(rs.stdout).toContain(
-      'your account is no longer shown; forks and collections will show you as the author if you make it public again.'
-    );
+    expect(json(rs.stdout)).toEqual({ ok: true, ref: 'anonymous/thing/7' });
   });
 
-  it('E_ANONYMOUS_ADDRESS_TAKEN：提示重试；E_HEAD_NOT_PUBLIC：提示先让头版本过审', async () => {
+  it('E_ANONYMOUS_ADDRESS_TAKEN：error.hint 是那句重试提示；E_HEAD_NOT_PUBLIC：hint 指先过审', async () => {
     const home = await hubHome();
     nextPatchError = { status: 409, body: { error: 'anonymous address taken', code: 'E_ANONYMOUS_ADDRESS_TAKEN' } };
     const taken = await pop(home, ['visibility', 'liz/thing', 'anonymous']);
     expect(taken.code).toBe(1);
-    expect(taken.stderr).toContain('error: that anonymous address is taken — run the command again (the hub assigns the next free number)');
+    const takenBody = json(taken.stdout).error;
+    expect(takenBody.code).toBe('E_ANONYMOUS_ADDRESS_TAKEN');
+    expect(takenBody.status).toBe(409);
+    expect(takenBody.hint).toBe('that anonymous address is taken — run the command again (the hub assigns the next free number)');
 
     nextPatchError = { status: 422, body: { error: 'head not public', code: 'E_HEAD_NOT_PUBLIC' } };
     const head = await pop(home, ['visibility', 'liz/thing', 'anonymous']);
     expect(head.code).toBe(1);
-    expect(head.stderr).toContain(
-      'error: the head version of liz/thing has not passed review yet — a practice needs an approved head version to go anonymous; make it public and let the head through review first'
-    );
+    const headBody = json(head.stdout).error;
+    expect(headBody.code).toBe('E_HEAD_NOT_PUBLIC');
+    expect(headBody.hint).toContain('has not passed review yet');
+    expect(headBody.hint).toContain('make it public and let the head through review first');
   });
 
-  it('匿名地址不是合法目标（三段与两段都拒）：usage + 零请求', async () => {
+  it('匿名地址不是合法目标（三段与两段都拒）：用法错 64 + 零请求', async () => {
     const home = await hubHome();
     last = null;
     const threePart = await pop(home, ['visibility', 'anonymous/thing/7', 'anonymous']);
-    expect(threePart.code).toBe(1);
-    expect(threePart.stderr).toContain('usage: practi visibility');
+    expect(threePart.code).toBe(64);
+    expect(json(threePart.stdout).error.code).toBe('E_USAGE');
+    expect(json(threePart.stdout).error.usage).toMatch(/practi visibility/);
 
     const twoPart = await pop(home, ['visibility', 'anonymous/thing', 'anonymous']);
-    expect(twoPart.code).toBe(1);
-    expect(twoPart.stderr).toContain('usage: practi visibility');
+    expect(twoPart.code).toBe(64);
+    expect(json(twoPart.stdout).error.code).toBe('E_USAGE');
+    expect(json(twoPart.stdout).error.message).toMatch(/already an anonymous address/);
     expect(last).toBeNull();
   });
 });
 
 describe('delete（删 hub 实例）', () => {
-  it('--yes：DELETE 实例端点', async () => {
+  it('--yes：DELETE 实例端点，输出 hub 应答原样', async () => {
     const home = await hubHome();
     const rs = await pop(home, ['delete', 'liz/thing', '--yes']);
     expect(rs.code).toBe(0);
     expect(last?.method).toBe('DELETE');
     expect(last?.path).toBe('/api/v1/instances/liz/thing');
-    expect(rs.stdout).toContain('deleted: liz/thing');
+    expect(json(rs.stdout)).toEqual({ ok: true });
   });
 
-  it('缺 --yes 不发请求', async () => {
+  it('缺 --yes → 用法错 64（E_USAGE 带 usage），假 hub 没有收到 DELETE（4b-3 用例）', async () => {
     const home = await hubHome();
     last = null;
     const rs = await pop(home, ['delete', 'liz/thing']);
-    expect(rs.code).toBe(1);
+    expect(rs.code).toBe(64);
+    const body = json(rs.stdout).error;
+    expect(body.code).toBe('E_USAGE');
+    expect(body.message).toContain('permanently deletes');
+    expect(body.usage).toBe('practi delete <owner>/<name> --yes');
     expect(last).toBeNull();
-    expect(rs.stdout).toContain('permanently deletes');
   });
 
-  it('凭据缺 practice:delete scope 时本地拦下并指路 reauth', async () => {
+  it('凭据缺 practice:delete scope → 退出 3（E_SCOPE），hint 带完整重登命令，零请求（4b-3 用例）', async () => {
     const home = await hubHome();
     const f = path.join(home, 'practi.auth.json');
     const creds = JSON.parse(fs.readFileSync(f, 'utf8')) as Record<string, unknown>;
     fs.writeFileSync(f, JSON.stringify({ ...creds, scope: 'practice:read practice:write' }));
     last = null;
     const rs = await pop(home, ['delete', 'liz/thing', '--yes']);
-    expect(rs.code).toBe(1);
+    expect(rs.code).toBe(3);
+    const body = json(rs.stdout).error;
+    expect(body.code).toBe('E_SCOPE');
+    expect(body.message).toContain('practice:delete');
+    expect(body.hint).toContain('practi login --scopes "');
+    expect(body.hint).toContain('practice:delete');
     expect(last).toBeNull();
-    expect(rs.stderr).toContain('login --reauth');
   });
 
-  it('hub 拒绝时报状态码与错误码，不动本地', async () => {
+  it('PRACTI_TOKEN 不带范围：本地不预检，请求照发、由 hub 判（AK 同理）', async () => {
+    const anon = tempDataDir();
+    await init(anon);
+    useHubUrl(baseUrl);
+    last = null;
+    const rs = await pop(anon, ['delete', 'liz/other', '--yes'], { env: { PRACTI_TOKEN: 'mock-limited' } });
+    expect(last, 'request must reach the hub').not.toBeNull();
+    expect(last?.method).toBe('DELETE');
+    expect(last?.path).toBe('/api/v1/instances/liz/other');
+    // 这条地址假 hub 回 403 E_SCOPE：还是退出 3，但码来自 hub、带 status
+    expect(rs.code).toBe(3);
+    expect(json(rs.stdout).error.status).toBe(403);
+  });
+
+  it('没登录 → 退出 2（E_NOT_LOGGED_IN），零请求（4b-3 用例）', async () => {
+    const anon = tempDataDir();
+    await init(anon);
+    useHubUrl(baseUrl);
+    last = null;
+    const rs = await pop(anon, ['delete', 'liz/thing', '--yes']);
+    expect(rs.code).toBe(2);
+    expect(json(rs.stdout).error.code).toBe('E_NOT_LOGGED_IN');
+    expect(last).toBeNull();
+  });
+
+  it('hub 拒绝（403 E_SCOPE）→ 退出 3，错误对象带 status 与 hub 的码', async () => {
     const home = await hubHome();
     const rs = await pop(home, ['delete', 'liz/other', '--yes']);
-    expect(rs.code).toBe(1);
-    expect(rs.stderr).toContain('HTTP 403 (E_SCOPE)');
+    expect(rs.code).toBe(3);
+    const body = json(rs.stdout).error;
+    expect(body.code).toBe('E_SCOPE');
+    expect(body.status).toBe(403);
+    expect(body.message).toContain('HTTP 403');
   });
 
-  it('--local：删 hub 成功后移除同名实践文件夹', async () => {
+  it('--dry-run：不连 hub，打印 would_delete（--local 带出 local_would_be_removed）；带 --yes 也不删', async () => {
+    const home = await hubHome();
+    last = null;
+    const rs = await pop(home, ['delete', 'liz/thing', '--dry-run']);
+    expect(rs.code).toBe(0);
+    expect(json(rs.stdout)).toEqual({ dry_run: true, would_delete: 'liz/thing' });
+    expect(last).toBeNull();
+    const localDir = path.join(tempDataDir(), 'thing');
+    const withLocal = await pop(home, ['delete', 'liz/thing', '--dry-run', '--local', localDir]);
+    expect(withLocal.code).toBe(0);
+    expect(json(withLocal.stdout)).toEqual({ dry_run: true, would_delete: 'liz/thing', local_would_be_removed: localDir });
+    expect(last).toBeNull();
+    const withYes = await pop(home, ['delete', 'liz/thing', '--yes', '--dry-run']);
+    expect(withYes.code).toBe(0);
+    expect(json(withYes.stdout)).toEqual({ dry_run: true, would_delete: 'liz/thing' });
+    expect(last).toBeNull();
+  });
+
+  it('--local：删 hub 成功后移除同名实践文件夹，结果对象带 local_removed', async () => {
     const home = await hubHome();
     const dir = path.join(tempDataDir(), 'thing');
     const rs0 = await runIn(path.dirname(dir), home, ['new', 'thing', '--dir', dir]);
     expect(rs0.code).toBe(0);
     const rs = await pop(home, ['delete', 'liz/thing', '--yes', '--local', dir]);
     expect(rs.code).toBe(0);
+    expect(json(rs.stdout)).toEqual({ ok: true, local_removed: dir });
     expect(fs.existsSync(dir)).toBe(false);
   });
 
@@ -268,6 +337,7 @@ describe('delete（删 hub 实例）', () => {
     last = null;
     const rs = await pop(home, ['delete', 'liz/thing', '--yes', '--local', dir]);
     expect(rs.code).toBe(1);
+    expect(json(rs.stdout).error.code).toBe('E_LOCAL');
     expect(last).toBeNull();
     expect(fs.existsSync(dir)).toBe(true);
   });

@@ -1,7 +1,10 @@
 node_modules/
 dist/
 *.tsbuildinfo
-docs/
+
+# docs/ 是 AI 协作的本地文件；只有输出契约入库（practi 输出形状的唯一依据）
+docs/*
+!docs/output-contract.md
 
 # AI 协作本地文件（不入库）
 AGENTS.md

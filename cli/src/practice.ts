@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createFromDoc, initWorkspace, loadWorkspace, parseDocument, exportSubtree, type Workspace } from '@arshdelight/pop-sdk';
+import { CliError, EXIT } from './cli/errors.js';
 
 /**
  * 实例 = 自包含文件夹（2026-10-20 文件夹式终稿，类 .git）：
@@ -146,11 +147,11 @@ export function findRepoFromCwd(cwd: string): Repo | null {
   }
 }
 
-/** 定位实例（--dir 显式 或 cwd）；定位失败打印错误并返回 null */
+/** 定位实例（--dir 显式 或 cwd）；定位失败抛 E_LOCAL（统一错误出口：stdout JSON、退出 1）。
+ *  返回类型保留 Repo | null——调用方的 null 分支只是类型层面的兜底，运行时不会走到。 */
 export function resolveRepo(opts: { dir?: string; cwd?: string; verb?: string }): Repo | null {
   const fail = (msg: string): null => {
-    console.error(`error: ${msg}`);
-    return null;
+    throw new CliError('E_LOCAL', msg, EXIT.FAILED);
   };
   if (opts.dir) {
     const dir = path.resolve(opts.dir);
@@ -173,20 +174,19 @@ export function openPool(repo: Repo): Workspace {
 
 /** 诞生实例文件夹：<dir>/<name>/ + .practi/（workspace 标记+空链）。baseDoc 给定则
  *  写入第一版（内容入库+链上 v1+工作文件落盘；message 缺省=pop 名）。返回仓库。
- *  目录已存在=报错；baseDoc 解析不过=报错且不落盘（parseDocument 前置，不留半截壳）。 */
-export function createRepo(parentDir: string, name: string, baseDoc?: Record<string, unknown>, message?: string): Repo | null {
+ *  目录已存在、baseDoc 解析不过 → 抛 CliError（统一错误出口；解析失败不落盘，
+ *  parseDocument 前置，不留半截壳）。 */
+export function createRepo(parentDir: string, name: string, baseDoc?: Record<string, unknown>, message?: string): Repo {
   const dir = path.join(path.resolve(parentDir), name);
   if (fs.existsSync(dir)) {
-    console.error(`error: ${dir} already exists — a practice folder needs a fresh directory`);
-    return null;
+    throw new CliError('E_LOCAL', `${dir} already exists — a practice folder needs a fresh directory`, EXIT.FAILED);
   }
   if (baseDoc !== undefined) {
     try {
       parseDocument(baseDoc);
     } catch (e) {
       const err = e as Error & { code?: string; hint?: string };
-      console.error(`error [${err.code ?? 'E_SCHEMA'}]: ${err.message}${err.hint ? `\n  hint: ${err.hint}` : ''}`);
-      return null;
+      throw new CliError(err.code ?? 'E_SCHEMA', err.message, EXIT.FAILED, undefined, undefined, err.hint);
     }
   }
   const poolDir = practiDirFor(dir);
@@ -204,8 +204,8 @@ export function createRepo(parentDir: string, name: string, baseDoc?: Record<str
     try {
       root = createFromDoc(ws, baseDoc).root;
     } catch (e) {
-      console.error(`error [E_SCHEMA]: ${(e as Error).message}`);
-      return null;
+      const err = e as Error & { code?: string; hint?: string };
+      throw new CliError(err.code ?? 'E_SCHEMA', err.message, EXIT.FAILED, undefined, undefined, err.hint);
     }
     chain.commits.push({ seq: 1, root, parent: null, message: message ?? (baseDoc.name as string) ?? '' });
     chain.branches.main = root;
@@ -226,13 +226,13 @@ export function appendChainCommit(repo: Repo, root: string, message: string): Ch
   return commit;
 }
 
-/** 把某修订写成工作文件（head 变动后的回写；内容寻址=幂等） */
+/** 把某修订写成工作文件（head 变动后的回写；内容寻址=幂等）。修订不在池里=本地状态
+ *  不满足（理论不可达：调用方都从链上取头）——抛 E_LOCAL，不再吞掉后照常输出成功。 */
 export function writeWorkingFile(repo: Repo, root: string): void {
   const ws = openPool(repo);
   const node = ws.nodes.get(root);
   if (!node) {
-    console.error(`error: revision ${root.slice(0, 19)} not found in the pool — working file not updated`);
-    return;
+    throw new CliError('E_LOCAL', `revision ${root.slice(0, 19)} not found in the pool — working file not updated`, EXIT.FAILED);
   }
   fs.writeFileSync(repo.filePath, JSON.stringify(exportSubtree(node, ws.nodes), null, 2) + '\n', 'utf8');
 }

@@ -75,19 +75,22 @@ green-tea/
     blobs/              附件字节
 ```
 
-工作文件通常与头版本一致；不一致时就是有**未提交的改动**——`practi commit` 把它存成一个新版本。配置家（`~/.practi`）只放 `practi.json`（远端）、`practi.auth.json`（凭据）和 `practi.client.json`（登记过的 OAuth 客户端，登录时复用）；实践本身是普通文件夹，放在你存放文档的任何地方。
+工作文件通常与头版本一致；不一致时就是有**未提交的改动**——`practi commit` 把它存成一个新版本。凭据在配置家（`~/.practi`）里**按账号存放**：`accounts/<账号名>.json` 是每个登录过的账号（OAuth 凭据或访问密钥），`accounts/current.json` 标出当前身份（命令默认用它，除非 `--as` 另外指定），`practi.client.json` 是登记过的 OAuth 客户端（登录时复用）；实践本身是普通文件夹，放在你存放文档的任何地方。
+
+每条命令在 stdout 只输出**一个 JSON 值**——出错也一样，输出 `{ "error": { "code", "status"?, "message", "hint"?, … } }`，`hint` 是下一步该执行什么。退出码只有 0／1／2／3／64。每条命令的输出形状、退出码与错误码的契约见 [`docs/output-contract.md`](docs/output-contract.md)。
 
 ```bash
 npm install -g @arshdelight/practi
 ```
 
-```bash
+\`\`\`bash
 诞生 · 编辑 · 同步（除非另有说明，都在实践文件夹内运行）
   practi new <name> [--base <file.json>] [-m <msg>]  在当前目录诞生一个实践文件夹；
                                    --base 用一份 pop 文档种入第一个版本
   practi commit [-m <msg>] [--amend]   把工作文件存为一个新版本
-                                   （与头版本相同时无可提交；--amend 改为替换
-                                   头版本；带 <owner>/<name> 地址时直接写 hub）
+                                   （与头版本相同时无可提交——结果对象里是
+                                   "action": "none"；--amend 改为替换头版本；
+                                   带 <owner>/<name> 地址时直接写 hub）
   practi export <hash> [-o <file>]       把任一版本写回成文档
   practi push [--force]            同步到 hub（首次推送在那里创建实例）
   practi pull                      拉取缺失的版本、快进分支、更新工作文件
@@ -98,7 +101,8 @@ npm install -g @arshdelight/practi
 
 历史
   practi log [--branch <b>] [--limit N] [--json]   提交历史，tip 在前
-  practi branch [name] [-d <name>] [--from <hash>]   列出（* = 当前）/ 创建 / 删除
+  practi branch [name] [-d <name>] [--from <hash>]   列出 / 创建 / 删除（结果里的
+                                   `current` 是你所在的分支）
   practi switch <branch>           切换分支；工作文件跟随头版本
                                    （有未提交改动时拒绝——先 commit）
   practi merge <branch>            能快进就快进，否则移动指针（树相同的提交
@@ -142,28 +146,56 @@ npm install -g @arshdelight/practi
 
 实践文件夹内
   practi show <hash> [--json] [--doc]   查看一个版本节点（hash 前缀即可）
-  practi search [query...] [--json]     搜索这个实践的各个版本（BM25、标题优先、
+  practi search [query...] [--limit N] [--json] [--notes]
+                                   搜索这个实践的各个版本（BM25、标题优先、
                                    多词 AND 可跨字段、field: 限定、hash 前缀、
                                    标注出来的部分匹配档；--notes 连本地笔记一起搜）
-  practi similar <hash>         这个实践内的内容近邻（字面 bigram 相似度——
+  practi similar <hash> [--limit N] [--json]
+                                   这个实践内的内容近邻（字面 bigram 相似度——
                                    换了措辞、不共享字面的不会浮出）
   practi lint                   当前分支头的质量提示（只读，退出码恒为 0
                                    ——是待办清单，不是闸门）
-  practi note add|list|edit|delete   钉在节点哈希上的学习笔记（.practi/notes.json，
-                                   从不上传；`practi web` 的笔记边栏写的是同一个文件）
+  practi note add <node> -m "<text>" [--json]
+                                把学习/复现笔记钉到节点哈希上
+  practi note list [hash] [--json]
+                                列出笔记——扁平的 JSON 列表（.practi/notes.json，
+                                从不上传；`practi web` 的笔记边栏写的是
+                                同一个文件）
+  practi note edit <note-id> -m "<new text>" [--json]
+                                改一条笔记的文本
+  practi note delete <note-id>  删一条笔记
   practi blob add <file-or-url> [--name <name>]   把附件字节存进池（.practi/blobs/）
   practi gc [--apply]           释放孤儿 blob（默认 dry-run）
-  practi web [--port 4317]      在本地 web UI 浏览实践：在实践文件夹内提供
-                                   提交链、分支与逐版本的阅读器
-                                   （wizard / 标准视图 / 树）；在别处提供
-                                   practices 家目录（默认 ~/.practi/practices）的
-                                   目录页——点进去就是阅读器
+  practi web [--port 4317] [--no-open]
+                                在本地 web UI 浏览实践：在实践文件夹内提供
+                                提交链、分支与逐版本的阅读器
+                                （wizard / 标准视图 / 树）；在别处提供
+                                practices 家目录（默认 ~/.practi/practices）的
+                                目录页——点进去就是阅读器
 
 任何地方
-  practi remote set <url> | remove    指向另一个 hub（默认 https://practihub.com；
-                                   remove 回落到默认）
-  practi login [--no-open] [--reauth]   OAuth 登录（PKCE，浏览器授权）；logout 吊销
-  practi me                     查看当前登录账号、配置家与远端
+  practi login [--scopes <a b …>] [--no-open]
+                                OAuth 登录（PKCE，浏览器授权）；凭据按账号存放，
+                                登录后即成为当前身份；默认申请六项非危险范围，
+                                `practice:delete` 与 `sub-account:manage` 必须显式
+                                申请；--no-open 不开浏览器，把授权网址打到
+                                stderr（一行 JSON）
+  practi logout                 吊销并删除一份身份（默认当前身份，--as 可指定）
+  practi me                     查看版本、配置家、hub 与当前登录身份（JSON）
+  practi api [GET|POST|PUT|PATCH|DELETE|HEAD] <path> [-f key=value] [-H name:value] [--input <file|->]
+                                调 hub 上没有专门命令的接口；应答体按收到的
+                                原样打印；<path> 必须以 / 开头——凭据只发给
+                                hub，完整网址一律拒绝
+  practi sub-account list
+  practi sub-account create <name> [--cap <bytes>]
+  practi sub-account rotate-ak <name>
+  practi sub-account revoke <name>
+  practi sub-account set-cap <name> <bytes|none>
+  practi sub-account delete <name> [--code <code>]
+                                管理主账户的子账户（需要 sub-account:manage
+                                范围；create 会把新访问密钥存成身份并切为
+                                当前身份；delete 不带 --code 时只给主账户
+                                手机发验证码）
   practi ls [--remote [<owner>]] [--json]
                                 practices 家目录的跨实践概览
                                 （每个实践的分支 / 头 / 版本数 / 未推送数）；
@@ -183,7 +215,8 @@ npm install -g @arshdelight/practi
   practi collection set <[owner/]name> [--name <n>] [--description <text>] [--public|--private|--anonymous]
                                 改名、改描述、切换可见性
   practi collection delete <[owner/]name> --yes
-                                删除实践集——里面的实践保留
+                                删除实践集——里面的实践保留（--dry-run 只打印
+                                会删什么，不碰 hub）
   practi collection add <[owner/]collection> <[owner/]practice> [--fork|--mirror]
                                 收藏一个实践；--fork / --mirror 收藏的是它的一份
                                 fork（镜像），建在你自己名下
@@ -191,7 +224,7 @@ npm install -g @arshdelight/practi
   practi collection move <[owner/]collection> <[owner/]practice|#N> --to <N>
                                 移除条目 / 把条目移到第 N 位（#N = 条目在
                                 `collection show` 里的序号）
-  practi notifications [-n N] [--since D] [--until D] [--json]
+  practi notifications [-n <limit>] [--since YYYY-MM-DD|ISO] [--until YYYY-MM-DD|ISO] [--json]
                                 hub 信箱（最近 N 条，或 since/until 时间段；
                                 YYYY-MM-DD 或 ISO 日期时间）
   practi visibility <owner>/<name> public|private|anonymous
@@ -202,18 +235,30 @@ npm install -g @arshdelight/practi
                                 为被拒版本提交申诉 / 列出你的申诉
   practi delete <owner>/<name> --yes [--local <dir>]
                                 永久删除 hub 实例及其版本；--local 连那个
-                                实践文件夹一起删
+                                实践文件夹一起删（--dry-run 只打印会删什么，
+                                不碰 hub）
   practi fix <file.json> [--dry-run]  把 POP 1.x 文档文件迁移到 2.0
-  practi skill install | update | uninstall | import <dir> | export <ref>
+  practi skill install [--dir <skills-dir>]
+  practi skill update [--dir <skills-dir>]
+  practi skill uninstall [--dir <skills-dir>]
+  practi skill import <skill-dir>
+  practi skill export <ref> [--dir <out-dir>]
+                                管理 use-practi agent skill（install/update/
+                                uninstall 默认目录 ~/.agents/skills；import 回放
+                                `skill export` 导出的目录；export 把一个版本
+                                投影成可安装的 skill 目录）
   practi spec                   打印包内自带的 pop-spec.md（不联网）
   practi update                 经 npm 自更新
                                 （每条命令会静默地每 10 分钟查一次 registry——
                                 结果缓存，失败也缓存；给任何命令加
                                 --checkversion 可立即重查）
   practi version | --version    查看 CLI 与 pop-spec 版本
-```
+  practi help [command]         打印命令总表，或一条命令的详情
+                                （每条命令都可带 --as <账号> 以另一份身份执行，
+                                以及 --checkversion）
+\`\`\`
 
-随 pops 登记簿退役的命令（2026-10-20）：`edit` `list` `remove` `claim` `unclaim` `publish` `fetch` `repair` `migrate` `instance` `practice`——各自会打印去向（`ls` 于 2026-11-18 以文件夹模型语义回归：跨实践概览）。`init` / `config` 于 2026-11-27 并入 `practi me`：hub 命令默认连 practihub.com，登录时配置家按需自建。
+随 pops 登记簿退役的命令（2026-10-20）：`edit` `list` `remove` `claim` `unclaim` `publish` `fetch` `repair` `migrate` `instance` `practice`——各自会打印去向（`ls` 于 2026-11-18 以文件夹模型语义回归：跨实践概览）。`init` / `config` 于 2026-11-27 并入 `practi me`；`remote` 于 2026-12-06 退役成只答“practi 连着哪”的存根：practi 只连 practihub.com，`PRACTI_HUB_URL` 只给本地测试用。
 
 一个实践文件夹对应 hub 上的一个**实例**——单 owner、GitHub 式的仓库，容纳一份 POP 的演进链与分支。`practi push` 在首次推送时在 hub 上创建它，`practi clone` 把整条链拉下来成为文件夹，`ls --remote` / `search --remote` 负责找到要克隆什么。内容寻址不受影响：hub 用同一份 SDK 在服务端重新推导哈希。`practi fork <owner>/<name>` 把别人的公开实践复制到自己名下——可以改的副本，或用 `--mirror` 做成跟随上游公开版本的镜像（`practi set <owner>/<name> --mirror on|off` 切换；往里提交自己的第一个版本后镜像就停了）。`practi collection new|add|show|remove|move` 用来打理有序的实践清单：每个实践按原样收藏，或收藏成一份 fork／镜像。`practi ls --remote <owner>` 与 `practi collection ls <owner>` 用来浏览别人的公开实践与实践集。
 

@@ -1,6 +1,7 @@
 import { resolveNodeRef } from '@arshdelight/pop-sdk';
 import { openPool, resolveRepo } from '../practice.js';
-import { shortHash } from '../render.js';
+import { printJson, hint } from '../cli/output.js';
+import { CliError, EXIT } from '../cli/errors.js';
 import { nodeIndexFields, similarDocs, subtreeHashes, subtreeIndexFields } from '../retrieval.js';
 
 export interface SimilarOpts {
@@ -8,7 +9,6 @@ export interface SimilarOpts {
   /** 节点引用（全哈希或 ≥4 位唯一前缀） */
   ref: string;
   limit: number;
-  json: boolean;
 }
 
 interface SimilarRow {
@@ -30,10 +30,13 @@ interface SimilarRow {
  * 边界（help 里也写明）：纯字面近邻（字符 bigram + 拉丁词的 tf-idf 余弦），
  * **不做语义理解**；零依赖、全本地、输出确定。目标文本取整棵子树聚合并排除自身
  * 子树——practice 的根往往只有一句话，信息在步骤里。
+ * stdout 只有一个 JSON 值（原 --json 的形状）；字面检索的免责尾注走 stderr。
  */
 export function runSimilar(opts: SimilarOpts): number {
   const repo = resolveRepo({ dir: opts.dir, verb: 'similar' });
-  if (repo === null) return 1;
+  if (repo === null) {
+    throw new CliError('E_LOCAL', 'similar works inside a practice folder — cd into one (or `practi new <name> --base <file>` / `practi clone <owner>/<name>`)', EXIT.FAILED);
+  }
   const ws = openPool(repo);
   const root = resolveNodeRef(ws, opts.ref); // 不存在/前缀歧义 → E_NOT_FOUND / E_AMBIGUOUS
   const node = ws.nodes.get(root)!;
@@ -59,35 +62,21 @@ export function runSimilar(opts: SimilarOpts): number {
   const top = rows[0]?.score ?? 0;
   const pct = (s: number): number => (top > 0 ? Math.round((s / top) * 100) : 0);
 
-  if (opts.json) {
-    console.log(JSON.stringify({
-      target: {
-        hash: root,
-        type: node.type,
-        ...(node.type === 'practice' ? { op: node.op } : {}),
-        name: node.name,
-        nodes: exclude.size,
-      },
-      // score 是绝对比例（1.0 = 内容完全相同，跨节点可比）；scorePct 是同一次结果内的相对刻度
-      results: rows.map((r) => ({ ...r, scorePct: pct(r.score) })),
-      total: rows.length,
-    }, null, 2));
-    return 0;
+  if (rows.length > 0) {
+    hint(`${rows.length} similar node(s) — literal (character-bigram) neighbours only, no semantics`);
+    hint('% is relative to the closest hit; the absolute score (1.0 = identical content) is on every result');
   }
-
-  const tag = node.type === 'practice' ? `practice·${node.op}` : 'action';
-  console.log(`similar to ${shortHash(root)}  [${tag}]  ${node.name}  (${exclude.size} node(s) in this subtree)`);
-  if (rows.length === 0) {
-    console.log('\nno similar nodes');
-    return 0;
-  }
-  console.log('');
-  for (const row of rows) {
-    const rowTag = row.type === 'practice' ? `[practice·${row.op}]` : '[action]';
-    console.log(`  ${shortHash(row.hash)}  ${rowTag}  ${row.name}`);
-    console.log(`    ${String(pct(row.score)).padStart(3)}%  ·  shared: ${row.shared.join(', ') || '—'}`);
-  }
-  console.log(`\n${rows.length} similar node(s) — literal (character-bigram) neighbours only, no semantics`);
-  console.log('% is relative to the closest hit; --json also carries the absolute score (1.0 = identical content)');
+  // score 是绝对比例（1.0 = 内容完全相同，跨节点可比）；scorePct 是同一次结果内的相对刻度
+  printJson({
+    target: {
+      hash: root,
+      type: node.type,
+      ...(node.type === 'practice' ? { op: node.op } : {}),
+      name: node.name,
+      nodes: exclude.size,
+    },
+    results: rows.map((r) => ({ ...r, scorePct: pct(r.score) })),
+    total: rows.length,
+  });
   return 0;
 }

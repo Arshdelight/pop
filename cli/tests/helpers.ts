@@ -102,6 +102,33 @@ export function tempDataDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'practi-test-'));
 }
 
+/* ── hub 指向（2026-12-06）：`remote set` 已退役，CLI 连哪由 PRACTI_HUB_URL 决定。
+ *   pop()/runIn() 把 process.env 传给子进程，所以测试进程里设好即可；restoreHubUrl()
+ *   在 afterAll 里恢复原值（原来是 undefined 就删键），不污染同进程的其它测试文件。 */
+
+let savedHubUrl: string | undefined;
+let hubUrlCaptured = false;
+
+export function useHubUrl(baseUrl: string): void {
+  if (!hubUrlCaptured) {
+    savedHubUrl = process.env.PRACTI_HUB_URL;
+    hubUrlCaptured = true;
+  }
+  process.env.PRACTI_HUB_URL = baseUrl;
+}
+
+export function restoreHubUrl(): void {
+  if (!hubUrlCaptured) return;
+  if (savedHubUrl === undefined) delete process.env.PRACTI_HUB_URL;
+  else process.env.PRACTI_HUB_URL = savedHubUrl;
+  hubUrlCaptured = false;
+}
+
+/** 命令输出是 JSON（2026-12-06 起） */
+export function json(stdout: string): any {
+  return JSON.parse(stdout);
+}
+
 /**
  * A config home for tests. `practi init` retired (2026-11-27): hub commands default
  * to practihub.com and login/remote set build the home on demand — so tests just
@@ -141,17 +168,6 @@ export function writeDoc(dir: string, name: string, doc: unknown): string {
   const file = path.join(dir, name);
   fs.writeFileSync(file, JSON.stringify(doc, null, 2), 'utf8');
   return file;
-}
-
-function requireMatch(stdout: string, re: RegExp, what: string): RegExpMatchArray {
-  const m = stdout.match(re);
-  if (!m) throw new Error(`expected ${what} in CLI output:\n${stdout}\n--stderr--\n`);
-  return m;
-}
-
-/** `practi commit` reports the revision on the `committed:` line */
-export function committedRoot(stdout: string): string {
-  return requireMatch(stdout, /committed: \S+ v\d+\s+(sha256:[0-9a-f]{64})/, 'a committed hash')[1];
 }
 
 /* ── web server spawn helpers ── */

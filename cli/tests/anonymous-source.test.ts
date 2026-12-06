@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parseDocument } from '@arshdelight/pop-sdk';
-import { chainOf, freePort, init, pop, tempDataDir } from './helpers.js';
+import { chainOf, freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl } from './helpers.js';
 import { parseCloneRef } from '../src/cmd/clone.js';
 
 /**
@@ -96,6 +96,7 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
+  restoreHubUrl();
   server.close();
 });
 
@@ -103,8 +104,7 @@ afterAll(() => {
 async function hubHome(): Promise<string> {
   const dir = tempDataDir();
   await init(dir);
-  const rs = await pop(dir, ['remote', 'set', baseUrl]);
-  if (rs.code !== 0) throw new Error(`remote set failed: ${rs.stderr}`);
+  useHubUrl(baseUrl);
   fs.writeFileSync(
     path.join(dir, 'practi.auth.json'),
     JSON.stringify({
@@ -139,49 +139,53 @@ describe('parseCloneRef：匿名三段地址', () => {
   });
 });
 
-describe('show 直读匿名地址：三段请求路径与出处行', () => {
-  it('请求路径是三段、修订请求带 ?source=1；默认输出正文', async () => {
+describe('show 直读匿名地址：三段请求路径与出处', () => {
+  it('请求路径是三段、修订请求带 ?source=1；默认输出视图', async () => {
     const home = await hubHome();
     sourceReply = 'omit';
     gets = [];
     const out = await pop(home, ['show', ANON_REF]);
     expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
-    expect(out.stdout).toContain('Anon doc');
+    expect((JSON.parse(out.stdout) as { name: string }).name).toBe('Anon doc');
     expect(gets.some((g) => g.path === `/api/v1/instances/anonymous/${ANON_NAME}/${ANON_SEQ}`)).toBe(true);
     const rev = gets.find((g) => g.path === `/api/v1/instances/anonymous/${ANON_NAME}/${ANON_SEQ}/revisions/${encodeURIComponent(ROOT)}`);
     expect(rev).toBeDefined();
     expect(rev!.search).toBe('?source=1');
   });
 
-  it('source.ref ≠ 自己的 ref：正文前打 source: 行', async () => {
+  it('source.ref ≠ 自己的 ref：出处原样进输出对象的 source 键', async () => {
     const home = await hubHome();
     sourceReply = { ref: 'alice/origin', owner: 'alice', name: 'origin', published_at: '2026-11-01T00:00:00.000Z' };
     try {
       const out = await pop(home, ['show', ANON_REF]);
       expect(out.code).toBe(0);
-      expect(out.stdout).toMatch(/^source:  alice\/origin  \(alice\/origin\)\n/);
+      expect((JSON.parse(out.stdout) as { source: unknown }).source)
+        .toEqual({ ref: 'alice/origin', owner: 'alice', name: 'origin', published_at: '2026-11-01T00:00:00.000Z' });
     } finally {
       sourceReply = 'omit';
     }
   });
 
-  it('source.ref 等于自己的 ref（就是这个实践自己）：不打 source: 行', async () => {
+  it('source.ref 等于自己的 ref（就是这个实践自己）：source 键原样带上，消费方自行比对', async () => {
     const home = await hubHome();
     sourceReply = { ref: ANON_REF, owner: 'anonymous', name: ANON_NAME, published_at: '2026-11-01T00:00:00.000Z' };
     try {
       const out = await pop(home, ['show', ANON_REF]);
       expect(out.code).toBe(0);
-      expect(out.stdout).not.toContain('source:');
+      expect((JSON.parse(out.stdout) as { source: { ref: string } }).source.ref).toBe(ANON_REF);
     } finally {
       sourceReply = 'omit';
     }
   });
 
-  it('--json：source 并进输出对象；hub 不给这个键时为 null', async () => {
+  it('--json 与默认输出一致（唯一形状）；hub 不给 source 键时为 null', async () => {
     const home = await hubHome();
     sourceReply = 'omit';
-    const without = JSON.parse((await pop(home, ['show', ANON_REF, '--json'])).stdout) as { source: unknown };
-    expect(without.source).toBeNull();
+    const plain = await pop(home, ['show', ANON_REF]);
+    const flagged = await pop(home, ['show', ANON_REF, '--json']);
+    expect(flagged.code).toBe(0);
+    expect(flagged.stdout).toBe(plain.stdout);
+    expect((JSON.parse(flagged.stdout) as { source: unknown }).source).toBeNull();
 
     sourceReply = { ref: 'alice/origin', owner: 'alice', name: 'origin', published_at: null };
     try {
@@ -194,7 +198,7 @@ describe('show 直读匿名地址：三段请求路径与出处行', () => {
     }
   });
 
-  it('clone 匿名地址：cloned 行打 ref，修订请求不带 ?source=1；链文件记 seq，之后 pull 仍走三段地址', async () => {
+  it('clone 匿名地址：practice 是三段 ref，修订请求不带 ?source=1；链文件记 seq，之后 pull 仍走三段地址', async () => {
     const home = await hubHome();
     sourceReply = 'omit';
     gets = [];
@@ -202,7 +206,7 @@ describe('show 直读匿名地址：三段请求路径与出处行', () => {
     const dir = path.join(parent, ANON_NAME);
     const c = await pop(home, ['clone', ANON_REF, '--dir', dir]);
     expect(c.code, `stdout=${c.stdout} stderr=${c.stderr}`).toBe(0);
-    expect(c.stdout).toContain(`cloned:  ${ANON_REF} → `);
+    expect(json(c.stdout)).toMatchObject({ practice: ANON_REF, path: dir, visibility: 'ANONYMOUS', branch: 'main', revisions: 1, head: ROOT });
     expect(chainOf(dir)).toMatchObject({ name: ANON_NAME, owner: 'anonymous', seq: ANON_SEQ, current: 'main' });
     for (const g of gets.filter((x) => x.path.includes('/revisions/'))) {
       expect(g.search).toBe('');
@@ -217,7 +221,7 @@ describe('show 直读匿名地址：三段请求路径与出处行', () => {
 });
 
 describe('practi source <hash>', () => {
-  it('有登记：source: 行带 published 日期', async () => {
+  it('有登记：hub 应答原样（published_at 在 source 对象里）', async () => {
     const home = await hubHome();
     popSourceStatus = 200;
     popSourceBody = {
@@ -226,32 +230,39 @@ describe('practi source <hash>', () => {
     };
     const out = await pop(home, ['source', ROOT]);
     expect(out.code, `stderr=${out.stderr}`).toBe(0);
-    expect(out.stdout).toBe('source:  alice/origin  (alice/origin)  published 2026-11-01\n');
+    expect(JSON.parse(out.stdout)).toEqual({
+      hash: ROOT,
+      source: { ref: 'alice/origin', owner: 'alice', name: 'origin', published_at: '2026-11-01T00:00:00.000Z' },
+    });
   });
 
-  it('无公开登记（source: null）：no public registration on the hub；--json 原样输出', async () => {
+  it('无公开登记（source: null）与 --json 同形（唯一输出）', async () => {
     const home = await hubHome();
     popSourceStatus = 200;
     popSourceBody = { hash: ROOT, source: null };
     const out = await pop(home, ['source', ROOT]);
     expect(out.code).toBe(0);
-    expect(out.stdout).toBe('no public registration on the hub\n');
+    expect(JSON.parse(out.stdout)).toEqual({ hash: ROOT, source: null });
 
     const js = await pop(home, ['source', ROOT.slice('sha256:'.length), '--json']);
     expect(js.code).toBe(0);
     expect(JSON.parse(js.stdout)).toEqual({ hash: ROOT, source: null });
   });
 
-  it('404：error: document not found or not readable，退出 1；前缀哈希不是全哈希 → usage', async () => {
+  it('404 → 统一 hub 错误出口（stdout JSON，退出 1）；前缀哈希不是全哈希 → 用法错 64', async () => {
     const home = await hubHome();
     popSourceStatus = 404;
     popSourceBody = { error: 'Not found' };
     const missing = await pop(home, ['source', ROOT]);
     expect(missing.code).toBe(1);
-    expect(missing.stderr).toContain('error: document not found or not readable');
+    const body = json(missing.stdout).error;
+    expect(body.code).toBe('E_HUB_ERROR');
+    expect(body.status).toBe(404);
+    expect(body.message).toContain('HTTP 404');
 
     const prefix = await pop(home, ['source', ROOT.slice('sha256:'.length, 'sha256:'.length + 12)]);
-    expect(prefix.code).toBe(1);
-    expect(prefix.stderr).toMatch(/usage: practi source/);
+    expect(prefix.code).toBe(64);
+    expect(json(prefix.stdout).error.code).toBe('E_USAGE');
+    expect(json(prefix.stdout).error.usage).toMatch(/practi source/);
   });
 });

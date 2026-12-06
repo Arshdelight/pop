@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import { parseDocument } from '@arshdelight/pop-sdk';
+import { printJson } from '../cli/output.js';
+import { CliError, EXIT, UsageError } from '../cli/errors.js';
 
 export interface FixOpts {
   positional: string[];
@@ -39,61 +41,58 @@ function stripLegacy(node: Record<string, unknown>, nodePath: string, removed: R
   }
 }
 
-function printRemoved(removed: Removed[]): void {
-  for (const r of removed) {
-    console.log(`  removed ${r.path}.${r.field} = ${JSON.stringify(r.value)}`);
-  }
-}
-
 /**
  * practi fix <file.json> [--dry-run]：把 v1 格式文档迁到 POP 2.0（剥 revisions/refines，
  * 重算哈希）。内容寻址下剥字段即换身份——旧哈希继续指向旧内容，fix 产生新哈希并明说。
- * 纯文件工具：修的是你手上的文件，实例历史不受影响。剥掉的修订条目全部打印——
- * 历史语义在仓库层（.practi/chain.json + push 后 hub 提交链），本地文本供人工打捞。
+ * 纯文件工具：修的是你手上的文件，实例历史不受影响。剥掉的修订条目全进 removed_fields
+ * （历史语义在仓库层 .practi/chain.json + push 后 hub 提交链，结果对象供人工打捞）。
  */
 export async function runFix(opts: FixOpts): Promise<number> {
   const file = opts.positional[0];
   if (!file || opts.positional.length > 1) {
-    console.error('usage: practi fix <file.json> [--dry-run]');
-    console.error('       strip POP 1.x history fields (revisions/refines) so the document parses under POP 2.0');
-    return 1;
+    throw new UsageError('fix takes exactly one document file', 'fix <file.json> [--dry-run]');
   }
   let text: string;
   try {
     text = fs.readFileSync(file, 'utf8');
   } catch (e) {
-    console.error(`error: cannot read ${file} — ${(e as Error).message}`);
-    return 1;
+    throw new CliError('E_LOCAL', `cannot read ${file} — ${(e as Error).message}`, EXIT.FAILED);
   }
   let doc: Record<string, unknown>;
   try {
     doc = JSON.parse(text) as Record<string, unknown>;
   } catch (e) {
-    console.error(`error [E_JSON]: ${file} is not valid JSON — ${(e as Error).message}`);
-    return 1;
+    throw new CliError('E_JSON', `${file} is not valid JSON — ${(e as Error).message}`, EXIT.FAILED);
   }
   const removed: Removed[] = [];
   stripLegacy(doc, '$', removed);
+  const removedFields = removed.map((r) => ({ path: `${r.path}.${r.field}`, value: r.value }));
   if (removed.length === 0) {
-    console.log(`nothing to fix: ${file} carries no v1 history fields`);
+    printJson({ file, action: 'none', removed_fields: [], root_hash: null });
     return 0;
   }
   // 剥完必须能过 2.0 解析；过不了说明还有别的问题，不覆写
   try {
     const parsed = parseDocument(doc);
-    if (opts.dryRun === true) {
-      console.log(`dry-run: would rewrite ${file} (stripping ${removed.length} legacy field(s), new root ${parsed.rootHash}):`);
-      printRemoved(removed);
-      return 0;
+    if (opts.dryRun !== true) {
+      fs.writeFileSync(file, JSON.stringify(doc, null, 2) + '\n', 'utf8');
     }
-    fs.writeFileSync(file, JSON.stringify(doc, null, 2) + '\n', 'utf8');
-    console.log(`fixed:    ${file} (stripped ${removed.length} legacy field(s), new root ${parsed.rootHash}):`);
-    printRemoved(removed);
+    printJson({
+      file,
+      action: opts.dryRun === true ? 'dry-run' : 'fixed',
+      removed_fields: removedFields,
+      root_hash: parsed.rootHash,
+    });
     return 0;
   } catch (e) {
     const err = e as Error & { code?: string; hint?: string };
-    console.error(`error [${err.code ?? 'E_PARSE'}]: ${file} still fails validation after stripping — nothing written`);
-    console.error(`  ${err.message}${err.hint ? `\n  hint: ${err.hint}` : ''}`);
-    return 1;
+    throw new CliError(
+      err.code ?? 'E_PARSE',
+      `${file} still fails validation after stripping — nothing written: ${err.message}`,
+      EXIT.FAILED,
+      undefined,
+      undefined,
+      err.hint,
+    );
   }
 }

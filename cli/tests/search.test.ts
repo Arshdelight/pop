@@ -3,12 +3,18 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { chainOf, init, runIn, tempDataDir, writeDoc, workingFile } from './helpers.js';
 
-// search：本实例内容池检索。空查询=浏览当前支头；JSON 形状 {query, mode, results, total}；
+// search：本实例内容池检索。空查询=浏览当前支头；stdout 只有一个 JSON 值
+// {query, mode, results, total}（措辞指引与尾注走 stderr）；
 // 池里全部节点都是候选——历史修订的内容一样可搜（检索对象不再有 direct/orphan 之分）。
 
-const SHORT = (h: string) => h.slice('sha256:'.length, 'sha256:'.length + 12);
+interface SearchBody {
+  query: string;
+  mode: 'browse' | 'and' | 'or';
+  results: { hash: string; type: string; op?: string; name: string; score?: number; matchedIn?: string[] }[];
+  total: number;
+}
 
-/** 带首版修订的实例文件夹 */
+/** 在既有实例上追加一版修订（改工作文件 → commit） */
 async function setup(doc: Record<string, unknown>, name = 'my-practice'): Promise<{ home: string; repo: string; root: string }> {
   const home = tempDataDir();
   await init(home);
@@ -18,7 +24,6 @@ async function setup(doc: Record<string, unknown>, name = 'my-practice'): Promis
   return { home, repo, root: chainOf(repo).commits[0]!.root };
 }
 
-/** 在既有实例上追加一版修订（改工作文件 → commit） */
 async function commitDoc(home: string, repo: string, doc: Record<string, unknown>, message: string): Promise<string> {
   fs.writeFileSync(workingFile(repo), JSON.stringify(doc, null, 2) + '\n', 'utf8');
   const c = await runIn(repo, home, ['commit', '-m', message]);
@@ -27,40 +32,49 @@ async function commitDoc(home: string, repo: string, doc: Record<string, unknown
 }
 
 describe('search: this instance\'s pool', () => {
-  it('matches by substring and shows the short hash', async () => {
+  it('matches by substring and carries the full hash on the hit', async () => {
     const { home, repo, root } = await setup({ name: 'Kimchi stew', content: 'ferment cabbage' });
 
     const r = await runIn(repo, home, ['search', 'kimchi']);
     expect(r.code).toBe(0);
-    expect(r.stdout).toContain('Kimchi stew');
-    expect(r.stdout).toContain(SHORT(root));
+    const body = JSON.parse(r.stdout) as SearchBody;
+    expect(body.results).toHaveLength(1);
+    expect(body.results[0].name).toBe('Kimchi stew');
+    expect(body.results[0].hash).toBe(root);
   });
 
-  it('--json: results + total, no remote key', async () => {
+  it('default output = the old --json shape; the flag changes nothing', async () => {
     const { home, repo } = await setup({ name: 'Solo doc', content: 'x' });
 
-    const r = await runIn(repo, home, ['search', 'solo', '--json']);
-    expect(r.code).toBe(0);
-    const body = JSON.parse(r.stdout);
+    const plain = await runIn(repo, home, ['search', 'solo']);
+    const flagged = await runIn(repo, home, ['search', 'solo', '--json']);
+    expect(plain.code).toBe(0);
+    expect(flagged.code).toBe(0);
+    const body = JSON.parse(flagged.stdout) as SearchBody;
     expect(body.results.length).toBe(1);
     expect(body.results[0].name).toBe('Solo doc');
     expect(body.total).toBe(1);
+    expect(flagged.stdout).toBe(plain.stdout);
+    expect('remote' in (JSON.parse(plain.stdout) as object)).toBe(false);
   });
 
-  it('empty query = browse the head document; no match says so', async () => {
+  it('empty query = browse the head document; a miss keeps its guidance on stderr', async () => {
     const { home, repo } = await setup({ name: 'Local only', content: 'needle' });
 
     const browse = await runIn(repo, home, ['search']);
     expect(browse.code).toBe(0);
-    expect(browse.stdout).toContain('Local only');
-    expect(browse.stdout).toContain('current head of');
+    const browseBody = JSON.parse(browse.stdout) as SearchBody;
+    expect(browseBody.mode).toBe('browse');
+    expect(browseBody.results[0].name).toBe('Local only');
+    expect(browse.stderr).toContain('current head of'); // 尾注走 stderr
 
     const miss = await runIn(repo, home, ['search', 'zzz-no-such']);
     expect(miss.code).toBe(0);
-    expect(miss.stdout).toContain('no local matches');
-    // 零命中不是死路：词法层对「换个说法」是结构性无能，提示要给出下一步动作
-    expect(miss.stdout).toContain('--notes');
-    expect(miss.stdout).toContain('practi similar');
+    expect((JSON.parse(miss.stdout) as SearchBody).results).toEqual([]);
+    // 零命中不是死路：词法层对「换个说法」是结构性无能，提示要给出下一步动作（stderr）
+    expect(miss.stderr).toContain('no local matches');
+    expect(miss.stderr).toContain('--notes');
+    expect(miss.stderr).toContain('practi similar');
   });
 });
 
@@ -72,8 +86,8 @@ describe('search: recalls every stored revision', () => {
 
     const r = await runIn(repo, home, ['search', 'zebra']);
     expect(r.code).toBe(0);
-    expect(r.stdout).toContain('Zebra protocol root');
-    expect(r.stdout).not.toContain('Replacement topic');
+    const body = JSON.parse(r.stdout) as SearchBody;
+    expect(body.results.map((x) => x.name)).toEqual(['Zebra protocol root']);
   });
 });
 
@@ -90,8 +104,9 @@ describe('search: declared flows are indexed', () => {
 
     const r = await runIn(repo, home, ['search', 'boiling water']);
     expect(r.code).toBe(0);
-    expect(r.stdout).toContain('Heat the kettle');
-    expect(r.stdout).toContain('← flow');
+    const body = JSON.parse(r.stdout) as SearchBody;
+    expect(body.results[0].name).toBe('Heat the kettle');
+    expect(body.results[0].matchedIn).toContain('flow');
   });
 });
 
@@ -104,15 +119,13 @@ describe('search: ranking and explanations', () => {
 
     const r = await runIn(repo, home, ['search', 'needle']);
     expect(r.code).toBe(0);
-    const nameAt = r.stdout.indexOf('Needle topic');
-    const contentAt = r.stdout.indexOf('Zzz other doc');
-    expect(nameAt).toBeGreaterThanOrEqual(0);
-    expect(contentAt).toBeGreaterThanOrEqual(0);
-    expect(nameAt).toBeLessThan(contentAt);
-    expect(r.stdout).toContain('← name');
+    const body = JSON.parse(r.stdout) as SearchBody;
+    expect(body.results[0].name).toBe('Needle topic'); // title-first
+    expect(body.results[1].name).toBe('Zzz other doc');
+    expect(body.results[0].matchedIn).toContain('name');
   });
 
-  it('--json carries score + matchedIn, and two runs are byte-identical', async () => {
+  it('carries score + matchedIn, and two runs are byte-identical', async () => {
     const { home, repo } = await setup({ name: 'Determinism probe', content: 'alpha beta gamma' });
     await commitDoc(home, repo, { name: 'Second probe', content: 'alpha only' }, 'v2');
 
@@ -121,7 +134,7 @@ describe('search: ranking and explanations', () => {
     expect(first.code).toBe(0);
     expect(first.stdout).toBe(second.stdout);
 
-    const body = JSON.parse(first.stdout);
+    const body = JSON.parse(first.stdout) as SearchBody;
     expect(body.total).toBe(2);
     expect(typeof body.results[0].score).toBe('number');
     expect(body.results[0].score).toBeGreaterThan(0);
@@ -138,8 +151,9 @@ describe('search: multi-word AND and field qualifiers', () => {
 
     const r = await runIn(repo, home, ['search', 'alpha', 'beta']);
     expect(r.code).toBe(0);
-    expect(r.stdout).toContain('Alpha doc one');
-    expect(r.stdout).not.toContain('Alpha doc two');
+    const names = (JSON.parse(r.stdout) as SearchBody).results.map((x) => x.name);
+    expect(names).toContain('Alpha doc one');
+    expect(names).not.toContain('Alpha doc two');
   });
 
   it('name: restricts matching to the name field', async () => {
@@ -148,24 +162,27 @@ describe('search: multi-word AND and field qualifiers', () => {
 
     const r = await runIn(repo, home, ['search', 'name:quartz']);
     expect(r.code).toBe(0);
-    expect(r.stdout).toContain('Quartz named doc');
-    expect(r.stdout).not.toContain('Unrelated doc');
+    const names = (JSON.parse(r.stdout) as SearchBody).results.map((x) => x.name);
+    expect(names).toContain('Quartz named doc');
+    expect(names).not.toContain('Unrelated doc');
   });
 
-  it('relaxes only to a strict majority of terms, and marks each relaxed row', async () => {
+  it('relaxes only to a strict majority of terms, and says so via the mode', async () => {
     const { home, repo } = await setup({ name: 'alpha doc', content: 'beta lives here' });
 
-    // 三个词里对两个 → 放宽，并且逐行标出来（不能让它看起来像全中）
+    // 三个词里对两个 → 放宽（mode=or，不能让它看起来像全中）
     const r = await runIn(repo, home, ['search', 'alpha', 'beta', 'gamma']);
     expect(r.code).toBe(0);
-    expect(r.stdout).toContain('alpha doc');
-    expect(r.stdout).toContain('relaxed');
-    expect(r.stdout).toContain('partial match');
+    const body = JSON.parse(r.stdout) as SearchBody;
+    expect(body.mode).toBe('or');
+    expect(body.results.map((x) => x.name)).toContain('alpha doc');
+    expect(r.stderr).toContain('relaxed'); // 放宽尾注走 stderr
 
     // 两个词里只中一个 → 不过半：宁可不给，也不把无关记录当答案端出来
     const miss = await runIn(repo, home, ['search', 'beta', 'zzzz-absent-word']);
     expect(miss.code).toBe(0);
-    expect(miss.stdout).toContain('no local matches');
+    expect((JSON.parse(miss.stdout) as SearchBody).results).toEqual([]);
+    expect(miss.stderr).toContain('no local matches');
   });
 });
 
@@ -179,12 +196,13 @@ describe('search --notes', () => {
     // 默认不索引笔记：既有命中集合不被改变
     const off = await runIn(repo, home, ['search', 'zzzmarker']);
     expect(off.code).toBe(0);
-    expect(off.stdout).toContain('no local matches');
+    expect((JSON.parse(off.stdout) as SearchBody).results).toEqual([]);
 
     const on = await runIn(repo, home, ['search', 'zzzmarker', '--notes']);
     expect(on.code).toBe(0);
-    expect(on.stdout).toContain('Quiet practice');
-    expect(on.stdout).toContain('← note'); // 命中字段标注出来
+    const body = JSON.parse(on.stdout) as SearchBody;
+    expect(body.results[0].name).toBe('Quiet practice');
+    expect(body.results[0].matchedIn).toContain('note'); // 命中字段标注出来
   });
 
   it('keeps several notes on one node searchable together', async () => {
@@ -195,17 +213,17 @@ describe('search --notes', () => {
     for (const q of ['alpha-marker', 'beta-marker']) {
       const r = await runIn(repo, home, ['search', q, '--notes']);
       expect(r.code).toBe(0);
-      expect(r.stdout).toContain('Two notes');
+      expect((JSON.parse(r.stdout) as SearchBody).results.map((x) => x.name)).toContain('Two notes');
     }
   });
 
-  it('--json reports the note as the matched field', async () => {
+  it('reports the note as the matched field in JSON', async () => {
     const { home, repo, root } = await setup({ name: 'Json note', content: 'body' });
     expect((await runIn(repo, home, ['note', 'add', root, '-m', 'jsonmarker here'])).code).toBe(0);
 
     const r = await runIn(repo, home, ['search', 'jsonmarker', '--notes', '--json']);
     expect(r.code).toBe(0);
-    const body = JSON.parse(r.stdout);
+    const body = JSON.parse(r.stdout) as SearchBody;
     expect(body.results[0].matchedIn).toContain('note');
   });
 });

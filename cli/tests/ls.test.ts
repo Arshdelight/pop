@@ -1,12 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { runIn, tempDataDir, writeDoc } from './helpers.js';
+import { json, runIn, tempDataDir, writeDoc } from './helpers.js';
 
 /**
  * practi ls：practices 家目录跨实践概览（新语义，2026-11-18 恢复）。
  * 纯本地零网络：家目录扫描 + chain.json 读取；unpushed = pushedAt 缺失数
  *（模拟推送 = 手改 chain.json 补戳，不引入 hub mock）。
+ * 4b-3 起 stdout 只有一个 JSON 数组（空是 []）；空态提示走 stderr。
  */
 
 const DOC_A = { name: 'alpha', description: 'first', children: [{ name: 's1', content: 'step one', outputs: [{ name: 'o1', spec: 'ok' }] }] };
@@ -27,7 +28,7 @@ function markPushed(home: string, name: string): void {
 }
 
 describe('practi ls：家目录跨实践概览', () => {
-  it('列全部实践；unpushed 计数（未推=全部、已推=0 显 -）；--json 机器可读', async () => {
+  it('列全部实践；unpushed 计数（未推=全部、已推=0）；--json 传不传都一样', async () => {
     const home = tempDataDir();
     const parent = tempDataDir();
     await newPractice(parent, home, 'alpha', DOC_A, 'a1');
@@ -45,24 +46,21 @@ describe('practi ls：家目录跨实践概览', () => {
 
     const out = await runIn(parent, home, ['ls']);
     expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
-    expect(out.stdout).toMatch(/name\s+branch\s+head\s+revs\s+unpushed/);
-    const alphaRow = out.stdout.split('\n').find((l) => l.startsWith('alpha'));
-    const betaRow = out.stdout.split('\n').find((l) => l.startsWith('beta'));
-    expect(alphaRow).toMatch(/\s1\s+-$/); // 1 版、未推 0 → '-'
-    expect(betaRow).toMatch(/\s2\s+2$/); // 2 版全未推
+    const rows = json(out.stdout) as { name: string; branch: string; revisions: number; unpushed: number; head: string | null }[];
+    expect(rows.map((e) => e.name).sort()).toEqual(['alpha', 'beta']);
+    expect(rows.find((e) => e.name === 'alpha')).toMatchObject({ revisions: 1, unpushed: 0 });
+    expect(rows.find((e) => e.name === 'beta')).toMatchObject({ revisions: 2, unpushed: 2, head: expect.stringMatching(/^sha256:/) });
 
-    const json = JSON.parse((await runIn(parent, home, ['ls', '--json'])).stdout) as {
-      name: string; branch: string; revisions: number; unpushed: number; head: string | null;
-    }[];
-    expect(json.map((e) => e.name).sort()).toEqual(['alpha', 'beta']);
-    expect(json.find((e) => e.name === 'alpha')).toMatchObject({ revisions: 1, unpushed: 0 });
-    expect(json.find((e) => e.name === 'beta')).toMatchObject({ revisions: 2, unpushed: 2, head: expect.stringMatching(/^sha256:/) });
+    const flagged = await runIn(parent, home, ['ls', '--json']);
+    expect(json(flagged.stdout)).toEqual(rows); // --json 开关不再改变输出
   });
 
-  it('空家目录/未 init：空态提示不炸（exit 0）', async () => {
+  it('空家目录/未 init：stdout 是 []，空态提示走 stderr（exit 0）', async () => {
     const home = tempDataDir();
     const out = await runIn(home, home, ['ls']);
     expect(out.code).toBe(0);
-    expect(out.stdout).toMatch(/no practices/);
+    expect(json(out.stdout)).toEqual([]);
+    expect(out.stderr).toMatch(/no practices in/);
+    expect(out.stderr).toMatch(/`practi new <name>`/);
   });
 });

@@ -1,0 +1,335 @@
+import { runLs } from '../../cmd/ls.js';
+import { runSet } from '../../cmd/set.js';
+import { runPush } from '../../cmd/push.js';
+import { runPull } from '../../cmd/pull.js';
+import { runClone } from '../../cmd/clone.js';
+import { runFork } from '../../cmd/fork.js';
+import { runSource } from '../../cmd/source.js';
+import { runCollection } from '../../cmd/collection.js';
+import { runNotifications } from '../../cmd/notifications.js';
+import { runAppeal } from '../../cmd/appeal.js';
+import { runVisibility } from '../../cmd/visibility.js';
+import { runDelete } from '../../cmd/delete.js';
+import { str, type CommandArgs, type CommandSpec } from '../command.js';
+import { UsageError } from '../errors.js';
+
+/**
+ * hub：与 practihub 往来的命令。条目内容照抄原 index.ts 的 USAGE 与各 case 的 help 行；
+ * run 里的调用原样搬运（含 limit 解析这类小胶水）；输出已统一成 JSON（4b-3）。
+ */
+
+/** collection 的 parseArgs 选项袋：原 case 对所有子命令一次解析，照原样给每个子命令都挂全（不收紧可接受的写法） */
+const COLLECTION_OPTIONS = {
+  json: { type: 'boolean' as const },
+  name: { type: 'string' as const },
+  description: { type: 'string' as const },
+  public: { type: 'boolean' as const },
+  private: { type: 'boolean' as const },
+  anonymous: { type: 'boolean' as const },
+  yes: { type: 'boolean' as const },
+  'dry-run': { type: 'boolean' as const },
+  fork: { type: 'boolean' as const },
+  mirror: { type: 'boolean' as const },
+  to: { type: 'string' as const },
+} as const;
+
+/** collection 子命令共用：把解析出的 values 原样转给 runCollection */
+function collectionRun(action: 'ls' | 'new' | 'show' | 'set' | 'delete' | 'add' | 'remove' | 'move') {
+  return (args: CommandArgs) =>
+    runCollection({
+      dataDir: str(args.values['data-dir']),
+      action,
+      positional: args.positionals,
+      name: args.values.name as string | undefined,
+      description: args.values.description as string | undefined,
+      public: args.values.public === true,
+      private: args.values.private === true,
+      anonymous: args.values.anonymous === true,
+      yes: args.values.yes === true,
+      dryRun: args.values['dry-run'] === true,
+      fork: args.values.fork === true,
+      mirror: args.values.mirror === true,
+      to: args.values.to as string | undefined,
+    });
+}
+
+/** appeal 的选项袋：原 case 对 submit/list 共用一套 */
+const APPEAL_OPTIONS = {
+  root: { type: 'string' as const },
+  reason: { type: 'string' as const },
+  json: { type: 'boolean' as const },
+} as const;
+
+export const hubCommands: CommandSpec[] = [
+  {
+    name: 'push',
+    usage: ['push [--force]'],
+    summary: 'sync the practice to the hub',
+    notes: ['first push creates it; divergence errors, --force overwrites and the hub drops unreachable objects'],
+    options: {
+      force: { type: 'boolean' as const },
+      dir: { type: 'string' as const },
+    },
+    run: (args) => runPush({ dir: args.values.dir as string | undefined, force: args.values.force === true }),
+  },
+  {
+    name: 'pull',
+    usage: ['pull'],
+    summary: 'reconcile with the hub',
+    notes: ['fetch missing revisions, fast-forward the branch, update the working file'],
+    options: { dir: { type: 'string' as const } },
+    run: (args) => runPull({ dir: args.values.dir as string | undefined }),
+  },
+  {
+    name: 'clone',
+    usage: ['clone <owner>/<name>[@branch] [--dir <path>]', 'clone <name> [--dir <path>]'],
+    summary: 'clone a hub practice into a local practice folder',
+    notes: ['just <name> = one of your own; find names with `practi ls --remote` / `practi search --remote`'],
+    options: { dir: { type: 'string' as const } },
+    run: (args) => runClone({ positional: args.positionals, dir: args.values.dir as string | undefined }),
+  },
+  {
+    name: 'set',
+    usage: ['set <owner>/<name> [--name <n>] [--description <text>] [--refines <hash>] [--mirror on|off] [--issues on|off]'],
+    summary: 'update instance metadata',
+    notes: [
+      '(--description "" clears); a fork can mirror its upstream, any instance\'s',
+      "discussions can be switched off or on",
+    ],
+    options: {
+      name: { type: 'string' as const },
+      description: { type: 'string' as const },
+      refines: { type: 'string' as const },
+      mirror: { type: 'string' as const },
+      issues: { type: 'string' as const },
+    },
+    positionals: { min: 1, max: 1 },
+    run: (args) =>
+      runSet({
+        dataDir: str(args.values['data-dir']),
+        positional: args.positionals,
+        name: args.values.name as string | undefined,
+        description: args.values.description as string | undefined,
+        refines: args.values.refines as string | undefined,
+        mirror: args.values.mirror as string | undefined,
+        issues: args.values.issues as string | undefined,
+      }),
+  },
+  {
+    name: 'fork',
+    usage: ['fork <owner>/<name> [--name <n>] [--private] [--mirror] [--clone [--dir <path>]]'],
+    summary: 'fork a public practice into your account',
+    notes: [
+      'a copy of its public versions you can edit; --private keeps the copy',
+      "private, --mirror makes it follow the upstream's public versions instead,",
+      '--clone also brings it down as a local folder',
+    ],
+    options: {
+      name: { type: 'string' as const },
+      private: { type: 'boolean' as const },
+      mirror: { type: 'boolean' as const },
+      clone: { type: 'boolean' as const },
+      dir: { type: 'string' as const },
+    },
+    positionals: { min: 1, max: 1 },
+    run: (args) =>
+      runFork({
+        dataDir: str(args.values['data-dir']),
+        positional: args.positionals,
+        name: args.values.name as string | undefined,
+        makePrivate: args.values.private === true,
+        mirror: args.values.mirror === true,
+        clone: args.values.clone === true,
+        dir: args.values.dir as string | undefined,
+      }),
+  },
+  {
+    name: 'source',
+    usage: ['source <hash> [--json]'],
+    summary: 'which practice first registered this content on the hub',
+    notes: ['provenance; a full hash — bare 64-hex is fine, prefixes are not'],
+    options: { json: { type: 'boolean' as const } },
+    run: (args) =>
+      runSource({ dataDir: str(args.values['data-dir']), positional: args.positionals }),
+  },
+  {
+    name: 'ls',
+    usage: ['ls [--remote [<owner>]] [--json]'],
+    summary: 'cross-practice overview from the practices home',
+    notes: [
+      '(branch / head / revisions / unpushed per practice); --remote lists your',
+      'practices on the hub instead, marking forks and mirrors; --remote <owner>',
+      "lists another account's public practices",
+    ],
+    options: {
+      json: { type: 'boolean' as const },
+      remote: { type: 'boolean' as const },
+    },
+    run: (args) =>
+      runLs({
+        dataDir: str(args.values['data-dir']),
+        remote: args.values.remote === true,
+        positional: args.positionals,
+      }),
+  },
+  {
+    name: 'collection',
+    usage: ['collection <subcommand>'],
+    summary: 'manage collections on the hub',
+    subcommands: [
+      {
+        name: 'ls',
+        usage: ['collection ls [<owner>] [--json]'],
+        summary: "your collections on the hub, or another account's public ones",
+        options: COLLECTION_OPTIONS,
+        run: collectionRun('ls'),
+      },
+      {
+        name: 'new',
+        usage: ['collection new <name> [--description <text>] [--public]'],
+        summary: 'create a collection (private unless --public; names may be Chinese)',
+        options: COLLECTION_OPTIONS,
+        run: collectionRun('new'),
+      },
+      {
+        name: 'show',
+        usage: ['collection show <[owner/]name> [--json]'],
+        summary: 'a collection and its items, in order',
+        options: COLLECTION_OPTIONS,
+        run: collectionRun('show'),
+      },
+      {
+        name: 'set',
+        usage: ['collection set <[owner/]name> [--name <n>] [--description <text>] [--public|--private|--anonymous]'],
+        summary: 'rename, re-describe, switch visibility',
+        options: COLLECTION_OPTIONS,
+        run: collectionRun('set'),
+      },
+      {
+        name: 'delete',
+        usage: ['collection delete <[owner/]name> --yes'],
+        summary: 'delete the collection — its practices stay',
+        notes: ['--dry-run prints what would be deleted without touching the hub'],
+        options: COLLECTION_OPTIONS,
+        run: collectionRun('delete'),
+      },
+      {
+        name: 'add',
+        usage: ['collection add <[owner/]collection> <[owner/]practice> [--fork|--mirror]'],
+        summary: 'collect a practice; --fork / --mirror collect a fork (a mirror) of it into your account',
+        options: COLLECTION_OPTIONS,
+        run: collectionRun('add'),
+      },
+      {
+        name: 'remove',
+        usage: ['collection remove <[owner/]collection> <[owner/]practice|#N>'],
+        summary: 'remove an item',
+        notes: ['#N = the item\'s number in `collection show`'],
+        options: COLLECTION_OPTIONS,
+        run: collectionRun('remove'),
+      },
+      {
+        name: 'move',
+        usage: ['collection move <[owner/]collection> <[owner/]practice|#N> --to <N>'],
+        summary: 'move an item to position N',
+        notes: ['#N = the item\'s number in `collection show`'],
+        options: COLLECTION_OPTIONS,
+        run: collectionRun('move'),
+      },
+    ],
+  },
+  {
+    name: 'notifications',
+    usage: ['notifications [-n <limit>] [--since YYYY-MM-DD|ISO] [--until YYYY-MM-DD|ISO] [--json]'],
+    summary: 'mailbox from the hub',
+    notes: ['recent N, or a since/until range; YYYY-MM-DD or ISO datetime'],
+    options: {
+      limit: { type: 'string' as const, short: 'n' },
+      since: { type: 'string' as const },
+      until: { type: 'string' as const },
+      json: { type: 'boolean' as const },
+    },
+    run: (args) => {
+      const limit = args.values.limit !== undefined ? Number(args.values.limit) : undefined;
+      if (limit !== undefined && !Number.isFinite(limit)) {
+        throw new UsageError('--limit/-n expects a number', 'notifications [-n <limit>] [--since YYYY-MM-DD|ISO] [--until YYYY-MM-DD|ISO] [--json]');
+      }
+      return runNotifications({
+        dataDir: str(args.values['data-dir']),
+        limit,
+        since: args.values.since as string | undefined,
+        until: args.values.until as string | undefined,
+      });
+    },
+  },
+  {
+    name: 'appeal',
+    usage: ['appeal submit|list'],
+    summary: 'review appeals',
+    subcommands: [
+      {
+        name: 'submit',
+        usage: ['appeal submit <owner>/<name> --root <hash> --reason <text>'],
+        summary: 'file a review appeal for a rejected version',
+        notes: ['the hub targets the offending pop server-side'],
+        options: APPEAL_OPTIONS,
+        run: (args) =>
+          runAppeal({
+            dataDir: str(args.values['data-dir']),
+            action: 'submit',
+            positional: args.positionals,
+            root: args.values.root as string | undefined,
+            reason: args.values.reason as string | undefined,
+          }),
+      },
+      {
+        name: 'list',
+        usage: ['appeal list <owner>/<name> [--json]'],
+        summary: 'your appeals for this instance + head review state',
+        options: APPEAL_OPTIONS,
+        run: (args) =>
+          runAppeal({
+            dataDir: str(args.values['data-dir']),
+            action: 'list',
+            positional: args.positionals,
+            root: args.values.root as string | undefined,
+            reason: args.values.reason as string | undefined,
+          }),
+      },
+    ],
+  },
+  {
+    name: 'visibility',
+    usage: ['visibility <owner>/<name> public|private|anonymous'],
+    summary: "make the instance public, revert to private, or hide your account behind the instance's anonymous address",
+    notes: [
+      '(needs an approved head version); versions not yet approved stay hidden',
+      'from others until they pass review',
+    ],
+    options: { json: { type: 'boolean' as const } },
+    run: (args) =>
+      runVisibility({ dataDir: str(args.values['data-dir']), positional: args.positionals }),
+  },
+  {
+    name: 'delete',
+    usage: ['delete <owner>/<name> --yes [--local <dir>]'],
+    summary: 'permanently delete the hub instance and its revisions',
+    notes: [
+      '--local also removes that practice folder (same name only)',
+      '--dry-run prints what would be deleted without touching the hub',
+    ],
+    options: {
+      yes: { type: 'boolean' as const },
+      local: { type: 'string' as const },
+      'dry-run': { type: 'boolean' as const },
+    },
+    run: (args) =>
+      runDelete({
+        dataDir: str(args.values['data-dir']),
+        positional: args.positionals,
+        yes: args.values.yes === true,
+        local: str(args.values.local),
+        dryRun: args.values['dry-run'] === true,
+      }),
+  },
+];

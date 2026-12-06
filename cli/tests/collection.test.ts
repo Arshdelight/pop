@@ -2,24 +2,24 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { freePort, init, pop, tempDataDir } from './helpers.js';
-import { COLLECTION_USAGE, parseHubRef } from '../src/cmd/collection.js';
+import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl } from './helpers.js';
+import { parseHubRef } from '../src/cmd/collection.js';
 
 /**
- * collection 命令组（mock hub 集成，2026-11-29）：
- * - ls/new/show/set/delete/add/remove/move 九种 action 的请求体、输出文案与报错文案
+ * collection 命令组（mock hub 集成，2026-11-29；2026-12-07 起输出契约化）：
+ * - ls/new/show/set/delete/add/remove/move 八种 action 的请求体、JSON 输出与错误对象
  * - mock 照 hub 侧事实实现全部校验：Bearer 401、实践集名正则、50 个上限、同人撞名、
  *   读单个的可见性（别人的私密与不存在同一个 404 带码）、改与删仅 owner、
  *   practice:delete scope（mock-limited token → 403 无 code）、收藏四错（找不到/他人私密
  *   同 404、fork 自己 422、重复 409、200 上限 403）、调序排列校验、移除 404 E_NOT_FOUND
  * - 开关：unsupported（GET 单个回 405 空体）、bad- 前缀名 → E_NAME_REJECTED、
  *   描述 rude → E_CONTENT_REJECTED
- * 全部走 127.0.0.1，不碰真实网络。
+ * 全部走 127.0.0.1，不碰真实网络。stdout 恰一个 JSON 值（成功=映射/hub 应答原样，
+ * 失败=错误对象）；提示与空态走 stderr。
  */
 
 const ME = 'tester';
 const TS = '2026-11-29T00:00:00.000Z';
-const DAY = TS.slice(0, 10);
 const NAME_RE = /^[\p{Script=Han}a-z0-9](?:[\p{Script=Han}a-z0-9-]{0,38}[\p{Script=Han}a-z0-9])?$/u;
 const H1 = `sha256:${'a'.repeat(64)}`;
 const H2 = `sha256:${'b'.repeat(64)}`;
@@ -342,8 +342,13 @@ beforeAll(async () => {
         if (typeof body.description === 'string') c.description = body.description;
         if (body.visibility === 'PUBLIC' || body.visibility === 'PRIVATE' || body.visibility === 'ANONYMOUS') c.visibility = body.visibility;
         c.updated_at = TS;
-        // 转匿名成功：hub 回视图（带三段 ref）——CLI 从中取匿名地址
-        respond(res, 200, body.visibility === 'ANONYMOUS' ? { ok: true, ref: `anonymous/${c.name}/9` } : { ok: true });
+        // 照 hub：PATCH 应答带改后的字段——改名后新地址在应答里（CLI 只透传应答），
+        // 转匿名带三段 ref
+        respond(res, 200, {
+          ok: true,
+          ...(newName !== null ? { name: c.name } : {}),
+          ...(body.visibility === 'ANONYMOUS' ? { ref: `anonymous/${c.name}/9` } : {}),
+        });
         return;
       }
       if (req.method === 'DELETE') {
@@ -467,6 +472,7 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
+  restoreHubUrl();
   server.close();
 });
 
@@ -475,8 +481,7 @@ afterAll(() => {
 async function hubHome(opts: { anonymous?: boolean; scope?: string } = {}): Promise<string> {
   const dir = tempDataDir();
   await init(dir);
-  const rs = await pop(dir, ['remote', 'set', baseUrl]);
-  if (rs.code !== 0) throw new Error(`remote set failed: ${rs.stderr}`);
+  useHubUrl(baseUrl);
   const scope = opts.scope ?? 'practice:read practice:write practice:delete';
   if (opts.anonymous !== true) {
     fs.writeFileSync(
@@ -499,39 +504,12 @@ async function hubHome(opts: { anonymous?: boolean; scope?: string } = {}): Prom
 const WEEKEND_ENC = encodeURIComponent('周末计划');
 
 describe('practi collection ls', () => {
-  it('表格：表头、四行与页脚', async () => {
+  it('自己的列表：映射成行数组（无 owner 键），恰为五键', async () => {
     fresh();
     const home = await hubHome();
     const r = await pop(home, ['collection', 'ls']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    const row = (name: string, vis: string, items: number, desc: string): string =>
-      `${name.padEnd(12)}  ${vis.padEnd(10)}  ${String(items).padStart(4)}  ${DAY}  ${desc}`;
-    const expected = [
-      `${'name'.padEnd(12)}  visibility  items  updated     description`,
-      row('周末计划', 'private', 5, '收藏别人的好实践'),
-      row('empty', 'private', 0, ''),
-      row('reading-list', 'public', 0, 'to read later'),
-      row('c1', 'public', 0, ''),
-      '',
-      '4 collection(s) on the hub — add to one with `practi collection add <collection> <owner>/<name>`',
-    ].join('\n');
-    expect(r.stdout).toBe(`${expected}\n`);
-  });
-
-  it('空列表：空态一行，退出 0', async () => {
-    resetHub();
-    const home = await hubHome();
-    const r = await pop(home, ['collection', 'ls']);
-    expect(r.code).toBe(0);
-    expect(r.stdout).toBe('no collections on the hub yet — create one with `practi collection new <name>`\n');
-  });
-
-  it('--json：恰为五键的行数组', async () => {
-    fresh();
-    const home = await hubHome();
-    const r = await pop(home, ['collection', 'ls', '--json']);
-    expect(r.code).toBe(0);
-    expect(JSON.parse(r.stdout)).toEqual([
+    expect(json(r.stdout)).toEqual([
       { name: '周末计划', visibility: 'PRIVATE', description: '收藏别人的好实践', items: 5, updated: TS },
       { name: 'empty', visibility: 'PRIVATE', description: null, items: 0, updated: TS },
       { name: 'reading-list', visibility: 'PUBLIC', description: 'to read later', items: 0, updated: TS },
@@ -539,70 +517,92 @@ describe('practi collection ls', () => {
     ]);
   });
 
-  it('未登录：退出 1、stderr 提 not logged in、零请求', async () => {
+  it('空列表：stdout 是 []，空态提示走 stderr，退出 0', async () => {
+    resetHub();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'ls']);
+    expect(r.code).toBe(0);
+    expect(json(r.stdout)).toEqual([]);
+    expect(r.stderr).toContain('no collections on the hub yet — create one with `practi collection new <name>`');
+  });
+
+  it('--json 兼容：传不传都一样（恰为五键的行数组）', async () => {
+    fresh();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'ls', '--json']);
+    expect(r.code).toBe(0);
+    expect(json(r.stdout)).toEqual([
+      { name: '周末计划', visibility: 'PRIVATE', description: '收藏别人的好实践', items: 5, updated: TS },
+      { name: 'empty', visibility: 'PRIVATE', description: null, items: 0, updated: TS },
+      { name: 'reading-list', visibility: 'PUBLIC', description: 'to read later', items: 0, updated: TS },
+      { name: 'c1', visibility: 'PUBLIC', description: null, items: 0, updated: TS },
+    ]);
+  });
+
+  it('未登录：退出 2、stdout 是 E_NOT_LOGGED_IN 的错误对象、stderr 没有 error: 文本、零请求', async () => {
     fresh();
     const anon = await hubHome({ anonymous: true });
     const r = await pop(anon, ['collection', 'ls']);
-    expect(r.code).toBe(1);
-    expect(r.stderr).toMatch(/not logged in/);
+    expect(r.code).toBe(2);
+    expect(json(r.stdout).error.code).toBe('E_NOT_LOGGED_IN');
+    expect(r.stderr).not.toContain('error:');
     expect(requests).toEqual([]);
   });
 
-  it('带账号：public collections of alice + 表格（只有公开的 reads，私密 secret 不出现）+ 页脚指向 collection show；匿名请求', async () => {
+  it('带账号：行带 owner、只有公开的 reads（私密 secret 不出现）；匿名请求', async () => {
     fresh();
     const home = await hubHome();
     const r = await pop(home, ['collection', 'ls', 'alice']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    const row = `${'reads'.padEnd(5)}  ${'public'.padEnd(10)}  ${String(0).padStart(4)}  2026-11-29  to read later`;
-    const expected = [
-      'public collections of alice',
-      'name   visibility  items  updated     description',
-      row,
-      '',
-      '1 collection(s) — open one with `practi collection show alice/<name>`',
-    ].join('\n');
-    expect(r.stdout).toBe(`${expected}\n`);
+    expect(json(r.stdout)).toEqual([
+      { owner: 'alice', name: 'reads', visibility: 'PUBLIC', description: 'to read later', items: 0, updated: TS },
+    ]);
     expect(requests.some((q) => q.path === '/api/v1/users/alice/collections')).toBe(true);
     expect(accountAuthed).toEqual([false]);
   });
 
-  it('带账号 --json：行带 owner、只有公开的', async () => {
+  it('带账号 --json 兼容：行带 owner、只有公开的', async () => {
     fresh();
     const home = await hubHome();
     const r = await pop(home, ['collection', 'ls', 'alice', '--json']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    expect(JSON.parse(r.stdout)).toEqual([
+    expect(json(r.stdout)).toEqual([
       { owner: 'alice', name: 'reads', visibility: 'PUBLIC', description: 'to read later', items: 0, updated: TS },
     ]);
   });
 
-  it('该账号没有公开实践集：一行空态，退出 0', async () => {
+  it('该账号没有公开实践集：stdout 是 []，空态提示走 stderr，退出 0', async () => {
     fresh();
     const home = await hubHome();
     const r = await pop(home, ['collection', 'ls', 'bob']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    expect(r.stdout).toBe('bob has no public collections on the hub\n');
+    expect(json(r.stdout)).toEqual([]);
+    expect(r.stderr).toContain('bob has no public collections on the hub');
   });
 
-  it('账号不存在：error: no account named "ghost" on the hub，退出 1', async () => {
+  it('账号不存在：退出 1、E_NOT_FOUND、message 用现在那句 no account named', async () => {
     fresh();
     accountKnown = false;
     const home = await hubHome();
     const r = await pop(home, ['collection', 'ls', 'ghost']);
     accountKnown = true;
     expect(r.code).toBe(1);
-    expect(r.stderr).toContain('error: no account named "ghost" on the hub');
+    const body = json(r.stdout);
+    expect(body.error.code).toBe('E_NOT_FOUND');
+    expect(body.error.message).toBe('no account named "ghost" on the hub');
   });
 
-  it('旧版 hub（回 404 的 HTML 页面）：提示需要 practihub v0.2.34+，退出 1', async () => {
+  it('旧版 hub（回 404 的 HTML 页面）：退出 1、E_HUB_UNSUPPORTED、提示需要 practihub v0.2.34+', async () => {
     fresh();
     accountCollectionsUnsupported = true;
     const home = await hubHome();
     const r = await pop(home, ['collection', 'ls', 'alice']);
     accountCollectionsUnsupported = false;
     expect(r.code).toBe(1);
-    expect(r.stderr).toContain(
-      "error: this hub cannot list another account's collections yet — it needs practihub v0.2.34 or later"
+    const body = json(r.stdout);
+    expect(body.error.code).toBe('E_HUB_UNSUPPORTED');
+    expect(body.error.message).toContain(
+      "this hub cannot list another account's collections yet — it needs practihub v0.2.34 or later"
     );
   });
 
@@ -611,26 +611,24 @@ describe('practi collection ls', () => {
     const anon = await hubHome({ anonymous: true });
     const r = await pop(anon, ['collection', 'ls', 'alice']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    expect(r.stdout).toContain('public collections of alice');
-    expect(r.stdout).toContain('reads');
-    expect(r.stdout).not.toContain('secret');
+    expect(json(r.stdout)).toEqual([
+      { owner: 'alice', name: 'reads', visibility: 'PUBLIC', description: 'to read later', items: 0, updated: TS },
+    ]);
     expect(accountAuthed).toEqual([false]);
   });
 });
 
 describe('practi collection new', () => {
-  it('裸名：body 恰为 { name }；created 行 + next 行', async () => {
+  it('裸名：body 恰为 { name }；stdout 是 hub 应答原样', async () => {
     fresh();
     const home = await hubHome();
     const r = await pop(home, ['collection', 'new', 'reading-list2']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     expect(requests.find((q) => q.method === 'POST' && q.path === '/api/v1/collections')!.body).toEqual({ name: 'reading-list2' });
-    expect(r.stdout).toBe(
-      'created: tester/reading-list2  (private)\nnext:    add practices with `practi collection add reading-list2 <owner>/<name>`\n'
-    );
+    expect(json(r.stdout)).toEqual({ id: expect.any(String), name: 'reading-list2', visibility: 'PRIVATE', owner: ME });
   });
 
-  it('--description + --public：body 带两字段；created 行 (public)', async () => {
+  it('--description + --public：body 带两字段；应答里 visibility 是 PUBLIC', async () => {
     fresh();
     const home = await hubHome();
     const r = await pop(home, ['collection', 'new', 'recipes', '--description', 'good ones', '--public']);
@@ -640,52 +638,67 @@ describe('practi collection new', () => {
       description: 'good ones',
       visibility: 'PUBLIC',
     });
-    expect(r.stdout).toContain('created: tester/recipes  (public)');
+    expect(json(r.stdout)).toEqual({ id: expect.any(String), name: 'recipes', visibility: 'PUBLIC', owner: ME });
   });
 
-  it('名字带 /：被拒、零请求', async () => {
+  it('名字带 /：退出 64、E_USAGE 带 usage、零请求', async () => {
     fresh();
     const home = await hubHome();
     const r = await pop(home, ['collection', 'new', 'a/b']);
-    expect(r.code).toBe(1);
-    expect(r.stderr).toContain('error: a new collection is created under your account — give just the name');
+    expect(r.code).toBe(64);
+    const body = json(r.stdout);
+    expect(body.error.code).toBe('E_USAGE');
+    expect(body.error.message).toContain('give just the name');
+    expect(body.error.usage).toBe('practi collection new <name> [--description <text>] [--public]');
     expect(requests).toEqual([]);
   });
 
-  it('缺名字：usage 打到 stderr、退出 1', async () => {
+  it('缺名字：退出 64、E_USAGE 带 usage', async () => {
     fresh();
     const home = await hubHome();
     const r = await pop(home, ['collection', 'new']);
-    expect(r.code).toBe(1);
-    expect(r.stderr).toBe(`${COLLECTION_USAGE}\n`);
+    expect(r.code).toBe(64);
+    const body = json(r.stdout);
+    expect(body.error.code).toBe('E_USAGE');
+    expect(body.error.usage).toBe('practi collection new <name> [--description <text>] [--public]');
   });
 
-  it('五种错误码各给规格里的提示', async () => {
+  it('五种错误码各给规格里的提示（hint），退出码按 HTTP 状态', async () => {
     fresh();
     const home = await hubHome();
 
     const dup = await pop(home, ['collection', 'new', 'reading-list']);
     expect(dup.code).toBe(1);
-    expect(dup.stderr).toContain('error: you already have a collection named "reading-list"');
+    const dupBody = json(dup.stdout);
+    expect(dupBody.error.code).toBe('E_COLLECTION_DUPLICATE');
+    expect(dupBody.error.hint).toBe('you already have a collection named "reading-list"');
 
     for (let i = 0; i < 50; i++) collections.push(col(`list-${i}`));
     const quota = await pop(home, ['collection', 'new', 'one-more']);
-    expect(quota.code).toBe(1);
-    expect(quota.stderr).toContain('error: collection limit reached — an account can have at most 50');
+    expect(quota.code).toBe(3);
+    const quotaBody = json(quota.stdout);
+    expect(quotaBody.error.code).toBe('E_COLLECTION_QUOTA');
+    expect(quotaBody.error.hint).toBe('collection limit reached — an account can have at most 50');
 
     const badName = await pop(home, ['collection', 'new', 'Bad_Name']);
     expect(badName.code).toBe(1);
-    expect(badName.stderr).toContain(
-      'error: "Bad_Name" is not a valid collection name — 1-40 characters of Chinese, lowercase letters, digits or hyphens, not starting or ending with a hyphen'
+    const badNameBody = json(badName.stdout);
+    expect(badNameBody.error.code).toBe('E_COLLECTION_NAME');
+    expect(badNameBody.error.hint).toBe(
+      '"Bad_Name" is not a valid collection name — 1-40 characters of Chinese, lowercase letters, digits or hyphens, not starting or ending with a hyphen'
     );
 
     const rejected = await pop(home, ['collection', 'new', 'bad-thing']);
     expect(rejected.code).toBe(1);
-    expect(rejected.stderr).toContain('error: the name did not pass content review — try another one');
+    const rejectedBody = json(rejected.stdout);
+    expect(rejectedBody.error.code).toBe('E_NAME_REJECTED');
+    expect(rejectedBody.error.hint).toBe('the name did not pass content review — try another one');
 
     const rudeDesc = await pop(home, ['collection', 'new', 'ok-name', '--description', 'rude']);
     expect(rudeDesc.code).toBe(1);
-    expect(rudeDesc.stderr).toContain('error: the description did not pass content review — revise it and retry');
+    const rudeDescBody = json(rudeDesc.stdout);
+    expect(rudeDescBody.error.code).toBe('E_CONTENT_REJECTED');
+    expect(rudeDescBody.error.hint).toBe('the description did not pass content review — revise it and retry');
   });
 });
 
@@ -701,40 +714,12 @@ describe('practi collection show', () => {
     expect(colIdx).toBeGreaterThan(meIdx);
   });
 
-  it('人类输出：第一行、描述行与 items 各行（mirror / private, mirror / fork / unavailable）', async () => {
+  it('视图对象：条目摊平，不可用条目四处 null（mirror / private, mirror / fork / unavailable）', async () => {
     fresh();
     const home = await hubHome();
     const r = await pop(home, ['collection', 'show', 'tester/周末计划']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    const expected = [
-      'tester/周末计划  private  5 item(s)  updated 2026-11-29',
-      '',
-      'description: 收藏别人的好实践',
-      '',
-      'items:',
-      '  1  liz/pan-seared-steak',
-      '  2  alice/daily-backup  mirror',
-      '  3  (unavailable)',
-      '  4  bob/quiet-notes  private, mirror',
-      '  5  tester/deploy-fork  fork',
-    ].join('\n');
-    expect(r.stdout).toBe(`${expected}\n`);
-  });
-
-  it('空实践集：items: 下打 (none)', async () => {
-    fresh();
-    const home = await hubHome();
-    const r = await pop(home, ['collection', 'show', 'empty']);
-    expect(r.code).toBe(0);
-    expect(r.stdout).toBe('tester/empty  private  0 item(s)  updated 2026-11-29\n\nitems:\n  (none)\n');
-  });
-
-  it('--json：条目摊平，不可用条目四处 null', async () => {
-    fresh();
-    const home = await hubHome();
-    const r = await pop(home, ['collection', 'show', '周末计划', '--json']);
-    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    expect(JSON.parse(r.stdout)).toEqual({
+    expect(json(r.stdout)).toEqual({
       owner: ME,
       name: '周末计划',
       ref: 'tester/周末计划',
@@ -753,45 +738,95 @@ describe('practi collection show', () => {
     });
   });
 
-  it('别人的公开实践集可读；别人的私密与不存在都报 does not exist or is not visible to you', async () => {
+  it('空实践集：items 是 []，退出 0', async () => {
+    fresh();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'show', 'empty']);
+    expect(r.code).toBe(0);
+    const body = json(r.stdout);
+    expect(body.name).toBe('empty');
+    expect(body.items).toEqual([]);
+  });
+
+  it('--json 兼容：与不带开关同一个视图对象', async () => {
+    fresh();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'show', '周末计划', '--json']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(json(r.stdout)).toEqual({
+      owner: ME,
+      name: '周末计划',
+      ref: 'tester/周末计划',
+      visibility: 'PRIVATE',
+      description: '收藏别人的好实践',
+      mine: true,
+      created: TS,
+      updated: TS,
+      items: [
+        { position: 1, owner: 'liz', name: 'pan-seared-steak', ref: 'liz/pan-seared-steak', visibility: 'PUBLIC', fork: false, mirror: false, head: H1, added: TS },
+        { position: 2, owner: 'alice', name: 'daily-backup', ref: 'alice/daily-backup', visibility: 'PUBLIC', fork: false, mirror: true, head: H2, added: TS },
+        { position: 3, owner: null, name: null, ref: null, visibility: null, fork: false, mirror: false, head: null, added: TS },
+        { position: 4, owner: 'bob', name: 'quiet-notes', ref: 'bob/quiet-notes', visibility: 'PRIVATE', fork: false, mirror: true, head: H3, added: TS },
+        { position: 5, owner: ME, name: 'deploy-fork', ref: 'tester/deploy-fork', visibility: 'PUBLIC', fork: true, mirror: false, head: H4, added: TS },
+      ],
+    });
+  });
+
+  it('别人的公开实践集可读；别人的私密与不存在都报 does not exist or is not visible to you（hint）', async () => {
     fresh();
     const home = await hubHome();
     const pub = await pop(home, ['collection', 'show', 'alice/reads']);
     expect(pub.code, `stdout=${pub.stdout} stderr=${pub.stderr}`).toBe(0);
-    expect(pub.stdout).toContain('alice/reads  public  0 item(s)  updated 2026-11-29');
+    expect(json(pub.stdout)).toEqual({
+      owner: 'alice',
+      name: 'reads',
+      ref: 'alice/reads',
+      visibility: 'PUBLIC',
+      description: 'to read later',
+      mine: false,
+      created: TS,
+      updated: TS,
+      items: [],
+    });
 
     const secret = await pop(home, ['collection', 'show', 'alice/secret']);
     expect(secret.code).toBe(1);
-    expect(secret.stderr).toContain('error: collection not found — alice/secret does not exist or is not visible to you');
+    const secretBody = json(secret.stdout);
+    expect(secretBody.error.code).toBe('E_COLLECTION_NOT_FOUND');
+    expect(secretBody.error.hint).toBe('collection not found — alice/secret does not exist or is not visible to you');
 
     const missing = await pop(home, ['collection', 'show', 'tester/missing']);
     expect(missing.code).toBe(1);
-    expect(missing.stderr).toContain('error: collection not found — tester/missing does not exist or is not visible to you');
+    const missingBody = json(missing.stdout);
+    expect(missingBody.error.code).toBe('E_COLLECTION_NOT_FOUND');
+    expect(missingBody.error.hint).toBe('collection not found — tester/missing does not exist or is not visible to you');
   });
 
-  it('旧版 hub（GET 回 405 空体）：提示需要 practihub v0.2.33+，退出 1', async () => {
+  it('旧版 hub（GET 回 405 空体）：退出 1、E_HUB_UNSUPPORTED、提示需要 practihub v0.2.33+', async () => {
     fresh();
     unsupported = true;
     const home = await hubHome();
     const r = await pop(home, ['collection', 'show', '周末计划']);
     expect(r.code).toBe(1);
-    expect(r.stderr).toContain('error: this hub cannot read collections yet — it needs practihub v0.2.33 or later');
+    const body = json(r.stdout);
+    expect(body.error.code).toBe('E_HUB_UNSUPPORTED');
+    expect(body.error.message).toContain('this hub cannot read collections yet — it needs practihub v0.2.33 or later');
   });
 });
 
 describe('practi collection set', () => {
-  it('--public / --private：PATCH body 的 visibility 与输出行', async () => {
+  it('--public / --private：PATCH body 的 visibility；stdout 是 hub 应答原样', async () => {
     fresh();
     const home = await hubHome();
     const pub = await pop(home, ['collection', 'set', 'tester/c1', '--public']);
     expect(pub.code, `stdout=${pub.stdout} stderr=${pub.stderr}`).toBe(0);
     expect(requests.find((q) => q.method === 'PATCH')!.body).toEqual({ visibility: 'PUBLIC' });
-    expect(pub.stdout).toBe('updated tester/c1\n  visibility → public\n');
+    expect(json(pub.stdout)).toEqual({ ok: true });
 
     const priv = await pop(home, ['collection', 'set', 'tester/c1', '--private']);
     expect(priv.code).toBe(0);
     expect(requests.filter((q) => q.method === 'PATCH')[1]!.body).toEqual({ visibility: 'PRIVATE' });
-    expect(priv.stdout).toContain('  visibility → private');
+    expect(json(priv.stdout)).toEqual({ ok: true });
   });
 
   it('--description "" 清空、--description 文本照传', async () => {
@@ -800,97 +835,133 @@ describe('practi collection set', () => {
     const clear = await pop(home, ['collection', 'set', 'tester/reading-list', '--description', '']);
     expect(clear.code, `stdout=${clear.stdout} stderr=${clear.stderr}`).toBe(0);
     expect(requests.find((q) => q.method === 'PATCH')!.body).toEqual({ description: '' });
-    expect(clear.stdout).toContain('  description cleared');
+    expect(json(clear.stdout)).toEqual({ ok: true });
 
     const desc = await pop(home, ['collection', 'set', 'tester/reading-list', '--description', 'hello']);
     expect(desc.code).toBe(0);
     expect(requests.filter((q) => q.method === 'PATCH')[1]!.body).toEqual({ description: 'hello' });
-    expect(desc.stdout).toContain('  description → hello');
+    expect(json(desc.stdout)).toEqual({ ok: true });
   });
 
-  it('--name：body、name 行与 new address 行', async () => {
+  it('--name：body 恰为 { name }；改名后的新地址在 hub 应答里', async () => {
     fresh();
     const home = await hubHome();
     const r = await pop(home, ['collection', 'set', 'tester/c1', '--name', 'fresh-name']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     expect(requests.find((q) => q.method === 'PATCH')!.body).toEqual({ name: 'fresh-name' });
-    expect(r.stdout).toBe('updated tester/c1\n  name → fresh-name\nnew address: tester/fresh-name\n');
+    expect(json(r.stdout)).toEqual({ ok: true, name: 'fresh-name' });
   });
 
-  it('一个 flag 都没给 / --public --private 同时给：报错、零请求', async () => {
+  it('一个 flag 都没给 → 64 E_USAGE（与实例级 set 同口径）；--public --private 同时给 → 64 E_USAGE；都零请求', async () => {
     fresh();
     const home = await hubHome();
     const none = await pop(home, ['collection', 'set', 'tester/c1']);
-    expect(none.code).toBe(1);
-    expect(none.stderr).toContain('error: nothing to set — give at least one of --name/--description/--public/--private/--anonymous');
+    expect(none.code).toBe(64);
+    const noneBody = json(none.stdout);
+    expect(noneBody.error.code).toBe('E_USAGE');
+    expect(noneBody.error.message).toBe('nothing to set — give at least one of --name/--description/--public/--private/--anonymous');
 
     const both = await pop(home, ['collection', 'set', 'tester/c1', '--public', '--private']);
-    expect(both.code).toBe(1);
-    expect(both.stderr).toContain('error: --public, --private and --anonymous are mutually exclusive');
+    expect(both.code).toBe(64);
+    const bothBody = json(both.stdout);
+    expect(bothBody.error.code).toBe('E_USAGE');
+    expect(bothBody.error.message).toContain('--public, --private and --anonymous are mutually exclusive');
 
     expect(requests).toEqual([]);
   });
 
-  it('改名撞名：E_COLLECTION_DUPLICATE 的提示', async () => {
+  it('改名撞名：E_COLLECTION_DUPLICATE 的提示当 hint', async () => {
     fresh();
     const home = await hubHome();
     const r = await pop(home, ['collection', 'set', 'tester/reading-list', '--name', 'c1']);
     expect(r.code).toBe(1);
-    expect(r.stderr).toContain('error: you already have a collection named "c1"');
+    const body = json(r.stdout);
+    expect(body.error.code).toBe('E_COLLECTION_DUPLICATE');
+    expect(body.error.hint).toBe('you already have a collection named "c1"');
   });
 });
 
 describe('practi collection delete', () => {
-  it('没 --yes：退出 1、stdout 两行、零请求', async () => {
+  it('没 --yes：退出 64、E_USAGE 带 usage 与确认话、零请求', async () => {
     fresh();
     const home = await hubHome();
     const r = await pop(home, ['collection', 'delete', 'tester/c1']);
-    expect(r.code).toBe(1);
-    expect(r.stdout).toBe(
-      'this permanently deletes the collection tester/c1 (the practices in it stay, including forks it created).\nre-run with --yes to confirm.\n'
-    );
+    expect(r.code).toBe(64);
+    const body = json(r.stdout);
+    expect(body.error.code).toBe('E_USAGE');
+    expect(body.error.message).toContain('this permanently deletes the collection tester/c1');
+    expect(body.error.message).toContain('re-run with --yes to confirm.');
+    expect(body.error.usage).toBe('practi collection delete <[owner/]name> --yes');
     expect(requests).toEqual([]);
   });
 
-  it('scope 不含 practice:delete：本地预检的提示、零请求', async () => {
+  it('scope 不含 practice:delete：退出 3、E_SCOPE、hint 带完整的重登命令、零请求', async () => {
     fresh();
     const home = await hubHome({ scope: 'practice:read practice:write' });
     const r = await pop(home, ['collection', 'delete', 'tester/c1', '--yes']);
-    expect(r.code).toBe(1);
-    expect(r.stderr).toContain(
-      'error: this login has no `practice:delete` scope — run `practi login --reauth` and tick the delete scope'
+    expect(r.code).toBe(3);
+    const body = json(r.stdout);
+    expect(body.error.code).toBe('E_SCOPE');
+    expect(body.error.hint).toBe(
+      'this credential has no practice:delete — sign in again with:\n' +
+        '  practi login --scopes "practice:read practice:write practice:delete"'
     );
     expect(requests).toEqual([]);
   });
 
-  it('未登录：本地预检的提示', async () => {
+  it('未登录：退出 2、E_NOT_LOGGED_IN、零请求', async () => {
     fresh();
     const anon = await hubHome({ anonymous: true });
     const r = await pop(anon, ['collection', 'delete', 'tester/c1', '--yes']);
-    expect(r.code).toBe(1);
-    expect(r.stderr).toContain('error: not logged in — run `practi login` first');
+    expect(r.code).toBe(2);
+    expect(json(r.stdout).error.code).toBe('E_NOT_LOGGED_IN');
     expect(requests).toEqual([]);
   });
 
-  it('--yes：deleted 行，mock 里的实践集消失', async () => {
+  it('PRACTI_TOKEN（不带范围的凭据）：本地不预检，DELETE 照发到 hub', async () => {
+    fresh();
+    const anon = await hubHome({ anonymous: true });
+    const r = await pop(anon, ['collection', 'delete', 'tester/c1', '--yes'], { env: { PRACTI_TOKEN: 'mock-access' } });
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(json(r.stdout)).toEqual({ ok: true });
+    expect(requests.some((q) => q.method === 'DELETE' && q.path === '/api/v1/collections/tester/c1')).toBe(true);
+    expect(findCollection(ME, 'c1')).toBeUndefined();
+  });
+
+  it('--yes：stdout 是 hub 应答原样，mock 里的实践集消失', async () => {
     fresh();
     const home = await hubHome();
     const r = await pop(home, ['collection', 'delete', 'tester/c1', '--yes']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    expect(r.stdout).toBe('deleted: tester/c1 — the collection is gone; the practices it held are untouched\n');
+    expect(json(r.stdout)).toEqual({ ok: true });
     expect(requests.some((q) => q.method === 'DELETE' && q.path === '/api/v1/collections/tester/c1')).toBe(true);
     expect(findCollection(ME, 'c1')).toBeUndefined();
+  });
+
+  it('--dry-run：不连 hub，打印 would_delete 与 practices_stay；带 --yes 也不删', async () => {
+    fresh();
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'delete', 'tester/c1', '--dry-run']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(json(r.stdout)).toEqual({ dry_run: true, would_delete: 'tester/c1', practices_stay: true });
+    expect(requests).toEqual([]);
+    expect(findCollection(ME, 'c1')).toBeDefined();
+    const withYes = await pop(home, ['collection', 'delete', 'tester/c1', '--yes', '--dry-run']);
+    expect(withYes.code).toBe(0);
+    expect(json(withYes.stdout)).toEqual({ dry_run: true, would_delete: 'tester/c1', practices_stay: true });
+    expect(requests).toEqual([]);
+    expect(findCollection(ME, 'c1')).toBeDefined();
   });
 });
 
 describe('practi collection add', () => {
-  it('裸实践名：body 不带 owner；带 owner 时有', async () => {
+  it('裸实践名：body 不带 owner；带 owner 时有；stdout 是 hub 应答原样', async () => {
     fresh();
     const home = await hubHome();
     const bare = await pop(home, ['collection', 'add', 'tester/c1', 'my-notes']);
     expect(bare.code, `stdout=${bare.stdout} stderr=${bare.stderr}`).toBe(0);
     expect(requests.find((q) => q.path === '/api/v1/collections/tester/c1/items')!.body).toEqual({ name: 'my-notes' });
-    expect(bare.stdout).toBe('added:   my-notes → tester/c1\n');
+    expect(json(bare.stdout)).toEqual({ id: expect.any(String), instance: { owner: ME, name: 'my-notes' } });
 
     const owned = await pop(home, ['collection', 'add', 'c1', 'alice/pan-seared-steak']);
     expect(owned.code).toBe(0);
@@ -898,10 +969,10 @@ describe('practi collection add', () => {
       owner: 'alice',
       name: 'pan-seared-steak',
     });
-    expect(owned.stdout).toBe('added:   alice/pan-seared-steak → tester/c1\n');
+    expect(json(owned.stdout)).toEqual({ id: expect.any(String), instance: { owner: 'alice', name: 'pan-seared-steak' } });
   });
 
-  it('--fork / --mirror：body 带 mode；输出带 (as a fork/mirror: …)', async () => {
+  it('--fork / --mirror：body 带 mode；stdout 是 hub 应答原样', async () => {
     fresh();
     const home = await hubHome();
     const fork = await pop(home, ['collection', 'add', 'c1', 'alice/pan-seared-steak', '--fork']);
@@ -911,7 +982,7 @@ describe('practi collection add', () => {
       name: 'pan-seared-steak',
       mode: 'fork',
     });
-    expect(fork.stdout).toBe('added:   alice/pan-seared-steak → tester/c1  (as a fork: tester/pan-seared-steak)\n');
+    expect(json(fork.stdout)).toEqual({ id: expect.any(String), instance: { owner: ME, name: 'pan-seared-steak' } });
 
     const mirror = await pop(home, ['collection', 'add', 'tester/c1', 'alice/sourdough', '--mirror']);
     expect(mirror.code).toBe(0);
@@ -920,19 +991,22 @@ describe('practi collection add', () => {
       name: 'sourdough',
       mode: 'mirror',
     });
-    expect(mirror.stdout).toBe('added:   alice/sourdough → tester/c1  (as a mirror: tester/sourdough)\n');
+    expect(json(mirror.stdout)).toEqual({ id: expect.any(String), instance: { owner: ME, name: 'sourdough' } });
   });
 
-  it('--fork 与 --mirror 同时给：报错、零请求；实践给 #N：报错、零请求', async () => {
+  it('--fork 与 --mirror 同时给：退出 64、E_USAGE；实践给 #N：退出 64；都零请求', async () => {
     fresh();
     const home = await hubHome();
     const both = await pop(home, ['collection', 'add', 'c1', 'alice/pan-seared-steak', '--fork', '--mirror']);
-    expect(both.code).toBe(1);
-    expect(both.stderr).toContain('error: --fork and --mirror are mutually exclusive');
+    expect(both.code).toBe(64);
+    const bothBody = json(both.stdout);
+    expect(bothBody.error.code).toBe('E_USAGE');
+    expect(bothBody.error.message).toContain('--fork and --mirror are mutually exclusive');
 
     const byNumber = await pop(home, ['collection', 'add', 'c1', '#3']);
-    expect(byNumber.code).toBe(1);
-    expect(byNumber.stderr).toContain('error: add takes a practice address, not an item number');
+    expect(byNumber.code).toBe(64);
+    expect(json(byNumber.stdout).error.code).toBe('E_USAGE');
+    expect(json(byNumber.stdout).error.message).toContain('add takes a practice address, not an item number');
 
     expect(requests).toEqual([]);
   });
@@ -945,20 +1019,24 @@ describe('practi collection add', () => {
     expect(first.code).toBe(0);
     const dup = await pop(home, ['collection', 'add', 'c1', 'alice/pan-seared-steak']);
     expect(dup.code).toBe(1);
-    expect(dup.stderr).toContain('error: alice/pan-seared-steak is already in tester/c1');
+    const dupBody = json(dup.stdout);
+    expect(dupBody.error.code).toBe('E_COLLECTION_DUPLICATE_ITEM');
+    expect(dupBody.error.hint).toBe('alice/pan-seared-steak is already in tester/c1');
 
     const self = await pop(home, ['collection', 'add', 'tester/c1', 'my-notes', '--fork']);
     expect(self.code).toBe(1);
-    expect(self.stderr).toContain(
-      "error: --fork and --mirror take someone else's practice — your own go in as they are"
-    );
+    const selfBody = json(self.stdout);
+    expect(selfBody.error.code).toBe('E_FORK_SELF');
+    expect(selfBody.error.hint).toBe("--fork and --mirror take someone else's practice — your own go in as they are");
 
     const full = col('full');
     for (let i = 0; i < 200; i++) full.items.push(item(`f-${i}`, inst('alice', 'pan-seared-steak')));
     collections.push(full);
     const quota = await pop(home, ['collection', 'add', 'tester/full', 'alice/sourdough']);
-    expect(quota.code).toBe(1);
-    expect(quota.stderr).toContain('error: tester/full is full — a collection holds at most 200 items');
+    expect(quota.code).toBe(3);
+    const quotaBody = json(quota.stdout);
+    expect(quotaBody.error.code).toBe('E_COLLECTION_ITEM_QUOTA');
+    expect(quotaBody.error.hint).toBe('tester/full is full — a collection holds at most 200 items');
   });
 
   it('E_INSTANCE_NOT_FOUND 两种：带 owner（含他人私密）与只写名字', async () => {
@@ -967,30 +1045,36 @@ describe('practi collection add', () => {
 
     const missing = await pop(home, ['collection', 'add', 'c1', 'alice/missing']);
     expect(missing.code).toBe(1);
-    expect(missing.stderr).toContain(
-      "error: alice/missing not found on the hub (another account's practice has to be public to collect)"
+    const missingBody = json(missing.stdout);
+    expect(missingBody.error.code).toBe('E_INSTANCE_NOT_FOUND');
+    expect(missingBody.error.hint).toBe(
+      "alice/missing not found on the hub (another account's practice has to be public to collect)"
     );
 
     const theirsPrivate = await pop(home, ['collection', 'add', 'c1', 'alice/hidden-draft']);
     expect(theirsPrivate.code).toBe(1);
-    expect(theirsPrivate.stderr).toContain(
-      "error: alice/hidden-draft not found on the hub (another account's practice has to be public to collect)"
+    const theirsPrivateBody = json(theirsPrivate.stdout);
+    expect(theirsPrivateBody.error.code).toBe('E_INSTANCE_NOT_FOUND');
+    expect(theirsPrivateBody.error.hint).toBe(
+      "alice/hidden-draft not found on the hub (another account's practice has to be public to collect)"
     );
 
     const bare = await pop(home, ['collection', 'add', 'tester/c1', 'ghost']);
     expect(bare.code).toBe(1);
-    expect(bare.stderr).toContain('error: you have no practice named "ghost" on the hub');
+    const bareBody = json(bare.stdout);
+    expect(bareBody.error.code).toBe('E_INSTANCE_NOT_FOUND');
+    expect(bareBody.error.hint).toBe('you have no practice named "ghost" on the hub');
   });
 });
 
 describe('practi collection remove', () => {
-  it('按地址移除：DELETE 路径带条目 id，removed 行', async () => {
+  it('按地址移除：DELETE 路径带条目 id；stdout 是 hub 应答原样', async () => {
     fresh();
     const home = await hubHome();
     const r = await pop(home, ['collection', 'remove', 'tester/周末计划', 'alice/daily-backup']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     expect(requests.some((q) => q.method === 'DELETE' && q.path === `/api/v1/collections/tester/${WEEKEND_ENC}/items/item-2`)).toBe(true);
-    expect(r.stdout).toBe('removed: alice/daily-backup from tester/周末计划\n');
+    expect(json(r.stdout)).toEqual({ ok: true });
   });
 
   it('按 #N 移除一个不可用的条目', async () => {
@@ -999,27 +1083,29 @@ describe('practi collection remove', () => {
     const r = await pop(home, ['collection', 'remove', 'tester/周末计划', '#3']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     expect(requests.some((q) => q.method === 'DELETE' && q.path === `/api/v1/collections/tester/${WEEKEND_ENC}/items/item-3`)).toBe(true);
-    expect(r.stdout).toBe('removed: #3 from tester/周末计划\n');
+    expect(json(r.stdout)).toEqual({ ok: true });
   });
 
-  it('移除 fork 条目：多打 stays under your account 的 note 行', async () => {
+  it('移除 fork 条目：后果提示进同一对象上的 warnings', async () => {
     fresh();
     const home = await hubHome();
     const r = await pop(home, ['collection', 'remove', 'tester/周末计划', 'tester/deploy-fork']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    expect(r.stdout).toBe(
-      'removed: tester/deploy-fork from tester/周末计划\n' +
-        'note: tester/deploy-fork stays under your account — delete it with `practi delete tester/deploy-fork --yes` if you no longer want it\n'
-    );
+    expect(json(r.stdout)).toEqual({
+      ok: true,
+      warnings: [
+        'tester/deploy-fork stays under your account — delete it with `practi delete tester/deploy-fork --yes` if you no longer want it',
+      ],
+    });
   });
 
-  it('普通收藏进来的别人的 fork：只打 removed 行，不说它在我名下', async () => {
+  it('普通收藏进来的别人的 fork：只有 hub 应答，不带 warnings', async () => {
     fresh();
     collections.push(col('theirs', { items: [item('tf-1', inst('alice', 'some-fork', { is_fork: true }))] }));
     const home = await hubHome();
     const r = await pop(home, ['collection', 'remove', 'tester/theirs', 'alice/some-fork']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    expect(r.stdout).toBe('removed: alice/some-fork from tester/theirs\n');
+    expect(json(r.stdout)).toEqual({ ok: true });
   });
 
   it('hub 删条目后 position 留空档：序号照列表重排，#N 与 --to 认的都是重排后的序号', async () => {
@@ -1029,61 +1115,54 @@ describe('practi collection remove', () => {
     expect((await pop(home, ['collection', 'remove', '周末计划', '#2'])).code).toBe(0);
     expect(findCollection(ME, '周末计划')!.items.map((it) => it.position)).toEqual([1, 3, 4, 5]);
 
-    // show 仍从 1 连续编号
+    // show 的条目 position 从 1 连续编号
     const shown = await pop(home, ['collection', 'show', '周末计划']);
-    expect(shown.stdout).toBe(
-      [
-        'tester/周末计划  private  4 item(s)  updated 2026-11-29',
-        '',
-        'description: 收藏别人的好实践',
-        '',
-        'items:',
-        '  1  liz/pan-seared-steak',
-        '  2  (unavailable)',
-        '  3  bob/quiet-notes  private, mirror',
-        '  4  tester/deploy-fork  fork',
-      ].join('\n') + '\n'
-    );
-    const json = JSON.parse((await pop(home, ['collection', 'show', '周末计划', '--json'])).stdout) as { items: { position: number }[] };
-    expect(json.items.map((it) => it.position)).toEqual([1, 2, 3, 4]);
+    expect(shown.code).toBe(0);
+    expect(json(shown.stdout).items.map((it: { position: number }) => it.position)).toEqual([1, 2, 3, 4]);
+    const shownJson = await pop(home, ['collection', 'show', '周末计划', '--json']);
+    expect(json(shownJson.stdout).items.map((it: { position: number }) => it.position)).toEqual([1, 2, 3, 4]);
 
     // #2 是列表里的第 2 个（hub position 为 3 的那条），不是 hub 的 position 3
     const byNumber = await pop(home, ['collection', 'remove', '周末计划', '#2']);
     expect(byNumber.code).toBe(0);
     expect(requests.some((q) => q.method === 'DELETE' && q.path === `/api/v1/collections/tester/${WEEKEND_ENC}/items/item-3`)).toBe(true);
-    expect(byNumber.stdout).toBe('removed: #2 from tester/周末计划\n');
+    expect(json(byNumber.stdout)).toEqual({ ok: true });
 
     // --to 1：新顺序 = deploy-fork、pan-seared-steak、quiet-notes
     const moved = await pop(home, ['collection', 'move', '周末计划', 'tester/deploy-fork', '--to', '1']);
     expect(moved.code, `stdout=${moved.stdout} stderr=${moved.stderr}`).toBe(0);
     expect(requests.find((q) => q.method === 'PUT')!.body).toEqual({ ids: ['item-5', 'item-1', 'item-4'] });
-    expect(moved.stdout).toBe('moved:   tester/deploy-fork → position 1 in tester/周末计划\n');
+    expect(json(moved.stdout)).toEqual({ ok: true });
   });
 
-  it('找不到条目：有不可用条目时补 #N 后缀，没有时不补', async () => {
+  it('找不到条目：退出 1、E_LOCAL；有不可用条目时补 #N 提醒，没有时不补', async () => {
     fresh();
     const home = await hubHome();
     const withUnavailable = await pop(home, ['collection', 'remove', '周末计划', 'ghost']);
     expect(withUnavailable.code).toBe(1);
-    expect(withUnavailable.stderr).toContain(
-      'error: no item ghost in tester/周末计划 — see `practi collection show 周末计划`; unavailable items can only be picked by number (#N)'
+    const withUnavailableBody = json(withUnavailable.stdout);
+    expect(withUnavailableBody.error.code).toBe('E_LOCAL');
+    expect(withUnavailableBody.error.message).toBe(
+      'no item ghost in tester/周末计划 — see `practi collection show 周末计划`; unavailable items can only be picked by number (#N)'
     );
 
     const without = await pop(home, ['collection', 'remove', 'tester/c1', 'ghost']);
     expect(without.code).toBe(1);
-    expect(without.stderr).toContain('error: no item ghost in tester/c1 — see `practi collection show tester/c1`');
-    expect(without.stderr).not.toContain('#N');
+    const withoutBody = json(without.stdout);
+    expect(withoutBody.error.code).toBe('E_LOCAL');
+    expect(withoutBody.error.message).toBe('no item ghost in tester/c1 — see `practi collection show tester/c1`');
+    expect(withoutBody.error.message).not.toContain('#N');
   });
 });
 
 describe('practi collection move', () => {
-  it('按地址 move --to 3：PUT body 是新顺序的全部 id，moved 行', async () => {
+  it('按地址 move --to 3：PUT body 是新顺序的全部 id；stdout 是 hub 应答原样', async () => {
     fresh();
     const home = await hubHome();
     const r = await pop(home, ['collection', 'move', 'tester/周末计划', 'liz/pan-seared-steak', '--to', '3']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     expect(requests.find((q) => q.method === 'PUT')!.body).toEqual({ ids: ['item-2', 'item-3', 'item-1', 'item-4', 'item-5'] });
-    expect(r.stdout).toBe('moved:   liz/pan-seared-steak → position 3 in tester/周末计划\n');
+    expect(json(r.stdout)).toEqual({ ok: true });
   });
 
   it('按 #N move --to 1', async () => {
@@ -1092,38 +1171,44 @@ describe('practi collection move', () => {
     const r = await pop(home, ['collection', 'move', 'tester/周末计划', '#5', '--to', '1']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     expect(requests.find((q) => q.method === 'PUT')!.body).toEqual({ ids: ['item-5', 'item-1', 'item-2', 'item-3', 'item-4'] });
-    expect(r.stdout).toBe('moved:   #5 → position 1 in tester/周末计划\n');
+    expect(json(r.stdout)).toEqual({ ok: true });
   });
 
-  it('已在目标位置：already at position N、零 PUT', async () => {
+  it('已在目标位置：{ position, moved: false }、零 PUT', async () => {
     fresh();
     const home = await hubHome();
     const r = await pop(home, ['collection', 'move', 'tester/周末计划', 'alice/daily-backup', '--to', '2']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    expect(r.stdout).toBe('already at position 2\n');
+    expect(json(r.stdout)).toEqual({ position: 2, moved: false });
     expect(requests.filter((q) => q.method === 'PUT')).toHaveLength(0);
   });
 
-  it('--to 越界：报错；不给 --to：报错、零请求', async () => {
+  it('--to 越界：退出 1、E_LOCAL；不给 --to：退出 64、E_USAGE 带 usage', async () => {
     fresh();
     const home = await hubHome();
     const beyond = await pop(home, ['collection', 'move', 'tester/周末计划', 'alice/daily-backup', '--to', '6']);
     expect(beyond.code).toBe(1);
-    expect(beyond.stderr).toContain('error: tester/周末计划 has only 5 item(s) — --to must be 1..5');
+    const beyondBody = json(beyond.stdout);
+    expect(beyondBody.error.code).toBe('E_LOCAL');
+    expect(beyondBody.error.message).toBe('tester/周末计划 has only 5 item(s) — --to must be 1..5');
 
     const missing = await pop(home, ['collection', 'move', 'tester/周末计划', 'alice/daily-backup']);
-    expect(missing.code).toBe(1);
-    expect(missing.stderr).toContain('error: move needs a target position — --to <N>');
+    expect(missing.code).toBe(64);
+    const missingBody = json(missing.stdout);
+    expect(missingBody.error.code).toBe('E_USAGE');
+    expect(missingBody.error.usage).toBe('practi collection move <[owner/]collection> <[owner/]practice|#N> --to <N>');
     expect(requests.filter((q) => q.method !== 'GET')).toHaveLength(0);
   });
 
-  it('hub 回 E_COLLECTION_ITEMS_CHANGED：给出重跑提示', async () => {
+  it('hub 回 E_COLLECTION_ITEMS_CHANGED：重跑提示当 hint', async () => {
     fresh();
     failNextPutItems = true;
     const home = await hubHome();
     const r = await pop(home, ['collection', 'move', 'tester/周末计划', 'liz/pan-seared-steak', '--to', '3']);
     expect(r.code).toBe(1);
-    expect(r.stderr).toContain('error: tester/周末计划 changed while it was being read — run the command again');
+    const body = json(r.stdout);
+    expect(body.error.code).toBe('E_COLLECTION_ITEMS_CHANGED');
+    expect(body.error.hint).toBe('tester/周末计划 changed while it was being read — run the command again');
   });
 });
 
@@ -1136,42 +1221,42 @@ describe('匿名 ref（2026-12-01）：三段地址与 --anonymous', () => {
     expect(parseHubRef('liz/周末计划/2')).toBeNull();
   });
 
-  it('set --anonymous：PATCH body 的 ANONYMOUS + 匿名地址行（站内地址在 /u/anonymous/collections/ 下）', async () => {
+  it('set --anonymous：PATCH body 的 ANONYMOUS；匿名地址在 hub 应答的 ref 里', async () => {
     fresh();
     const home = await hubHome();
     const r = await pop(home, ['collection', 'set', 'tester/reading-list', '--anonymous']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     expect(requests.find((q) => q.method === 'PATCH')!.body).toEqual({ visibility: 'ANONYMOUS' });
-    expect(r.stdout).toBe(
-      'updated tester/reading-list\n' +
-        '  visibility → anonymous\n' +
-        `anonymous address: anonymous/reading-list/9  (${baseUrl}/u/anonymous/collections/reading-list/9)\n`
-    );
+    expect(json(r.stdout)).toEqual({ ok: true, ref: 'anonymous/reading-list/9' });
 
     const both = await pop(home, ['collection', 'set', 'tester/c1', '--public', '--anonymous']);
-    expect(both.code).toBe(1);
-    expect(both.stderr).toContain('error: --public, --private and --anonymous are mutually exclusive');
+    expect(both.code).toBe(64);
+    const bothBody = json(both.stdout);
+    expect(bothBody.error.code).toBe('E_USAGE');
+    expect(bothBody.error.message).toContain('--public, --private and --anonymous are mutually exclusive');
     expect(requests.filter((q) => q.method === 'PATCH')).toHaveLength(1);
   });
 
-  it('show：匿名条目按三段 ref 打印', async () => {
+  it('show：匿名条目按三段 ref 给出', async () => {
     fresh();
     collections.push(col('anon-items', { items: [item('ai-1', inst('anonymous', 'quiet-notes', { ref: 'anonymous/quiet-notes/4' }))] }));
     const home = await hubHome();
     const r = await pop(home, ['collection', 'show', 'tester/anon-items']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    expect(r.stdout).toContain('items:');
-    expect(r.stdout).toContain('  1  anonymous/quiet-notes/4');
+    const items = json(r.stdout).items as { position: number; ref: string }[];
+    expect(items).toHaveLength(1);
+    expect(items[0]!.position).toBe(1);
+    expect(items[0]!.ref).toBe('anonymous/quiet-notes/4');
   });
 
-  it('add 匿名实践：body 带 ref（不带 owner/name）', async () => {
+  it('add 匿名实践：body 带 ref（不带 owner/name）；stdout 是 hub 应答原样', async () => {
     fresh();
     practices.push({ owner: 'anonymous', name: 'quiet-notes', visibility: 'PUBLIC' });
     const home = await hubHome();
     const r = await pop(home, ['collection', 'add', 'tester/c1', 'anonymous/quiet-notes/4']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     expect(requests.find((q) => q.path === '/api/v1/collections/tester/c1/items')!.body).toEqual({ ref: 'anonymous/quiet-notes/4' });
-    expect(r.stdout).toBe('added:   anonymous/quiet-notes/4 → tester/c1\n');
+    expect(json(r.stdout)).toEqual({ id: expect.any(String), instance: { owner: 'anonymous', name: 'quiet-notes' } });
   });
 
   it('remove 按三段地址定位条目（按 instance.ref 比较）', async () => {
@@ -1181,28 +1266,34 @@ describe('匿名 ref（2026-12-01）：三段地址与 --anonymous', () => {
     const r = await pop(home, ['collection', 'remove', 'tester/anon-items', 'anonymous/quiet-notes/4']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     expect(requests.some((q) => q.method === 'DELETE' && q.path === '/api/v1/collections/tester/anon-items/items/ai-1')).toBe(true);
-    expect(r.stdout).toBe('removed: anonymous/quiet-notes/4 from tester/anon-items\n');
+    expect(json(r.stdout)).toEqual({ ok: true });
   });
 });
 
 describe('practi collection：usage 面', () => {
-  it('子命令不认识 / 什么都没给：stderr 是 usage、退出 1', async () => {
+  it('子命令不认识 / 什么都没给：退出 64，stdout 是 E_USAGE JSON', async () => {
     fresh();
     const home = await hubHome();
     const unknown = await pop(home, ['collection', 'bogus']);
-    expect(unknown.code).toBe(1);
-    expect(unknown.stderr).toBe(`${COLLECTION_USAGE}\n`);
+    expect(unknown.code).toBe(64);
+    const unknownBody = json(unknown.stdout);
+    expect(unknownBody.error.code).toBe('E_USAGE');
+    expect(unknownBody.error.message).toContain('unknown subcommand: collection bogus');
 
     const bare = await pop(home, ['collection']);
-    expect(bare.code).toBe(1);
-    expect(bare.stderr).toBe(`${COLLECTION_USAGE}\n`);
+    expect(bare.code).toBe(64);
+    const bareBody = json(bare.stdout);
+    expect(bareBody.error.code).toBe('E_USAGE');
+    expect(bareBody.error.message).toContain('collection needs a subcommand');
   });
 
-  it('--help：stdout 是 usage、退出 0', async () => {
+  it('--help：列出每个子命令、退出 0', async () => {
     fresh();
     const home = await hubHome();
     const r = await pop(home, ['collection', '--help']);
     expect(r.code).toBe(0);
-    expect(r.stdout).toBe(`${COLLECTION_USAGE}\n`);
+    for (const sub of ['ls', 'new', 'show', 'set', 'delete', 'add', 'remove', 'move']) {
+      expect(r.stdout).toContain(`collection ${sub}`);
+    }
   });
 });
