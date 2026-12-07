@@ -259,6 +259,12 @@ async function proxiedOnce(
   timeoutMs: number | undefined,
 ): Promise<{ status: number; location?: string; contentType?: string; bytes: Buffer }> {
   const reqHeaders: Record<string, string> = { host: target.host, 'user-agent': UA, accept: '*/*', ...headers };
+  // 带请求体就报 content-length（body 在这里已是完整的串或字节），与直连的 fetch 对齐。
+  // 不报的话 Node 用 chunked 发送，而 hub 前面那一层读不到 **DELETE** 的 chunked 请求体
+  // （POST／PATCH 的 chunked 正常）——`sub-account delete --code` 走系统代理时必 400（issue #5）。
+  if (body !== undefined && !Object.keys(reqHeaders).some((k) => k.toLowerCase() === 'content-length')) {
+    reqHeaders['content-length'] = String(Buffer.byteLength(body));
+  }
   let res: http.IncomingMessage;
 
   if (target.protocol === 'https:') {

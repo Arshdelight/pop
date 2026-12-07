@@ -149,6 +149,28 @@ describe('fetchUrl', () => {
     expect(proxy.seen[0].startsWith('http://')).toBe(true);
   });
 
+  it('declares content-length for a request body so it is not sent chunked (issue #5)', async () => {
+    // 只记录不转发的代理：hub 前面那一层读不到 DELETE 的 chunked 请求体，所以代理路径的
+    // 带体请求必须与直连 fetch 一样自带 content-length
+    const seen: Array<{ method?: string; length?: string; chunked?: string }> = [];
+    const server = http.createServer((req, res) => {
+      seen.push({ method: req.method, length: req.headers['content-length'], chunked: req.headers['transfer-encoding'] });
+      req.resume();
+      req.on('end', () => { res.writeHead(200); res.end('ok'); });
+    });
+    const proxy = await listen(server);
+    const viaProxy = { proxy: { env: { HTTP_PROXY: `http://127.0.0.1:${proxy}` }, systemProxy: null } };
+
+    const body = '{"code":"000000"}';
+    await fetchUrl(`http://hub.test:${proxy}/sub`, { ...viaProxy, method: 'DELETE', body });
+    await fetchUrl(`http://hub.test:${proxy}/sub`, { ...viaProxy, method: 'PATCH', body });
+    await fetchUrl(`http://hub.test:${proxy}/sub`, viaProxy);
+
+    expect(seen[0]).toEqual({ method: 'DELETE', length: String(Buffer.byteLength(body)) });
+    expect(seen[1]).toEqual({ method: 'PATCH', length: String(Buffer.byteLength(body)) });
+    expect(seen[2]).toEqual({ method: 'GET' });
+  });
+
   it('never routes a loopback target through the proxy (DELETE bodies get dropped by forwarding proxies)', async () => {
     const origin = await startOrigin();
     const proxy = await startProxy();
