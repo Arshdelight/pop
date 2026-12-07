@@ -21,8 +21,10 @@
     "practice",
     "protocol",
     "skill",
-    "content-addressing"
+    "content-addressing",
+    "agent"
   ],
+  "homepage": "https://practihub.com",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Arshdelight/pop.git"

@@ -83,7 +83,7 @@ green-tea/
 npm install -g @arshdelight/practi
 ```
 
-\`\`\`bash
+```bash
 诞生 · 编辑 · 同步（除非另有说明，都在实践文件夹内运行）
   practi new <name> [--base <file.json>] [-m <msg>]  在当前目录诞生一个实践文件夹；
                                    --base 用一份 pop 文档种入第一个版本
@@ -264,7 +264,7 @@ npm install -g @arshdelight/practi
   practi help [command]         打印命令总表，或一条命令的详情
                                 （每条命令都可带 --as <账号> 以另一份身份执行，
                                 以及 --checkversion）
-\`\`\`
+```
 
 随 pops 登记簿退役的命令（2026-10-20）：`edit` `list` `remove` `claim` `unclaim` `publish` `fetch` `repair` `migrate` `instance` `practice`——各自会打印去向（`ls` 于 2026-11-18 以文件夹模型语义回归：跨实践概览）。`init` / `config` 于 2026-11-27 并入 `practi me`；`remote` 于 2026-12-06 退役成只答“practi 连着哪”的存根：practi 只连 practihub.com，`PRACTI_HUB_URL` 只给本地测试用。
 
