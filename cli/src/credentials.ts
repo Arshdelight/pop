@@ -182,6 +182,28 @@ export function deleteIdentity(dataDir: string, username: string): void {
   }
 }
 
+/**
+ * 账号改名后的本地身份迁移（2026-12-07 账号名可改，hub 改名成功之后才调）：
+ *  - 盘上没有旧名的身份文件（PRACTI_TOKEN、旧单文件凭据）→ 返回 false，什么也不动
+ *  - 有：把记录里的 username 改成新名（小写），原子写写到新名的文件，删旧文件（不留副本）
+ *  - 当前身份指针指向旧名时改成新名，否则不动
+ * 返回是否迁移了。磁盘错误原样往上抛——调用方负责把它报成「hub 已改名、本地没挪成」。
+ */
+export function renameIdentity(dataDir: string, oldName: string, newName: string): boolean {
+  const oldLower = oldName.toLowerCase();
+  const newLower = newName.toLowerCase();
+  if (oldLower === newLower) return true; // 同名没有可迁的（hub 对同名回 400，这层到不了）
+  const rec = loadIdentity(dataDir, oldLower);
+  if (rec === null) return false;
+  // 指针先读原值再动文件——动完后按名字比对就失灵了（同 deleteIdentity）
+  const pointer = rawCurrentName(dataDir);
+  const updated = { ...rec, username: newLower } as Identity;
+  atomicWrite(identityFilePath(dataDir, newLower), `${JSON.stringify(updated, null, 2)}\n`);
+  fs.unlinkSync(identityFilePath(dataDir, oldLower));
+  if (pointer === oldLower) setCurrentIdentity(dataDir, newLower);
+  return true;
+}
+
 /* ── 旧的单文件凭据（legacy，只读 + 续签回写） ── */
 
 function findLegacyFile(dataDir: string): string | null {

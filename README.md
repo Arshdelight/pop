@@ -197,6 +197,18 @@ anywhere
                                 response body is printed as received; <path> starts with
                                 "/" — the credential only ever goes to the hub, full URLs
                                 are rejected
+  practi account rename <new-name> [--code <code>]
+                                rename your own account (a sub-account renames itself);
+                                without --code it only sends an SMS code to the main
+                                account's phone; credentials keep working after the
+                                rename and old addresses (old account / practice names)
+                                keep resolving until someone registers the old name
+                                (then 404 — clone affected workspaces again); a clone
+                                of an old address records the new name from the start
+                                (with a one-line note), and folders created before the
+                                rename heal on their next push or pull — they then
+                                record the new name, and outputs and requests use it;
+                                until then display commands still show the old name
   practi sub-account list
   practi sub-account create <name> [--cap <bytes>]
   practi sub-account rotate-ak <name>

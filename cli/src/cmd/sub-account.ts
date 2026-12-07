@@ -14,6 +14,7 @@ import {
 } from '../credentials.js';
 import { CliError, EXIT, UsageError, hubFailure } from '../cli/errors.js';
 import { DEFAULT_LOGIN_SCOPES, KNOWN_SCOPES } from '../cli/scopes.js';
+import { HUB_HINTS } from '../cli/hub-hints.js';
 import { hint, printJson } from '../cli/output.js';
 
 export type SubAccountAction = 'list' | 'create' | 'rotate-ak' | 'revoke' | 'set-cap' | 'delete';
@@ -34,13 +35,6 @@ const SET_CAP_USAGE = 'sub-account set-cap <name> <bytes|none>';
 
 /** 子账户自己的身份来调（403 E_SUB_FORBIDDEN）的 hint：切回主账户再跑 */
 const SUB_FORBIDDEN_HINT = 'sub-accounts are managed by the main account — switch with `practi --as <main account> …`';
-
-/** delete 的短信码类错误的专项 hint（key = hub 的 code；429 的两个码不给 hint） */
-const SMS_HINTS: Record<string, string> = {
-  smsCodeInvalid: 'wrong or expired code — run without --code first to send a new one',
-  noVerificationMethod: 'the main account has no phone number to verify by SMS',
-  smsSendFailed: 'the SMS could not be sent — try again',
-};
 
 /** 缺 sub-account:manage（403 E_SCOPE）的 hint：完整的重登命令——当前身份已有的范围全保留，
  *  再补上 sub-account:manage。hubFailure 的自动 hint 不替人加危险范围，所以这里自己拼；
@@ -72,7 +66,8 @@ function parseCapBytes(raw: string, usage: string, label: string): number {
 
 /** sub-account 六个接口的统一出口：带凭据发请求（本地不做范围预检——AK 与 PRACTI_TOKEN
  *  不带范围，判不了，由 hub 的 403 来分），非 2xx 一律 hubFailure。三处专项 hint：
- *  缺 sub-account:manage（E_SCOPE）、子账户身份来调（E_SUB_FORBIDDEN）、delete 的短信码 */
+ *  缺 sub-account:manage（E_SCOPE）、子账户身份来调（E_SUB_FORBIDDEN）、短信码类
+ *  （表在 cli/hub-hints.ts，与 account rename 共用） */
 async function subRequest(
   dataDir: string,
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
@@ -93,7 +88,7 @@ async function subRequest(
         ? manageScopeHint(dataDir)
         : res.status === 403 && code === 'E_SUB_FORBIDDEN'
           ? SUB_FORBIDDEN_HINT
-          : SMS_HINTS[code];
+          : HUB_HINTS[code];
     throw await hubFailure(res, customHint, grantedScopes(dataDir));
   }
   return resBody;

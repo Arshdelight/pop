@@ -186,6 +186,14 @@ npm install -g @arshdelight/practi
                                 调 hub 上没有专门命令的接口；应答体按收到的
                                 原样打印；<path> 必须以 / 开头——凭据只发给
                                 hub，完整网址一律拒绝
+  practi account rename <new-name> [--code <code>]
+                                改自己的账号名（子账户改自己的）；不带 --code 只给主账户
+                                手机发验证码，带 --code 才改名；改名后凭据不失效，旧地址
+                                （旧账号名／实践名）在旧名被别人注册前一直有效（被注册后
+                                会 404——受影响的克隆工作区要重新 clone）；经旧地址克隆
+                                出的文件夹一开始就记新名，改名前建的实践文件夹在下一次
+                                push 或 pull 时自动改记新名（之后输出与请求都用新名）；
+                                在那之前显示类命令仍显示旧名，旧名照常可用
   practi sub-account list
   practi sub-account create <name> [--cap <bytes>]
   practi sub-account rotate-ak <name>

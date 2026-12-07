@@ -228,6 +228,8 @@ export interface MeOpts {
 /**
  * practi me：版本、配置家、这次连的 hub、身份与 hub 应答（全 JSON）。未登录抛
  * NotLoggedInError（冒到最外层：JSON 错误、退出码 2）。/api/auth/me 不是 200 → account: null。
+ * 身份按旧名归档而 hub 报的是新名（2026-12-07 账号名可改）→ stderr 一行提示：令牌照旧
+ * 可用，跑 `practi login` 可按新名重新归档；stdout 形状不变。
  */
 export async function runMe(opts: MeOpts): Promise<number> {
   const dataDir = opts.dataDir ?? defaultDataDir();
@@ -246,6 +248,13 @@ export async function runMe(opts: MeOpts): Promise<number> {
   }
   const scope = id.identity && id.identity.kind === 'oauth' ? id.identity.scope : id.legacy?.scope;
   const scopes = typeof scope === 'string' && scope !== '' ? scope.split(/\s+/).filter((s) => s !== '') : undefined;
+  // 改名后的旧归档：盘上的身份文件还叫旧名，hub 已认新名（改名的机器重装/换机常见）
+  const hubName = account !== null && typeof account.username === 'string' ? account.username.toLowerCase() : null;
+  if (hubName !== null && id.username !== null && hubName !== id.username) {
+    hint(
+      `this identity is filed under the old name "${id.username}" — the hub now calls it "${hubName}"; the token still works, run \`practi login\` to file it under the new name`,
+    );
+  }
   printJson({
     version: CLI_VERSION,
     pop_spec: POP_SPEC_VERSION,

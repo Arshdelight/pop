@@ -65,7 +65,8 @@ this credential has no practice:delete — sign in again with:
 | `version` | `{ "version": "<CLI_VERSION>", "pop_spec": "<POP_SPEC_VERSION>" }` |
 | `login` | `{ username, hub, scopes, identity_file }`。`--no-open` 的 `{ "authorize_url": … }` 走 **stderr**（一行 JSON），stdout 仍然只有结果对象 |
 | `logout` | `{ "logged_out": <账号名 \| null> }` |
-| `me` | `{ version, pop_spec, data_dir, hub, identity: { username, source, kind, scopes? }, account: <GET /api/auth/me 的应答 \| null> }` |
+| `me` | `{ version, pop_spec, data_dir, hub, identity: { username, source, kind, scopes? }, account: <GET /api/auth/me 的应答 \| null> }`。身份按旧名归档而 hub 报的是新名（账号改名后没跑过 `practi login` 的机器）时，stderr 一行提示（令牌仍可用，跑 `practi login` 可按新名重新归档），stdout 形状不变 |
+| `account rename <新名> [--code <验证码>]` | 不带 `--code` 只发验证码（发到主账户手机）：`{ username, sms_required: true, phone }`，退出 0，stderr 一行提示带 `--code` 的重跑命令。带 `--code`：`{ old_username, username, identity_file, identity_migrated }`——成功后盘上旧名的身份文件迁到新名（记录里的 `username` 更新、当前指针跟随、旧文件不留）；盘上没有旧名的身份文件（`PRACTI_TOKEN`、旧单文件凭据）时省略 `identity_file`、`identity_migrated: false`。本地迁移失败（磁盘错误）→ `E_LOCAL`、退出 1，`message` 写明 hub 已改名、本地没挪成与手工修法——不谎报改名失败。`--code` 不是 6 位数字 → `E_USAGE`、退出 64（不发请求）；hub 的 code 原样透传（`smsCodeInvalid`、`accountNameTaken`、`E_DELETION_SCHEDULED`、`accountNameChangeLimit`、`noVerificationMethod`、`smsSendFailed` …，退出码照 401→2、403→3、其余 1），短信码与改名类错误各带专项 hint（表在 `cli/src/cli/hub-hints.ts`，与 sub-account delete 共用） |
 | `remote` | 退役存根：`{ "deprecated": true, "command": "remote", "hub", "use": "PRACTI_HUB_URL" }`，退出 0 |
 
 ### 本地命令
@@ -105,9 +106,9 @@ this credential has no practice:delete — sign in again with:
 
 | 命令 | 成功时的输出 |
 |---|---|
-| `push` | `{ "practice": "<owner>/<name>", "branch", "created": boolean, "action": "up-to-date" \| "pushed" \| "forced", "revisions": <这次推上去的条数>, "head": "<全哈希>", "seq", "dropped"?, "blobs_uploaded"?, "warnings"? }`。`seq` 是推上去之后本地的头版本号（`up-to-date` 时就是当前头）；`dropped` 只在 `forced` 时带（可以是 0）；`blobs_uploaded` 只在大于 0 时带 |
-| `pull` | `{ "practice", "branch", "action": "up-to-date" \| "pulled", "documents": <条数>, "revisions": <条数>, "head": "<全哈希>" \| null, "warnings"? }` |
-| `clone` | `{ "practice": "<owner>/<name>", "path": "<目录>", "visibility", "branch", "revisions": <条数>, "head": "<全哈希>" \| null, "missing"?: <条数> }`。`practice` 取 hub 视图里的 `ref`（匿名实例是三段 `anonymous/<名>/<序号>`）；空实例的 `head` 是 `null`。有修订拉不下来时抛 `E_CLONE_INCOMPLETE`，`message` 里写明目录与条数 |
+| `push` | `{ "practice": "<owner>/<name>", "branch", "created": boolean, "action": "up-to-date" \| "pushed" \| "forced", "revisions": <这次推上去的条数>, "head": "<全哈希>", "seq", "dropped"?, "blobs_uploaded"?, "warnings"? }`。`seq` 是推上去之后本地的头版本号（`up-to-date` 时就是当前头）；`dropped` 只在 `forced` 时带（可以是 0）；`blobs_uploaded` 只在大于 0 时带。改名自愈（2026-12-07）：本地链文件记的 `owner` 与视图应答 `owner.account`（hub 现用账号名；anonymous 不算）不同时，取视图后链文件改记新名并落盘，stderr 一行 `this account was renamed on the hub (<旧名> → <新名>); the practice folder now records the new owner`——结果对象的 `practice` 与这次 push 余下的请求路径都用新名；名字只差大小写、视图没给 `owner.account`、账号是 anonymous、本地 `owner` 为空（首推）时不动 |
+| `pull` | `{ "practice", "branch", "action": "up-to-date" \| "pulled", "documents": <条数>, "revisions": <条数>, "head": "<全哈希>" \| null, "warnings"? }`。改名自愈同 `push`：取视图后判断，改记新名并落盘（这次没有新修订也生效），stderr 同款提示；结果对象的 `practice` 与后续修订拉取路径都用新名 |
+| `clone` | `{ "practice": "<owner>/<name>", "path": "<目录>", "visibility", "branch", "revisions": <条数>, "head": "<全哈希>" \| null, "missing"?: <条数> }`。`practice` 取 hub 视图里的 `ref`（匿名实例是三段 `anonymous/<名>/<序号>`）；空实例的 `head` 是 `null`。有修订拉不下来时抛 `E_CLONE_INCOMPLETE`，`message` 里写明目录与条数。改名自愈（2026-12-07）：命令行写的 owner 与视图应答 `owner.account`（hub 现用账号名）不同时，新链文件直接记现用名（克隆出的提交说明与后续修订拉取也用新名；匿名坐标不动），stderr 一行 `this account was renamed on the hub (<旧名> → <新名>); the clone records the new owner` |
 | `set` | 最后一次 `PATCH` 的 hub 应答原样。第一步（关镜像）成功、第二步失败时，错误对象的 `hint` 写明“它已经不在镜像了” |
 | `fork` | hub 应答原样；`--clone` 时多一个 `"clone": { "path", "branch", "head", "revisions" }`；镜像相关的后果提示进 `"warnings"` |
 | `delete` | hub 应答原样；`--local` 时多一个 `"local_removed": "<目录>"`。没带 `--yes` → `E_USAGE`、退出 64，`message` 是“permanently deletes …”，`usage` 是 `practi delete <owner>/<name> --yes`。`--dry-run` 时 `{ dry_run: true, would_delete: "<owner>/<name>", local_would_be_removed?: "<目录>" }`（不连 hub、退出 0，带不带 `--yes` 都一样） |

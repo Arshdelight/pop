@@ -650,6 +650,43 @@ describe('clone：全链落实例文件夹', () => {
     }
   });
 
+  it('带子步骤的实践：克隆出的工作文件子节点是展开的（有正文），克隆完直接 pull 不算脏', async () => {
+    // 2026-12-07 修：检出头曾拿拉对象之前加载的池导出子树，子节点查不到，工作文件里只剩哈希引用
+    const home = await hubHome();
+    const parent = tempDataDir();
+    const tree = {
+      type: 'practice',
+      name: 'Tree doc',
+      description: '带两个子步骤',
+      content: '正文。',
+      op: 'seq',
+      children: [
+        { type: 'action', name: '第一步', description: '准备', content: '准备材料。' },
+        { type: 'action', name: '第二步', description: '执行', content: '动手执行。' },
+      ],
+    };
+    const root = parseDocument(tree).rootHash;
+    mock.remoteDocs.set(root, tree);
+    mock.mainChain = [{ seq: 1, root_hash: root, parent_hash: null }];
+    try {
+      const out = await runIn(parent, home, ['clone', 'tester/tree-practice']);
+      expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+      const repo = path.join(parent, 'tree-practice');
+      const working = JSON.parse(fs.readFileSync(workingFile(repo), 'utf8')) as {
+        children: { name?: string; content?: string }[];
+      };
+      expect(working.children.map((c) => c.name)).toEqual(['第一步', '第二步']);
+      expect(working.children.every((c) => typeof c.content === 'string' && c.content !== '')).toBe(true);
+      // 克隆完没改过：pull 不报“未提交改动”
+      const pull = await runIn(repo, home, ['pull']);
+      expect(pull.code, `stdout=${pull.stdout} stderr=${pull.stderr}`).toBe(0);
+      expect(json(pull.stdout)).toMatchObject({ action: 'up-to-date', revisions: 0, head: root });
+    } finally {
+      mock.mainChain = [];
+      mock.remoteDocs.delete(root);
+    }
+  });
+
   it('有修订拉不下来 → E_CLONE_INCOMPLETE 退出 1（4b-3 新增用例）', async () => {
     const home = await hubHome();
     const parent = tempDataDir();

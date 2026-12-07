@@ -5,6 +5,8 @@ export interface InstanceChainView {
   name: string;
   /** 引用串：实名 `<owner>/<name>`、匿名 `anonymous/<name>/<seq>`（行缺失时回落地址段） */
   ref: string;
+  /** 实例主的现用账号名（匿名实例是 "anonymous"；旧版 hub 不给这个键时缺省——pull 的改名自愈用） */
+  owner?: { account: string };
   visibility: string;
   branch: string;
   /** 当前支 tip（null=尚无版本） */
@@ -30,6 +32,7 @@ export async function fetchInstanceChain(
   const body = (await res.json().catch(() => ({}))) as {
     name?: string;
     ref?: string;
+    owner?: { account?: unknown };
     visibility?: string;
     branch?: string;
     branch_head_hash?: string | null;
@@ -44,9 +47,11 @@ export async function fetchInstanceChain(
     throw new HubApiError(res.status, typeof body.code === 'string' && body.code !== '' ? body.code : null, hubErrorMessage(res.status, body), grantedScopes(dataDir));
   }
   const viewName = body.name ?? name;
+  const ownerAccount = typeof body.owner?.account === 'string' && body.owner.account !== '' ? body.owner.account : null;
   return {
     name: viewName,
     ref: typeof body.ref === 'string' && body.ref !== '' ? body.ref : hubRefPath(owner, viewName, seq),
+    ...(ownerAccount !== null ? { owner: { account: ownerAccount } } : {}),
     visibility: body.visibility ?? 'PRIVATE',
     branch: body.branch ?? branch ?? 'main',
     head: typeof body.branch_head_hash === 'string' ? body.branch_head_hash : null,
