@@ -275,7 +275,7 @@ When a practice is read, steps / attachments / flow / **declared inputs & output
 
 ## 9. Transport (POP-over-HTTP)
 
-Contract for hub implementations. The reference hub is Practihub; the `practi` CLI in this repo speaks this transport. Paths below are logical; a hub may prefix them (Practihub serves them under `/api/v1`). Public reads are anonymous; writes and private reads require authentication — the mechanism and its scopes are hub policy, not part of the protocol. A hub hosts **practice instances** — single-owner repositories whose evolution is a repository-layer commit chain (§9.1); documents themselves stay pure snapshots (§1 rule 5).
+Contract for hub implementations. The reference hub is PractiHub; the `practi` CLI in this repo speaks this transport. Paths below are logical; a hub may prefix them (PractiHub serves them under `/api/v1`). Public reads are anonymous; writes and private reads require authentication — the mechanism and its scopes are hub policy, not part of the protocol. A hub hosts **practice instances** — single-owner repositories whose evolution is a repository-layer commit chain (§9.1); documents themselves stay pure snapshots (§1 rule 5).
 
 | Operation | Semantics |
 |---|---|
@@ -297,7 +297,7 @@ Transport adds, beyond §4.1:
 
 ### 9.1 Repository semantics (hub recommendations)
 
-Content addressing fixes *what* a document is; a hub additionally decides *who owns it* and *how long it lives*. The protocol does not mandate a layout, but every hosted hub should implement the following — it is what Practihub does, and it keeps hubs interoperable on identity while leaving policy to each hub:
+Content addressing fixes *what* a document is; a hub additionally decides *who owns it* and *how long it lives*. The protocol does not mandate a layout, but every hosted hub should implement the following — it is what PractiHub does, and it keeps hubs interoperable on identity while leaving policy to each hub:
 
 - **One copy per hash.** Storage is content-addressed: identical content (same root_hash) is stored once. A repeated store of the same root_hash is idempotent — it returns the existing record and never creates a second copy. Authorship plays no role in storage; it is carried by instances (below).
 - **Instances are single-owner repositories.** A practice instance is one user's repository for one practice lineage: it owns a commit chain (§1 rule 5), and its branches are pointers into that chain. The owner controls the instance's branches and history; accounts, authentication and transfer are hub policy.
