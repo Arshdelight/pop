@@ -194,6 +194,17 @@ npm install -g @arshdelight/practi
                                 出的文件夹一开始就记新名，改名前建的实践文件夹在下一次
                                 push 或 pull 时自动改记新名（之后输出与请求都用新名）；
                                 在那之前显示类命令仍显示旧名，旧名照常可用
+  practi account set [--bio <text>] [--display-name <name>]
+                                改当前身份的账号资料——简介（≤100 字符）与显示名
+                                （≤30 字符：中文／字母／数字／下划线）；两个至少给一个，
+                                空串＝清空该项（需要 profile:write 范围；AK 自带全部
+                                权限）
+  practi account avatar <file>  给当前身份传头像（png / jpeg / webp / gif，≤5MB）——
+                                hub 会裁成方形并机审（需要 profile:write）
+  practi account list           列出本机已存的身份（accounts/），标出当前那个——
+                                纯本地，未登录也能跑
+  practi account use <name>     把一份已存身份设为当前（之后不带 --as 的命令都以它
+                                执行）；名字不分大小写
   practi sub-account list
   practi sub-account create <name> [--cap <bytes>]
   practi sub-account rotate-ak <name>

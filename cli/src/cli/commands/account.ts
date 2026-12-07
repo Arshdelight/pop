@@ -1,6 +1,6 @@
 import { runLogin, runLogout, runMe } from '../../cmd/login.js';
 import { runApi } from '../../cmd/api.js';
-import { runAccountRename } from '../../cmd/account.js';
+import { runAccountAvatar, runAccountList, runAccountRename, runAccountSet, runAccountUse } from '../../cmd/account.js';
 import { runSubAccount, type SubAccountAction } from '../../cmd/sub-account.js';
 import { runRemote } from '../../cmd/remote.js';
 import { str, type CommandArgs, type CommandSpec } from '../command.js';
@@ -95,8 +95,8 @@ export const accountCommands: CommandSpec[] = [
   },
   {
     name: 'account',
-    usage: ['account rename <new-name> [--code <code>]'],
-    summary: 'rename the signed-in account — credentials keep working, old addresses keep resolving',
+    usage: ['account <rename|set|avatar|list|use>'],
+    summary: 'rename the signed-in account, edit its profile and avatar, switch stored identities',
     subcommands: [
       {
         name: 'rename',
@@ -115,6 +115,58 @@ export const accountCommands: CommandSpec[] = [
             dataDir: str(args.values['data-dir']),
             positional: args.positionals,
             code: args.values.code as string | undefined,
+          }),
+      },
+      {
+        name: 'set',
+        usage: ['account set [--bio <text>] [--display-name <name>]'],
+        summary: "edit the signed-in account's profile — bio and display name (the hub's profileUsername, not the login name)",
+        notes: [
+          'give at least one of --bio / --display-name; an empty string clears the field.',
+          "limits are the hub web app's: bio up to 100 characters; display name up to 30 — Chinese characters, letters, digits and \"_\".",
+          'needs the profile:write scope (an access key carries all scopes).',
+        ],
+        options: {
+          bio: { type: 'string' as const },
+          'display-name': { type: 'string' as const },
+        },
+        optionNotes: {
+          bio: 'the profile bio, up to 100 characters; "" clears it',
+          'display-name': 'the display name, up to 30 characters; "" clears it',
+        },
+        run: (args) =>
+          runAccountSet({
+            dataDir: str(args.values['data-dir']),
+            bio: args.values.bio as string | undefined,
+            displayName: args.values['display-name'] as string | undefined,
+          }),
+      },
+      {
+        name: 'avatar',
+        usage: ['account avatar <file>'],
+        summary: 'upload a profile picture (png, jpeg, webp or gif, up to 5 MB); the hub crops it to a square and reviews it',
+        positionals: { min: 1, max: 1 },
+        run: (args) =>
+          runAccountAvatar({
+            dataDir: str(args.values['data-dir']),
+            positional: args.positionals,
+          }),
+      },
+      {
+        name: 'list',
+        usage: ['account list'],
+        summary: 'the identities stored on this machine, with the current one marked',
+        run: (args) => runAccountList({ dataDir: str(args.values['data-dir']) }),
+      },
+      {
+        name: 'use',
+        usage: ['account use <name>'],
+        summary: 'make a stored identity the current one (later commands run as it unless --as)',
+        positionals: { min: 1, max: 1 },
+        run: (args) =>
+          runAccountUse({
+            dataDir: str(args.values['data-dir']),
+            positional: args.positionals,
           }),
       },
     ],

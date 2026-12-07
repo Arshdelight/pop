@@ -209,6 +209,22 @@ anywhere
                                 rename heal on their next push or pull — they then
                                 record the new name, and outputs and requests use it;
                                 until then display commands still show the old name
+  practi account set [--bio <text>] [--display-name <name>]
+                                edit the signed-in account's profile — bio (up to 100
+                                characters) and display name (up to 30: Chinese
+                                characters, letters, digits, "_"); give at least one,
+                                an empty string clears the field (needs the
+                                profile:write scope; an access key carries all scopes)
+  practi account avatar <file>  upload a profile picture (png, jpeg, webp or gif,
+                                up to 5 MB) for the signed-in account — the hub
+                                crops it to a square and reviews it (needs
+                                profile:write)
+  practi account list           the identities stored on this machine (accounts/),
+                                with the current one marked — pure local, works
+                                without a login
+  practi account use <name>     make a stored identity the current one (later
+                                commands run as it unless --as); the name is
+                                case-insensitive
   practi sub-account list
   practi sub-account create <name> [--cap <bytes>]
   practi sub-account rotate-ak <name>
