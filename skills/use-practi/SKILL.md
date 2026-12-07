@@ -325,9 +325,25 @@ practi account rename <new-name> [--code <code>]
                                           # then record the new name (outputs and requests
                                           # use it); until then display commands still show
                                           # the old name
+practi account list                       # the identities stored on this machine, with
+                                          # the current one marked (pure local, works
+                                          # signed out)
+practi account use <name>                 # make a stored identity the current one
+                                          # (later commands run as it unless --as; the
+                                          # name is case-insensitive) — the way back to
+                                          # the main account after `sub-account create`
+practi account set [--bio <text>] [--display-name <name>]
+                                          # edit this identity's profile: bio (≤100 chars)
+                                          # and display name (≤30; "" clears a field;
+                                          # needs profile:write)
+practi account avatar <file>              # upload this identity's profile picture
+                                          # (png, jpeg, webp or gif, up to 5 MB); the hub
+                                          # crops it to a square and reviews it
 ```
 
 Credentials are stored **per account**: `accounts/<name>.json` in the config home, `accounts/current.json` marks the current one. `practi --as <account> <command>` uses another stored identity for one command (`PRACTI_TOKEN` overrides everything; an access key from `sub-account create` is a third kind of identity — it never refreshes). When several identities exist and none is current, the error object lists the stored accounts and `hint` says `practi --as <account> <command>`.
+
+Accounts carry a profile on the hub (display name, bio, avatar) — `practi account set` and `practi account avatar` edit the current identity's own profile, so a sub-account changes its display name, bio and avatar from the CLI without a browser (needs `profile:write`, which an access key carries).
 
 Eight scopes exist: `practice:read`, `practice:write`, `practice:delete` (**dangerous** — deleting instances), `notification:read`, `ticket:read`, `ticket:write`, `profile:write`, `sub-account:manage` (**dangerous** — managing sub-accounts). The two dangerous ones are never granted by default; ask for them explicitly:
 
@@ -451,7 +467,7 @@ practi sub-account create my-agent
 practi --as my-agent push
 ```
 
-`sub-account create` prints the access key **once** (it is already stored in the identity file it just wrote, which becomes the current identity) — the result object carries `username`, `ak`, `identity_file`, `current: true`. Run later commands as the sub-account with `--as my-agent` or `PRACTI_TOKEN`. All six subcommands need the `sub-account:manage` scope (without it the hub answers `403 E_SCOPE` with the full re-login command in `hint`; a sub-account's own identity calling them gets `403 E_SUB_FORBIDDEN` — switch back with `--as <main account>`).
+`sub-account create` prints the access key **once** (it is already stored in the identity file it just wrote, which becomes the current identity) — the result object carries `username`, `ak`, `identity_file`, `current: true`. Run later commands as the sub-account with `--as my-agent` or `PRACTI_TOKEN`. All six subcommands need the `sub-account:manage` scope (without it the hub answers `403 E_SCOPE` with the full re-login command in `hint`; a sub-account's own identity calling them gets `403 E_SUB_FORBIDDEN` — switch back with `--as <main account>`). `practi account list` shows the identities stored on the machine with the current one marked, and `practi account use <name>` switches the current one (the name is case-insensitive) — the way back to the main account after `sub-account create` made the sub-account current.
 
 ```bash
 practi sub-account list                    # all sub-accounts, with key prefixes and caps
