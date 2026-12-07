@@ -161,9 +161,12 @@ export async function cloneRepo(opts: CloneOpts): Promise<CloneResult> {
   saveChain(repo);
   const head = chainHead(chain);
   if (head !== null) {
-    const node = loadWorkspace(poolDir).nodes.get(head);
+    // 检出头必须用同步之后的池：上面那个 ws 是拉对象之前加载的，拿它导出子树时子节点查不到，
+    // 工作文件里就只剩哈希引用（读不到正文；pull 的脏检查解不开引用，一克隆完就报“未提交改动”）
+    const checked = loadWorkspace(poolDir);
+    const node = checked.nodes.get(head);
     if (node) {
-      fs.writeFileSync(repo.filePath, JSON.stringify(exportSubtree(node, ws.nodes), null, 2) + '\n', 'utf8');
+      fs.writeFileSync(repo.filePath, JSON.stringify(exportSubtree(node, checked.nodes), null, 2) + '\n', 'utf8');
     }
   }
 
