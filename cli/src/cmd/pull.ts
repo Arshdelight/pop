@@ -4,7 +4,7 @@ import { fetchRemoteDoc } from '../client.js';
 import { fetchInstanceChain } from '../sync.js';
 import { CliError, EXIT } from '../cli/errors.js';
 import { printJson } from '../cli/output.js';
-import { dirtyGuardMessage, isDirty, openPool, resolveRepo, saveChain, writeWorkingFile } from '../practice.js';
+import { dirtyGuardMessage, healRenamedOwner, isDirty, openPool, resolveRepo, saveChain, writeWorkingFile } from '../practice.js';
 import { shortHash } from '../render.js';
 
 export interface PullOpts {
@@ -32,13 +32,16 @@ export async function runPull(opts: PullOpts): Promise<number> {
   if (chain.owner === null) {
     throw new CliError('E_LOCAL', `practice "${chain.name}" has never been pushed — nothing to pull from`, EXIT.FAILED);
   }
-  const practice = `${chain.owner}/${chain.name}`;
   if (isDirty(repo)) {
     throw new CliError('E_LOCAL', dirtyGuardMessage(repo), EXIT.FAILED);
   }
   openPool(repo); // 池标记就绪检查（practice.yaml/nodes 缺失即在此报）
 
   const view = await fetchInstanceChain(dataDir, remote, chain.owner, chain.name, chain.seq, chain.current);
+  // 改名自愈：视图应答的现用账号名 ≠ 本地记录（账号在别处改过名）→ 链文件改记新名
+  // （healRenamedOwner 内落盘，这次没有新修订也生效），之后的拉取与结果地址都用新名
+  healRenamedOwner(repo, view);
+  const practice = `${chain.owner}/${chain.name}`;
 
   // 补齐：hub 链上本地缺的对象与链条目
   const knownRoots = new Set(chain.commits.map((c) => c.root));

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createFromDoc, initWorkspace, loadWorkspace, parseDocument, exportSubtree, type Workspace } from '@arshdelight/pop-sdk';
 import { CliError, EXIT } from './cli/errors.js';
+import { hint } from './cli/output.js';
 
 /**
  * 实例 = 自包含文件夹（2026-10-20 文件夹式终稿，类 .git）：
@@ -121,6 +122,34 @@ export function loadChain(file: string): ChainFile | null {
 export function saveChain(repo: Repo): void {
   fs.mkdirSync(path.dirname(repo.chainPath), { recursive: true });
   fs.writeFileSync(repo.chainPath, JSON.stringify(repo.chain, null, 2) + '\n', 'utf8');
+}
+
+/**
+ * 改名自愈（2026-12-07 账号名可改，push 与 pull 共用）：hub 实例视图应答里的现用账号名
+ * （owner.account）与本地链文件记的 owner 不同（账号在别处改过名）→ 链文件改记新名并落盘，
+ * stderr 一行提示。一律小写比较（只大小写不同的名字视为同名，不动）；视图没有
+ * owner.account、account 是 anonymous（匿名实例）、本地 owner 为空（首推前）时也不动。
+ * 返回是否改过。
+ */
+export function healRenamedOwner(repo: Repo, view: { owner?: unknown }): boolean {
+  const account =
+    typeof view.owner === 'object' && view.owner !== null
+      ? (view.owner as Record<string, unknown>).account
+      : undefined;
+  if (
+    repo.chain.owner === null ||
+    typeof account !== 'string' ||
+    account === '' ||
+    account.toLowerCase() === 'anonymous' ||
+    account.toLowerCase() === repo.chain.owner.toLowerCase()
+  ) {
+    return false;
+  }
+  const old = repo.chain.owner;
+  repo.chain.owner = account;
+  saveChain(repo);
+  hint(`this account was renamed on the hub (${old} → ${account}); the practice folder now records the new owner`);
+  return true;
 }
 
 /** 当前支头（空仓库=null） */

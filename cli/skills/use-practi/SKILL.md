@@ -318,7 +318,13 @@ practi account rename <new-name> [--code <code>]
                                           # sends an SMS code to the main account's phone;
                                           # credentials keep working, and old addresses (old
                                           # account / practice names) resolve until someone
-                                          # registers the old name (then 404 — re-clone)
+                                          # registers the old name (then 404 — re-clone);
+                                          # a clone of an old address records the new name
+                                          # from the start, and folders created before the
+                                          # rename heal on their next push or pull — they
+                                          # then record the new name (outputs and requests
+                                          # use it); until then display commands still show
+                                          # the old name
 ```
 
 Credentials are stored **per account**: `accounts/<name>.json` in the config home, `accounts/current.json` marks the current one. `practi --as <account> <command>` uses another stored identity for one command (`PRACTI_TOKEN` overrides everything; an access key from `sub-account create` is a third kind of identity — it never refreshes). When several identities exist and none is current, the error object lists the stored accounts and `hint` says `practi --as <account> <command>`.

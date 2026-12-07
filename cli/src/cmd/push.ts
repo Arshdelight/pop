@@ -8,6 +8,7 @@ import { mirrorStoppedNote } from './fork.js';
 import { shortHash } from '../render.js';
 import {
   chainHead,
+  healRenamedOwner,
   openPool,
   resolveRepo,
   saveChain,
@@ -167,9 +168,10 @@ export async function pushRepo(
     saveChain(repo);
     hint(`invisible to others — request publication with: practi visibility ${owner}/${repo.chain.name} public`);
   }
-  const { owner: bindOwner, name } = repo.chain;
-  const address = `${bindOwner}/${name}`;
-  const base = `/api/v1/instances/${hubRefPath(bindOwner ?? '', name)}`;
+  const { name } = repo.chain;
+  // 首推分支后 owner 必已就位（ensureHubInstance 失败即 throw）——地址直接取链
+  let address = `${repo.chain.owner}/${name}`;
+  let base = `/api/v1/instances/${hubRefPath(repo.chain.owner ?? '', name)}`;
   const branch = repo.chain.current;
   const head = chainHead(repo.chain);
   // 结果对象里的 head/seq：链上查得到就带（全部成功路径都查得到）
@@ -191,6 +193,12 @@ export async function pushRepo(
     view = (await viewRes.json().catch(() => ({}))) as Record<string, unknown>;
   }
   if (!viewRes.ok) throw await hubFailure(viewRes, undefined, grantedScopes(opts.dataDir));
+  // 改名自愈：视图应答的现用账号名 ≠ 本地记录（账号在别处改过名）→ 链文件改记新名，
+  // 这次 push 余下的地址（POST 路径、结果对象的 practice）都用新名
+  if (healRenamedOwner(repo, view)) {
+    address = `${repo.chain.owner}/${name}`;
+    base = `/api/v1/instances/${hubRefPath(repo.chain.owner ?? '', name)}`;
+  }
   const hubHead = typeof view.branch_head_hash === 'string' ? view.branch_head_hash : null;
 
   if (hubHead === head) {

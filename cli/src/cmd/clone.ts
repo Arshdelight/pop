@@ -94,7 +94,7 @@ export async function cloneRepo(opts: CloneOpts): Promise<CloneResult> {
 
   // 先问 hub、后建目录：实例不存在时不留空文件夹（`clone <name>` 靠名字猜时常见的失败路径）
   // 只给 <name>：owner 段 = 当前登录账号（auth username）
-  const owner = parsed.owner ?? (await fetchMyUsername(dataDir, remote));
+  let owner = parsed.owner ?? (await fetchMyUsername(dataDir, remote));
   let view: InstanceChainView;
   try {
     view = await fetchInstanceChain(dataDir, remote, owner, name, seq, branch);
@@ -109,6 +109,17 @@ export async function cloneRepo(opts: CloneOpts): Promise<CloneResult> {
       e instanceof CliError ? e.status : undefined,
       `looked under your account (${owner}/${name}); another owner's practice needs \`practi clone <owner>/<name>\``,
     );
+  }
+  // 改名自愈（2026-12-07 账号名可改）：旧地址照常解析，视图应答 owner.account 是现用
+  // 账号名——与命令行写的不一样时，这次克隆直接记现用名（链文件、克隆出的提交说明与
+  // 后续修订拉取都用新名），stderr 一行提示；匿名坐标（account 是 anonymous）与旧版
+  // hub 不给这个键的不动
+  const account = view.owner?.account;
+  if (typeof account === 'string' && account !== '' && account.toLowerCase() !== 'anonymous') {
+    if (account.toLowerCase() !== owner.toLowerCase()) {
+      hint(`this account was renamed on the hub (${owner} → ${account}); the clone records the new owner`);
+    }
+    owner = account;
   }
   const poolDir = path.join(dir, '.practi');
   fs.mkdirSync(poolDir, { recursive: true });
