@@ -313,6 +313,12 @@ practi login                              # OAuth sign-in (browser consent); ask
                                           # stdout still only carries the result object
 practi me                                 # version, config home, hub, current identity
 practi logout                             # revoke + drop one identity (--as picks another)
+practi account rename <new-name> [--code <code>]
+                                          # rename your own account; without --code it only
+                                          # sends an SMS code to the main account's phone;
+                                          # credentials keep working, and old addresses (old
+                                          # account / practice names) resolve until someone
+                                          # registers the old name (then 404 — re-clone)
 ```
 
 Credentials are stored **per account**: `accounts/<name>.json` in the config home, `accounts/current.json` marks the current one. `practi --as <account> <command>` uses another stored identity for one command (`PRACTI_TOKEN` overrides everything; an access key from `sub-account create` is a third kind of identity — it never refreshes). When several identities exist and none is current, the error object lists the stored accounts and `hint` says `practi --as <account> <command>`.

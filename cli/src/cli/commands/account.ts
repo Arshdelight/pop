@@ -1,5 +1,6 @@
 import { runLogin, runLogout, runMe } from '../../cmd/login.js';
 import { runApi } from '../../cmd/api.js';
+import { runAccountRename } from '../../cmd/account.js';
 import { runSubAccount, type SubAccountAction } from '../../cmd/sub-account.js';
 import { runRemote } from '../../cmd/remote.js';
 import { str, type CommandArgs, type CommandSpec } from '../command.js';
@@ -91,6 +92,32 @@ export const accountCommands: CommandSpec[] = [
     summary: 'retired stub — practi connects to practihub only; prints where it points',
     notes: ['`remote set`/`remove` no longer configure anything; local testing uses PRACTI_HUB_URL.'],
     run: () => runRemote(),
+  },
+  {
+    name: 'account',
+    usage: ['account rename <new-name> [--code <code>]'],
+    summary: 'rename the signed-in account — credentials keep working, old addresses keep resolving',
+    subcommands: [
+      {
+        name: 'rename',
+        usage: ['account rename <new-name> [--code <code>]'],
+        summary:
+          "rename your own account (a sub-account renames itself); without --code it only sends an SMS code to the main account's phone, with --code it renames",
+        notes: [
+          'the code is sent to the main account\'s phone and is valid for 5 minutes; rerun with --code <code> to rename.',
+          'credentials keep working after the rename; old addresses (old account name / practice names) keep resolving until someone else registers the old name.',
+        ],
+        options: { code: { type: 'string' as const } },
+        optionNotes: { code: 'the 6-digit code from the SMS' },
+        positionals: { min: 1, max: 1 },
+        run: (args) =>
+          runAccountRename({
+            dataDir: str(args.values['data-dir']),
+            positional: args.positionals,
+            code: args.values.code as string | undefined,
+          }),
+      },
+    ],
   },
   {
     name: 'sub-account',

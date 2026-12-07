@@ -65,7 +65,8 @@ this credential has no practice:delete — sign in again with:
 | `version` | `{ "version": "<CLI_VERSION>", "pop_spec": "<POP_SPEC_VERSION>" }` |
 | `login` | `{ username, hub, scopes, identity_file }`。`--no-open` 的 `{ "authorize_url": … }` 走 **stderr**（一行 JSON），stdout 仍然只有结果对象 |
 | `logout` | `{ "logged_out": <账号名 \| null> }` |
-| `me` | `{ version, pop_spec, data_dir, hub, identity: { username, source, kind, scopes? }, account: <GET /api/auth/me 的应答 \| null> }` |
+| `me` | `{ version, pop_spec, data_dir, hub, identity: { username, source, kind, scopes? }, account: <GET /api/auth/me 的应答 \| null> }`。身份按旧名归档而 hub 报的是新名（账号改名后没跑过 `practi login` 的机器）时，stderr 一行提示（令牌仍可用，跑 `practi login` 可按新名重新归档），stdout 形状不变 |
+| `account rename <新名> [--code <验证码>]` | 不带 `--code` 只发验证码（发到主账户手机）：`{ username, sms_required: true, phone }`，退出 0，stderr 一行提示带 `--code` 的重跑命令。带 `--code`：`{ old_username, username, identity_file, identity_migrated }`——成功后盘上旧名的身份文件迁到新名（记录里的 `username` 更新、当前指针跟随、旧文件不留）；盘上没有旧名的身份文件（`PRACTI_TOKEN`、旧单文件凭据）时省略 `identity_file`、`identity_migrated: false`。本地迁移失败（磁盘错误）→ `E_LOCAL`、退出 1，`message` 写明 hub 已改名、本地没挪成与手工修法——不谎报改名失败。`--code` 不是 6 位数字 → `E_USAGE`、退出 64（不发请求）；hub 的 code 原样透传（`smsCodeInvalid`、`accountNameTaken`、`E_DELETION_SCHEDULED`、`accountNameChangeLimit`、`noVerificationMethod`、`smsSendFailed` …，退出码照 401→2、403→3、其余 1），短信码与改名类错误各带专项 hint（表在 `cli/src/cli/hub-hints.ts`，与 sub-account delete 共用） |
 | `remote` | 退役存根：`{ "deprecated": true, "command": "remote", "hub", "use": "PRACTI_HUB_URL" }`，退出 0 |
 
 ### 本地命令

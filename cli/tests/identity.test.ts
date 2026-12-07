@@ -10,6 +10,7 @@ import {
   identityFilePath,
   listIdentityNames,
   loadIdentity,
+  renameIdentity,
   saveIdentity,
   setCurrentIdentity,
   type Identity,
@@ -217,6 +218,41 @@ describe('saveIdentity / deleteIdentity / 指针', () => {
     deleteIdentity(dir, 'bea'); // 一个不剩 → 清空
     expect(currentIdentityName(dir)).toBeNull();
     expect(listIdentityNames(dir)).toEqual([]);
+  });
+});
+
+describe('renameIdentity（账号改名后的本地迁移，直接调函数）', () => {
+  it('文件改名、记录里的 username 更新、旧文件不留', () => {
+    const dir = freshDir();
+    saveIdentity(dir, oauthIdentity(DEFAULT_HUB, { username: 'liz' }));
+    expect(renameIdentity(dir, 'liz', 'liz2')).toBe(true);
+    expect(fs.existsSync(path.join(dir, 'accounts', 'liz.json'))).toBe(false);
+    expect(loadIdentity(dir, 'liz')).toBeNull();
+    const moved = loadIdentity(dir, 'liz2');
+    expect(moved).toMatchObject({ kind: 'oauth', username: 'liz2', refresh_token: 'refresh-1' });
+    expect(listIdentityNames(dir)).toEqual(['liz2']);
+  });
+
+  it('指针指向旧名 → 跟到新名；指向别的身份 → 不动', () => {
+    const dir = freshDir();
+    saveIdentity(dir, oauthIdentity(DEFAULT_HUB, { username: 'liz' }));
+    saveIdentity(dir, oauthIdentity(DEFAULT_HUB, { username: 'amy', client_id: 'c-2' }));
+
+    setCurrentIdentity(dir, 'amy');
+    renameIdentity(dir, 'liz', 'liz2');
+    expect(currentIdentityName(dir)).toBe('amy'); // 指针不指旧名 → 不动
+
+    setCurrentIdentity(dir, 'liz2');
+    renameIdentity(dir, 'liz2', 'liz3');
+    expect(currentIdentityName(dir)).toBe('liz3'); // 指针指旧名 → 跟过去
+  });
+
+  it('盘上没有旧名的身份文件 → 返回 false，什么都不动', () => {
+    const dir = freshDir();
+    saveIdentity(dir, oauthIdentity(DEFAULT_HUB, { username: 'amy' }));
+    expect(renameIdentity(dir, 'ghost', 'ghost2')).toBe(false);
+    expect(listIdentityNames(dir)).toEqual(['amy']);
+    expect(currentIdentityName(dir)).toBe('amy');
   });
 });
 
