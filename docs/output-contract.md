@@ -117,7 +117,7 @@ this credential has no practice:delete — sign in again with:
 | `fork` | hub 应答原样；`--clone` 时多一个 `"clone": { "path", "branch", "head", "revisions" }`；镜像相关的后果提示进 `"warnings"` |
 | `delete` | hub 应答原样；`--local` 时多一个 `"local_removed": "<目录>"`。没带 `--yes` → `E_USAGE`、退出 64，`message` 是“permanently deletes …”，`usage` 是 `practi delete <owner>/<name> --yes`。`--dry-run` 时 `{ dry_run: true, would_delete: "<owner>/<name>", local_would_be_removed?: "<目录>" }`（不连 hub、退出 0，带不带 `--yes` 都一样） |
 | `visibility` / `source` / `notifications` / `appeal submit` / `appeal list` | 现状 |
-| `ls` / `search --remote` | 现状。`ls --remote <owner>` 的账号不存在 → `E_NOT_FOUND`（`message` 用 `no account named …`） |
+| `ls` / `search --remote` | `ls --remote`（我的）：`[{ owner, name, ref, visibility, title, description, revisions, fork, forked_from, mirror, updated }]`（hub 的 owner 视角恒给三键；极老 hub 缺键时三键不写）。`ls --remote <owner>`：`[{ owner, name, title, description, updated }]`，hub 给了 `is_fork`（新版）时每行再加 `fork`、`forked_from`（`{ owner, name, ref }` 或 null）、`mirror`（`fork` 为 false 也写；旧版 hub 不返回就不写这三个键）。`search --remote`：`{ query, mode, results, public_total }`；mine 行＝`ls --remote` 行加 `mine: true`，公开行＝`ls --remote <owner>` 行加 `mine: false`。`ls --remote <owner>` 的账号不存在 → `E_NOT_FOUND`（`message` 用 `no account named …`） |
 | `collection ls` / `collection show` | 现状 |
 | `collection new` / `set` / `add` / `remove` | hub 应答原样；`add`、`remove` 的后果提示进同一对象上的 `warnings` |
 | `collection move` | hub 应答原样；已经在目标位置（不连 hub、退出 0）时 `{ "position": <位置>, "moved": false }` |

@@ -18,9 +18,10 @@ const LOGIN_NOTE = '(log in with `practi login` to include your own practices)';
 /** 行地址一律用 ref：实名 `<owner>/<name>`、匿名 `anonymous/<name>/<seq>`（clone 的地址） */
 const key = (r: RemoteInstance): string => r.ref;
 
-/** 一行的机器形态。fork 三个字段只有「我的实例」列表给得出——公开检索接口不返回它们，
- *  不知道就不写（不能当成 false）；withFork=false 时不带这三个键 */
-function jsonRow(r: RemoteInstance, withFork = true): Record<string, unknown> {
+/** 一行的机器形态。hub 给了 fork 三键才写 fork／forked_from／mirror——旧版 hub 不给
+ *  （isFork 为 null）就不写，不知道 ≠ 不是 fork；给了 false 照写（确定不是 fork）。
+ *  我的实例（owner 视角）恒给三键，所以 ls --remote 的形状不变 */
+function jsonRow(r: RemoteInstance): Record<string, unknown> {
   const row: Record<string, unknown> = {
     owner: r.owner,
     name: r.name,
@@ -30,10 +31,10 @@ function jsonRow(r: RemoteInstance, withFork = true): Record<string, unknown> {
     description: r.excerpt,
     revisions: r.revisions,
   };
-  if (withFork) {
+  if (r.isFork !== null) {
     row.fork = r.isFork;
     row.forked_from = r.forkedFrom;
-    row.mirror = r.mirror;
+    row.mirror = r.mirror === true;
   }
   row.updated = r.updatedAt;
   return row;
@@ -61,7 +62,7 @@ export async function runLsRemote(opts: LsRemoteOpts): Promise<number> {
   if (rows.length === 0) {
     hint('no practices on the hub yet — `practi push` inside a practice folder creates one');
   }
-  printJson(rows.map((r) => jsonRow(r)));
+  printJson(rows.map(jsonRow));
   return 0;
 }
 
@@ -82,7 +83,14 @@ export async function runLsRemoteAccount(opts: LsRemoteAccountOpts): Promise<num
     hint(`${opts.owner} has no public practices on the hub`);
   }
   printJson(
-    rows.map((r) => ({ owner: r.owner, name: r.name, title: r.title, description: r.description, updated: r.updated }))
+    rows.map((r) => ({
+      owner: r.owner,
+      name: r.name,
+      title: r.title,
+      description: r.description,
+      updated: r.updated,
+      ...(r.isFork !== null ? { fork: r.isFork, forked_from: r.forkedFrom, mirror: r.mirror === true } : {}),
+    }))
   );
   return 0;
 }
@@ -144,7 +152,7 @@ export async function runSearchRemote(opts: SearchRemoteOpts): Promise<number> {
   const payload = {
     query: terms.join(' '),
     mode: browse ? 'browse' : 'search',
-    results: [...mineShown.map((r) => ({ ...jsonRow(r), mine: true })), ...pubShown.map((r) => ({ ...jsonRow(r, false), mine: false }))],
+    results: [...mineShown.map((r) => ({ ...jsonRow(r), mine: true })), ...pubShown.map((r) => ({ ...jsonRow(r), mine: false }))],
     public_total: browse ? publicTotal : hits.size,
   };
 

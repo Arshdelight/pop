@@ -51,6 +51,10 @@ function mine(name: string, visibility: string, extra: Row = {}): Row {
     head_status: null,
     revision_count: 1,
     updated_at: '2026-11-20T03:00:00.000Z',
+    // hub 的 owner 视角（GET /api/v1/instances）恒给 fork 三键
+    is_fork: false,
+    forked_from: null,
+    mirror_on: false,
     ...extra,
   };
 }
@@ -319,6 +323,34 @@ describe('practi ls --remote <owner>：某个账号的公开实践', () => {
     ]);
   });
 
+  it('新 hub 非 fork 行带 fork:false（hub 给了 false 就照写，不省略）', async () => {
+    const home = await hubHome();
+    accountRows = [pub('alice', 'deploy-ssr', 'Deploy an SSR app', { is_fork: false, forked_from: null, mirror_on: false })];
+    const r = await pop(home, ['ls', '--remote', 'alice']);
+    expect(r.code, `stderr=${r.stderr}`).toBe(0);
+    expect(JSON.parse(r.stdout)).toEqual([
+      { owner: 'alice', name: 'deploy-ssr', title: 'Deploy an SSR app', description: null, updated: '2026-11-21T03:00:00.000Z', fork: false, forked_from: null, mirror: false },
+    ]);
+  });
+
+  it('fork 行来源不可用时 forked_from:null（hub 不区分删了还是转私密，CLI 不猜）', async () => {
+    const home = await hubHome();
+    accountRows = [pub('alice', 'deploy-ssr', 'Deploy an SSR app', { is_fork: true, forked_from: null, mirror_on: false })];
+    const r = await pop(home, ['ls', '--remote', 'alice']);
+    expect(r.code, `stderr=${r.stderr}`).toBe(0);
+    expect(JSON.parse(r.stdout)).toMatchObject([{ fork: true, forked_from: null, mirror: false }]);
+  });
+
+  it('fork 行来源可见带 ref、镜像 mirror:true（三键原样透传，ref 不被改写）', async () => {
+    const home = await hubHome();
+    accountRows = [
+      pub('alice', 'deploy-ssr', 'Deploy an SSR app', { is_fork: true, forked_from: { owner: 'alice', name: 'deploy', ref: 'alice/deploy' }, mirror_on: true }),
+    ];
+    const r = await pop(home, ['ls', '--remote', 'alice']);
+    expect(r.code, `stderr=${r.stderr}`).toBe(0);
+    expect(JSON.parse(r.stdout)).toMatchObject([{ fork: true, forked_from: { owner: 'alice', name: 'deploy', ref: 'alice/deploy' }, mirror: true }]);
+  });
+
   it('该账号没有公开实践：stdout 是 []，空态提示走 stderr', async () => {
     const home = await hubHome();
     accountRows = [];
@@ -465,20 +497,37 @@ describe('practi search --remote：公开实践浏览/检索 + 我的', () => {
     expect(browse.results).toHaveLength(1);
   });
 
-  it('我的行带 fork 三字段，公开检索行不带（公开接口不返回 fork 信息——不知道就不写）', async () => {
+  it('search --remote：公开行按 hub 给的三键写、旧 hub 不写（mine 行恒带三键）', async () => {
     const home = await hubHome();
     myRows = [mine('deploy-next', 'PRIVATE', { head_name: 'Deploy Next.js', is_fork: true, forked_from: { owner: 'alice', name: 'deploy' } })];
-    publicRows = [pub('alice', 'deploy-ssr', 'Deploy SSR guide')];
+    publicRows = [
+      pub('alice', 'fork-deploy', 'Forked deploy guide', { is_fork: true, forked_from: null, mirror_on: false }),
+      pub('bob', 'plain-deploy', 'Plain deploy guide', { is_fork: false, forked_from: null, mirror_on: false }),
+      pub('carol', 'old-deploy', 'Old-hub deploy guide'),
+    ];
     const r = await pop(home, ['search', '--remote', 'deploy', '--json']);
     expect(r.code, `stderr=${r.stderr}`).toBe(0);
     const rows = (json(r.stdout) as { results: Record<string, unknown>[] }).results;
     const mineRow = rows.find((x) => x.name === 'deploy-next')!;
-    const pubRow = rows.find((x) => x.name === 'deploy-ssr')!;
+    const forkRow = rows.find((x) => x.name === 'fork-deploy')!;
+    const plainRow = rows.find((x) => x.name === 'plain-deploy')!;
+    const oldRow = rows.find((x) => x.name === 'old-deploy')!;
     expect(mineRow).toMatchObject({ mine: true, fork: true, forked_from: { owner: 'alice', name: 'deploy' }, mirror: false });
-    expect(pubRow.mine).toBe(false);
-    expect(pubRow).not.toHaveProperty('fork');
-    expect(pubRow).not.toHaveProperty('forked_from');
-    expect(pubRow).not.toHaveProperty('mirror');
+    expect(forkRow).toMatchObject({ mine: false, fork: true, forked_from: null, mirror: false });
+    expect(plainRow).toMatchObject({ mine: false, fork: false, forked_from: null, mirror: false });
+    expect(oldRow.mine).toBe(false);
+    expect(oldRow).not.toHaveProperty('fork');
+    expect(oldRow).not.toHaveProperty('forked_from');
+    expect(oldRow).not.toHaveProperty('mirror');
+  });
+
+  it('search --remote：浏览态公开行同样带三键', async () => {
+    const home = await hubHome();
+    publicRows = [pub('alice', 'deploy-ssr', 'Deploy an SSR app', { is_fork: false, forked_from: null, mirror_on: false })];
+    const r = await pop(home, ['search', '--remote', '--limit', '5']);
+    expect(r.code, `stderr=${r.stderr}`).toBe(0);
+    const rows = (json(r.stdout) as { results: Record<string, unknown>[] }).results;
+    expect(rows).toMatchObject([{ fork: false, forked_from: null, mirror: false }]);
   });
 
   it('旧版 hub（发现端点 404）→ E_HUB_UNSUPPORTED 退出 1，message 说明需要的 hub 版本', async () => {
