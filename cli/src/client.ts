@@ -263,12 +263,12 @@ export interface RemoteInstance {
   /** PRIVATE | PUBLIC | ANONYMOUS */
   visibility: string;
   revisions: number;
-  /** 是不是 fork（上游不可见时 forkedFrom 为 null，靠这个区分） */
-  isFork: boolean;
+  /** 是不是 fork：true/false＝hub 给了；null＝接口没给（旧版 hub，不知道） */
+  isFork: boolean | null;
   /** fork 自谁；null = 不是 fork，或上游此刻不可见 */
   forkedFrom: { owner: string; name: string; ref: string } | null;
-  /** 镜像开着（跟随上游，不存自己的版本） */
-  mirror: boolean;
+  /** 镜像开着（跟随上游，不存自己的版本）：true/false＝hub 给了；null＝接口没给 */
+  mirror: boolean | null;
   /** ISO 时间；hub 没给=null */
   updatedAt: string | null;
 }
@@ -283,14 +283,20 @@ function hubError(status: number, body: Record<string, unknown>): string {
   return `hub returned HTTP ${status}${code ? ` (${code})` : ''} — ${detail}`;
 }
 
+/** `forked_from` 的读法（公开检索行与主页行共用）：对象且 owner/name 都非空才取，
+ *  上游此刻不可见时 hub 给 null。ref 缺省回落 `<owner>/<name>`（旧版 hub 不给 ref） */
+function forkedFromOf(v: unknown): { owner: string; name: string; ref: string } | null {
+  const ff = typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : null;
+  const owner = ff !== null ? text(ff.owner) : null;
+  const name = ff !== null ? text(ff.name) : null;
+  if (owner === null || name === null) return null;
+  const ref = ff !== null ? text(ff.ref) : null;
+  return { owner, name, ref: ref ?? `${owner}/${name}` };
+}
+
 function toInstance(row: Record<string, unknown>, owner: string | null): RemoteInstance | null {
   const name = text(row.name);
   if (name === null || owner === null) return null;
-  // forked_from 只在是对象且 owner/name 都非空字符串时取值；上游此刻不可见时 hub 给 null
-  const ff = typeof row.forked_from === 'object' && row.forked_from !== null ? (row.forked_from as Record<string, unknown>) : null;
-  const ffOwner = ff !== null ? text(ff.owner) : null;
-  const ffName = ff !== null ? text(ff.name) : null;
-  const ffRef = ff !== null ? text(ff.ref) : null;
   return {
     owner,
     name,
@@ -299,9 +305,10 @@ function toInstance(row: Record<string, unknown>, owner: string | null): RemoteI
     excerpt: text(row.description) ?? text(row.head_content),
     visibility: text(row.visibility) ?? 'PUBLIC',
     revisions: typeof row.revision_count === 'number' ? row.revision_count : 0,
-    isFork: row.is_fork === true,
-    forkedFrom: ffOwner !== null && ffName !== null ? { owner: ffOwner, name: ffName, ref: ffRef ?? `${ffOwner}/${ffName}` } : null,
-    mirror: row.mirror_on === true,
+    // 键不在＝旧版 hub（不知道）；给了 false＝确定不是 fork
+    isFork: row.is_fork === true ? true : row.is_fork === false ? false : null,
+    forkedFrom: forkedFromOf(row.forked_from),
+    mirror: row.mirror_on === true ? true : row.mirror_on === false ? false : null,
     updatedAt: text(row.updated_at),
   };
 }
@@ -348,7 +355,8 @@ export async function fetchPublicInstances(
   };
 }
 
-/** 别人的公开实践（GET /api/v1/users/:username 的 instances；匿名可读）。该接口不给版本数、可见性（都是公开的）与 fork 信息 */
+/** 别人的公开实践（GET /api/v1/users/:username 的 instances；匿名可读）。该接口不给版本数、
+ *  可见性（都是公开的）；fork 三键新版 hub 给、旧版不给 */
 export interface AccountPractice {
   owner: string;
   name: string;
@@ -356,6 +364,12 @@ export interface AccountPractice {
   description: string | null;
   /** ISO 时间；hub 没给=null */
   updated: string | null;
+  /** 是不是 fork：true/false＝hub 给了；null＝接口没给（旧版 hub，不知道） */
+  isFork: boolean | null;
+  /** fork 自谁；null = 不是 fork，或上游此刻不可见 */
+  forkedFrom: { owner: string; name: string; ref: string } | null;
+  /** 镜像开着（跟随上游，不存自己的版本）：true/false＝hub 给了；null＝接口没给 */
+  mirror: boolean | null;
 }
 
 /** GET /api/v1/users/:username：某个账号的公开实践。匿名请求。返回 null = 没有这个账号（404） */
@@ -374,7 +388,19 @@ export async function fetchAccountPractices(remote: string, owner: string): Prom
     const name = text(r.name);
     return name === null
       ? []
-      : [{ owner, name, title: text(r.head_name), description: text(r.description) ?? text(r.head_content), updated: text(r.updated_at) }];
+      : [
+          {
+            owner,
+            name,
+            title: text(r.head_name),
+            description: text(r.description) ?? text(r.head_content),
+            updated: text(r.updated_at),
+            // 键不在＝旧版 hub（不知道）；给了 false＝确定不是 fork
+            isFork: r.is_fork === true ? true : r.is_fork === false ? false : null,
+            forkedFrom: forkedFromOf(r.forked_from),
+            mirror: r.mirror_on === true ? true : r.mirror_on === false ? false : null,
+          },
+        ];
   });
 }
 
