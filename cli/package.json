@@ -1,6 +1,6 @@
 {
   "name": "@arshdelight/practi",
-  "version": "0.39.1",
+  "version": "0.40.0",
   "description": "CLI for POP (Protocol of Practice): write, version and sync practice documents with PractiHub. Built for agents: JSON output and the use-practi skill included.",
   "type": "module",
   "bin": {
