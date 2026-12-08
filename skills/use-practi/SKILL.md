@@ -70,7 +70,7 @@ The local workflow is fully offline. Optionally a practice syncs with practihub 
 | `notice` | both | caveats and pitfalls: what tends to go wrong here and what to do instead. Optional — fill it only when there is one. Never fold a notice into `content` |
 | `op` | practice | `seq` (default, ordered) · `par` parallelizable · `choice` alternatives · `loop` repetition (`{mode:"count",count:N}` or `{mode:"until",until:"<prose>"}`) · `set` directory view, no aggregation |
 | `children` | practice | inline subtrees (recursive, same shape) or `{ "hash": … }` refs to stored POPs — interchangeable |
-| `inputs` | action | what the step takes in: `name` + optional `spec` for every material, tool, account and piece of information; `from` when it is another step's output |
+| `inputs` | action | what the reader has to get: `name` + optional `spec` for every material, tool, account, file and fact the reader is not presumed to already have; `from` when it is another step's output |
 | `outputs` | action | what the step yields — `name` + `spec`, the done-when check (`from` not allowed) |
 | `attachments` | action | blob pointers (below) |
 | `license` / `metadata` | both | reuse terms / vendor bag (`x-<vendor>-<name>` keys) |
@@ -95,7 +95,7 @@ Documents carry **no history fields**: a document is a pure content snapshot. Re
 }
 ```
 
-This one already follows the standard: each step declares what it takes in (`kettle` and `tea leaves` from outside, `boiling water` from the first step) and what it yields; `content` is only the how; the one pitfall is a `notice`. From this the SDK derives the practice's *what you need* — kettle, tea leaves — and *what you get* — a cup of tea.
+This one already follows the standard: each step declares what the reader has to get (`kettle` and `tea leaves` from outside, `boiling water` from the first step) and what it yields; `content` is only the how; the one pitfall is a `notice`. From this the SDK derives the practice's *what you need* — kettle, tea leaves — and *what you get* — a cup of tea.
 
 Rules that bite:
 
@@ -132,12 +132,12 @@ Check every document against these before committing it.
 | Part | Must be | Must not be |
 |---|---|---|
 | Root `name` | the result the reader gets — “煎出一块外焦里嫩的牛排” | a method chain (“X：A + B + C”), a topic (“关于牛排”) |
-| Root `description` | one sentence: for whom, and what they end up with. ≤ 50 Chinese characters / 25 English words | a list of techniques; a paragraph |
-| Root `content` | optional — only what no field can carry: when to use this practice and when not to. One or two lines | the *what you need / what you get* lists (they are derived — never restate them), time and level by default, dead-end analysis, background |
+| Root `description` | one sentence describing the whole practice more concretely than the name: where it starts, by what route, to what result. ≤ 50 Chinese characters / 25 English words | who it is for; a list of techniques; a paragraph |
+| Root `content` | optional — guidance for doing the practice, never a description of it: when it fits the reader's case and when it does not, where to start or skip, what to substitute. One or two lines | what the practice is or how it works (the `description` and the table of contents already say that); the *what you need / what you get* lists (they are derived — never restate them); time and level by default; dead-end analysis; background |
 | Root `notice` | a caveat that holds for the whole practice | a pitfall of a single step (it belongs on that step) |
 | Step `name` | verb + object — “擦干表面并撒盐” | a topic (“锅温”), a note (“提示词写法”), history (“已弃用”, “备用”, “v2”) |
 | Step `description` | the one-line summary shown in the table of contents. ≤ 25 Chinese characters / 15 English words | missing |
-| Step `inputs` | everything the step takes in: each material, tool, account and piece of information, plus the products of earlier steps (`from`). This is where *what you need* comes from | a tool the step uses but does not declare |
+| Step `inputs` | everything the reader has to get: each material, tool, account, file and fact they are not presumed to already have, plus the products of earlier steps (`from`). This is where *what you need* comes from | a tool the reader has to get but the step does not declare; something the reader is presumed to have or thinks up on the spot (see **Flows**) |
 | Step `content` | **how** — exact: values, commands, the names of buttons and menu items | the done-when check (that is `outputs`), warnings (that is `notice`), restating inputs or outputs |
 | Step `notice` | what tends to go wrong here and what to do instead. Optional: one or two sentences, only when there is one | instructions, encouragement, background; anything already in `content` |
 | Step `outputs` | what the step yields, with the done-when check as `spec` | missing (that is the CLI's `W_NO_VERIFY`) |
@@ -177,22 +177,23 @@ Time and level are optional. Add a time only when it changes the reader's decisi
 
 ### One practice stands alone
 
-Practices are independent units: a reader who opens this one has read none of your others. Declare its prerequisites as `inputs` on the steps that use them — they become the practice's *what you need*. If a step needs a skill that is explained elsewhere, inline the minimum here — never make "see my other practice" a prerequisite. (Naming a related practice in plain text, for going deeper, is fine.)
+Practices are independent units: a reader who opens this one has read none of your others. Declare what the reader has to get as `inputs` on the steps that use them — they become the practice's *what you need*. If a step needs a skill that is explained elsewhere, inline the minimum here — never make "see my other practice" a prerequisite. (Naming a related practice in plain text, for going deeper, is fine.)
 
 ### Only actions are nodes
 
-A child step is something the reader physically does. Research, deciding, background, pitfalls and reference material are not steps. Test: *would the reader physically do this, or only need its conclusion?* If only the conclusion — put that conclusion in one line of the step that needs it.
+A child step is something the reader does — with their hands or with their head. Not a step: the work *you* did to find the route — research, comparisons, background, pitfalls, dead ends. The reader needs only its conclusion, so put that conclusion in one line of the step that needs it. What the reader must work out for themselves — an idea of their own, a decision that depends on their case — **is** a step: its result is that step's `output`, and the steps after it take it with `from`. Test: *who does the work — you, before writing, or the reader, while doing?*
 
 ### Flows
 
 A step's inputs and outputs are the practice's dataflow. They are what the SDK turns into *what you need* and *what you get* — and what `practi show <hash>` prints as `external inputs` / `final outputs`.
 
 - `outputs` on **every** step: what it yields, with the done-when check as `spec` (“两面深棕色，中心 50–52℃”). Intermediate products count as outputs too — the next step consumes them.
-- `inputs` on **every** step, for **everything** it takes in:
-  - from outside the practice — a material, tool, account, piece of information: `{ "name": "铸铁锅" }`, with a `spec` when the detail matters (“厚 2–3 厘米”). No `from`.
+- `inputs` on **every** step, for **everything the reader has to get**:
+  - from outside the practice — something to buy, install, sign up for or look up: a material, tool, account, file or fact: `{ "name": "铸铁锅" }`, with a `spec` when the detail matters (“厚 2–3 厘米”). No `from`.
   - from an earlier step — the **same `name`** as that step's output, plus `"from": "@<step name>"`.
+  - never what the reader is presumed to already have (their own body, the devices and apps the practice is done with — write the step as simply using them), nor what they think up on the spot. *What you need* is a to-get list: an entry earns its line only if, before starting, the reader has to go and get it. What takes real judgment to think up is not an input either — it is a step, and its result that step's `output` (**Only actions are nodes**).
 - Nothing restated in prose: not in `content`, not on the root.
-- Then check the result: *external inputs* must read like the practice's shopping list, *final outputs* like its deliverable. A tool missing from the first → an undeclared input. An intermediate product showing up in either → a consumption you forgot to wire.
+- Then check the result: *external inputs* must read like the practice's shopping list — every line something to get — and *final outputs* like its deliverable. A tool missing from the first → an undeclared input. A line nobody has to get → an over-declared one. An intermediate product showing up in either → a consumption you forgot to wire.
 - Branches: when `choice` branches produce the same thing, give both outputs one name and wire the next step to each producer (one input entry per `from`).
 - Loops: wire the loop's first step to what precedes the loop. Never wire backwards inside a loop — it closes a dataflow loop (`E_SCHEMA`).
 
@@ -206,12 +207,12 @@ One document is one thing a reader pulls up and follows end-to-end for a single 
 
 ### From a session to a practice
 
-1. **Write the promise.** Root `name` = the result; `description` = one sentence: for whom, and what they end up with.
+1. **Write the promise.** Root `name` = the result; `description` = one sentence describing the whole practice more concretely: where it starts, by what route, to what result.
 2. **List what the reader does** — not what you did. Three to eight verbs, in order.
-3. **For each step fill four fields**: `inputs` (what it takes in) → `content` (how) → `outputs` (what it yields, with the done-when check) → `notice`, only if there is a pitfall.
+3. **For each step fill four fields**: `inputs` (what the reader has to get) → `content` (how) → `outputs` (what it yields, with the done-when check) → `notice`, only if there is a pitfall.
 4. **Wire the products.** Every input that is another step's output gets `from`.
 5. **Choose the shape.** `seq` unless the reader's path branches (`choice`), repeats (`loop`) or genuinely does not care about order (`par`). Group past 8 steps.
-6. **Check the derived lists.** `practi new <name> --base doc.json`, then `practi show <hash>`: *external inputs* and *final outputs* must read like the shopping list and the deliverable. Leave the root `content` empty unless the scope needs a line.
+6. **Check the derived lists.** `practi new <name> --base doc.json`, then `practi show <hash>`: *external inputs* and *final outputs* must read like the shopping list and the deliverable — ask of every line in the first: *would the reader have to go and get this?* Leave the root `content` empty unless the reader needs a line of guidance to do it.
 7. **Read it once as a newcomer.** Resolve every `W_*`; every question you would have to ask is a missing field; every line you would skip is a cut.
 
 ### E_ blocks, W_ only prompts
@@ -232,11 +233,11 @@ Five complete practices live in `examples/` beside this file (written in Chinese
 
 | File | Domain | Shape | What to learn from it |
 |---|---|---|---|
-| `pan-seared-steak.json` | cooking | `seq` + `choice` | two branches yield one named product and the next step is wired to both; `content` is only the how, every pitfall is a `notice` |
-| `first-5k-in-8-weeks.json` | fitness | `seq` + `loop` (count), with a `par` week | a repeating routine; a progression table in one step; a practice-wide `notice` on the root |
-| `monthly-budget-routine.json` | personal finance | short `seq` | how short a complete practice can be — five steps, the root `content` is one line |
-| `daily-folder-backup.json` | computing | `seq` + `choice`, code blocks | one product wired forward through three steps; a dry run before the real command; a restore test |
-| `patch-a-nail-hole.json` | home repair | `seq` + `loop` (until) | every tool and material declared on the step that uses it — the root's *what you need* is entirely derived |
+| `pan-seared-steak.json` | cooking | `seq` + `choice` | two branches yield one named product and the next step is wired to both; `content` is only the how, every pitfall is a `notice`; the root `description` describes the whole practice — means, object, result |
+| `first-5k-in-8-weeks.json` | fitness | `seq` + `loop` (count), with a `par` week | a repeating routine; a progression table in one step; a practice-wide `notice` on the root; a decision the reader makes is a step, and what they decided is that step's `output` |
+| `monthly-budget-routine.json` | personal finance | short `seq` | how short a complete practice can be — five steps, the root `content` is one line; amounts the reader works out are that step's `output`, never an input |
+| `daily-folder-backup.json` | computing | `seq` + `choice`, code blocks | one product wired forward through three steps; a dry run before the real command; a restore test; only what the reader has to get is declared — what they are presumed to have is simply used in `content` |
+| `patch-a-nail-hole.json` | home repair | `seq` + `loop` (until) | every tool and material declared on the step that uses it — the root's *what you need* is entirely derived, and reads as a list of things to buy |
 
 To read one in the reader: `practi new <name> --base <this-skill-dir>/examples/<file>.json`, then `practi web`.
 
