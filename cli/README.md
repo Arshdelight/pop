@@ -366,7 +366,7 @@ The first call only sends a verification code to the main account's phone (valid
 
 ```bash
 practi api GET /api/v1/instances/liz/tea
-practi api POST /api/v1/tickets -f title="…" -f body="…"
+practi api POST /api/v1/feedback -f detail="…"
 practi api POST /api/v1/… --input payload.json   # raw body from a file or stdin ("-")
 ```
 

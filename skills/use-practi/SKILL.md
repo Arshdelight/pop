@@ -492,7 +492,7 @@ The first call only sends a verification code to the main account's phone (valid
 practi api GET /api/v1/instances/liz/tea          # any hub endpoint without a dedicated
                                                   # command; the response body is printed
                                                   # as received
-practi api POST /api/v1/tickets -f title="…" -f body="…"
+practi api POST /api/v1/feedback -f detail="…"
 practi api POST /api/v1/… --input payload.json    # raw body from a file or stdin ("-")
 ```
 
