@@ -207,11 +207,6 @@ export async function authedRequest(
 
   let res = await call(id.accessToken);
   if (res.status === 401) {
-    if (id.kind === 'ak') {
-      throw new NotLoggedInError(
-        `access key for "${id.username}" was rejected by the hub (401) — rotate it on the hub (settings → sub-accounts) or run \`practi sub-account rotate-ak ${id.username}\` as the main account`,
-      );
-    }
     if (id.kind === 'static') {
       throw new NotLoggedInError('PRACTI_TOKEN was rejected by the hub (401) — it may have expired');
     }
@@ -707,19 +702,20 @@ export interface ForkResult {
 
 /** POST /api/v1/instances/<ref 路径>/forks：fork 一个实践到自己名下。
  *  body 只带调用方给的字段（name/visibility/mirror 都可省——缺省由 hub 决定：
- *  名字沿用上游、可见性跟随上游、mirror=false）。 */
+ *  名字沿用上游、可见性跟随上游、mirror=false；alias=署名落点，''＝主名）。 */
 export async function forkInstanceOnHub(
   dataDir: string,
   remote: string,
   owner: string,
   name: string,
   seq: number | undefined,
-  body: { name?: string; visibility?: 'PRIVATE' | 'PUBLIC'; mirror?: boolean }
+  body: { name?: string; visibility?: 'PRIVATE' | 'PUBLIC'; mirror?: boolean; alias?: string }
 ): Promise<ForkResult> {
   const payload: Record<string, unknown> = {};
   if (body.name !== undefined) payload.name = body.name;
   if (body.visibility !== undefined) payload.visibility = body.visibility;
   if (body.mirror !== undefined) payload.mirror = body.mirror;
+  if (body.alias !== undefined) payload.alias = body.alias;
   const res = await authedFetch(
     dataDir,
     `/api/v1/instances/${hubRefPath(owner, name, seq)}/forks`,

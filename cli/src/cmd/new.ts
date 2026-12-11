@@ -9,6 +9,7 @@ import { CliError, EXIT, UsageError, hubFailure } from '../cli/errors.js';
 import { hint, printJson } from '../cli/output.js';
 import { stageRemoteDoc } from './commit.js';
 import { subtreeFiles } from '../workspace.js';
+import { resolveSignature } from '../signature.js';
 
 export interface NewOpts {
   positional: string[];
@@ -17,12 +18,14 @@ export interface NewOpts {
   /** --file <path|->：直接在 hub 上诞生实例并落第一版，不建任何本地文件夹 */
   file?: string;
   message?: string;
+  /** --alias <n>：署名（三级选法的显式档，""=主名）；仅 --file 分支有意义 */
+  alias?: string;
   /** 配置家（远程模式读凭据与 remote）；本地模式不用 */
   dataDir?: string;
 }
 
-/** usage 进错误对象（reportFatal 补 "usage: practi " 前缀后与旧的 stderr 用法行同形） */
-const NEW_USAGE = 'new <name> [--base <file.json>] [-m <msg>]   (birth a practice folder in cwd)   |   practi new <name> --file <path|-> [-m <msg>]   (create it on the hub — no local folder)';
+/** usage 进错误对象（reportFatal 补 "practi " 前缀后与旧的 stderr 用法行同形） */
+const NEW_USAGE = 'new <name> [--base <file.json>] [-m <msg>]   (birth a practice folder in cwd)   |   practi new <name> --file <path|-> [-m <msg>] [--alias <n>]   (create it on the hub — no local folder)';
 
 /** 结果对象（契约第四节）：revision 是首版（--base/--file 建了才有，否则 null）；
  *  path 只在本地诞生时给（--file 不建任何文件夹）；instance 是 hub 应答原样（仅 --file）。 */
@@ -50,8 +53,12 @@ export async function runNew(opts: NewOpts): Promise<number> {
   if (opts.file !== undefined && opts.base !== undefined) {
     throw new UsageError('--file and --base are mutually exclusive — --file births the practice on the hub, --base in a local folder', NEW_USAGE);
   }
+  // 本地 new 不连 hub，署名开关无处生效——静默忽略是坏的，本地就拦
+  if (opts.alias !== undefined && opts.file === undefined) {
+    throw new UsageError('--alias only applies with --file', NEW_USAGE);
+  }
   if (opts.file !== undefined) {
-    printJson(await newOnHub(name, opts.file, opts.message, opts.dataDir));
+    printJson(await newOnHub(name, opts.file, opts.message, opts.alias, opts.dataDir));
     return 0;
   }
   let baseDoc: Record<string, unknown> | undefined;
@@ -104,8 +111,9 @@ export async function runNew(opts: NewOpts): Promise<number> {
 
 /** practi new <name> --file：hub 上诞生私有实例并落第一版（不建任何本地文件夹）。
  *  上传前校验与 commit --file 同一套（stageRemoteDoc，临时 workspace，E_BLOB_MISSING
- *  交给 hub）；W 提示在成功后打（临时目录随 finally 删，提示趁目录还在打）。 */
-async function newOnHub(name: string, file: string, messageOpt: string | undefined, dataDirOpt?: string): Promise<NewResult> {
+ *  交给 hub）；W 提示在成功后打（临时目录随 finally 删，提示趁目录还在打）。
+ *  aliasOpt：--alias 显式署名；创建请求恒带 body.alias＝三级选法的结果（''＝主名，hub 归一）。 */
+async function newOnHub(name: string, file: string, messageOpt: string | undefined, aliasOpt: string | undefined, dataDirOpt?: string): Promise<NewResult> {
   const dataDir = dataDirOpt ?? defaultDataDir();
   const remote = hubUrl();
 
@@ -118,7 +126,7 @@ async function newOnHub(name: string, file: string, messageOpt: string | undefin
     const mk = await authedFetch(dataDir, '/api/v1/instances', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name, visibility: 'PRIVATE' }),
+      body: JSON.stringify({ name, visibility: 'PRIVATE', alias: resolveSignature(dataDir, aliasOpt) }),
     });
     const mkBody = (await mk.json().catch(() => ({}))) as Record<string, unknown>;
     if (!mk.ok) {

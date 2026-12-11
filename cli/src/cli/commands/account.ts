@@ -1,19 +1,18 @@
 import { runLogin, runLogout, runMe } from '../../cmd/login.js';
 import { runApi } from '../../cmd/api.js';
 import { runAccountAvatar, runAccountList, runAccountRename, runAccountSet, runAccountUse } from '../../cmd/account.js';
-import { runSubAccount, type SubAccountAction } from '../../cmd/sub-account.js';
+import { runAlias, type AliasAction } from '../../cmd/alias.js';
 import { runRemote } from '../../cmd/remote.js';
 import { str, type CommandArgs, type CommandSpec } from '../command.js';
+import { CliError, EXIT } from '../errors.js';
 
-/** sub-account 子命令共用：把解析出的 values 原样转给 runSubAccount */
-function subAccountRun(action: SubAccountAction) {
+/** alias 子命令共用：把解析出的 values 原样转给 runAlias */
+function aliasRun(action: AliasAction) {
   return (args: CommandArgs) =>
-    runSubAccount({
+    runAlias({
       dataDir: str(args.values['data-dir']),
       action,
       positional: args.positionals,
-      cap: args.values.cap as string | undefined,
-      code: args.values.code as string | undefined,
     });
 }
 
@@ -24,7 +23,7 @@ export const accountCommands: CommandSpec[] = [
     usage: ['login [--scopes <a b …>] [--no-open]'],
     summary: 'OAuth sign-in to the hub — credentials are stored per account',
     notes: [
-      'default scopes are the six non-dangerous ones; `practice:delete` and `sub-account:manage` must be asked for explicitly.',
+      'default scopes are the six non-dangerous ones; only `practice:delete` must be asked for explicitly.',
       'Logs in one account; credentials are stored per account and it becomes the current identity.',
       '--no-open prints the authorization URL to stderr (one JSON line) instead of opening a browser.',
     ],
@@ -102,7 +101,7 @@ export const accountCommands: CommandSpec[] = [
         name: 'rename',
         usage: ['account rename <new-name> [--code <code>]'],
         summary:
-          "rename your own account (a sub-account renames itself); without --code it only sends an SMS code to the main account's phone, with --code it renames",
+          "rename your own account; without --code it only sends an SMS code to the main account's phone, with --code it renames",
         notes: [
           'the code is sent to the main account\'s phone and is valid for 5 minutes; rerun with --code <code> to rename.',
           'credentials keep working after the rename; old addresses (old account name / practice names) keep resolving until someone else registers the old name.',
@@ -172,62 +171,67 @@ export const accountCommands: CommandSpec[] = [
     ],
   },
   {
-    name: 'sub-account',
-    usage: ['sub-account <list|create|rotate-ak|revoke|set-cap|delete>'],
-    summary: 'manage sub-accounts of the main account (needs the sub-account:manage scope)',
+    name: 'alias',
+    usage: ['alias <list|create|rename|delete|use>'],
+    summary: 'manage the signing names (aliases) your account publishes content under',
     subcommands: [
       {
         name: 'list',
-        usage: ['sub-account list'],
-        summary: 'the sub-accounts of this account, with key prefixes and caps',
-        run: subAccountRun('list'),
+        usage: ['alias list'],
+        summary: 'your aliases, with per-alias content counts',
+        run: aliasRun('list'),
       },
       {
         name: 'create',
-        usage: ['sub-account create <name> [--cap <bytes>]'],
-        summary: 'create a sub-account, store its access key as a new identity and make it current',
-        notes: [
-          'the access key is shown once — it is stored in the identity file; the new identity is a sub-account identity (an AK, never refreshed).',
-        ],
-        options: { cap: { type: 'string' as const } },
-        optionNotes: { cap: 'storage cap for the sub-account, in bytes' },
+        usage: ['alias create <name>'],
+        summary: 'create an alias — a signing name under your account (letters first, 1-20 characters)',
         positionals: { min: 1, max: 1 },
-        run: subAccountRun('create'),
+        run: aliasRun('create'),
       },
       {
-        name: 'rotate-ak',
-        usage: ['sub-account rotate-ak <name>'],
-        summary:
-          'issue a new access key (the old one stops working immediately); updates the stored identity if there is one',
-        positionals: { min: 1, max: 1 },
-        run: subAccountRun('rotate-ak'),
-      },
-      {
-        name: 'revoke',
-        usage: ['sub-account revoke <name>'],
-        summary: 'revoke all credentials of a sub-account (sessions, CLI tokens, access key)',
-        positionals: { min: 1, max: 1 },
-        run: subAccountRun('revoke'),
-      },
-      {
-        name: 'set-cap',
-        usage: ['sub-account set-cap <name> <bytes|none>'],
-        summary: "set or clear the sub-account's storage cap in bytes (none = no extra cap)",
+        name: 'rename',
+        usage: ['alias rename <old> <new>'],
+        summary: 'rename an alias; old addresses keep resolving (they redirect to the new name)',
         positionals: { min: 2, max: 2 },
-        run: subAccountRun('set-cap'),
+        run: aliasRun('rename'),
       },
       {
         name: 'delete',
-        usage: ['sub-account delete <name> [--code <code>]'],
-        summary:
-          "delete a sub-account; without --code it only sends an SMS code to the main account's phone, with --code it deletes",
-        notes: [
-          "the code is sent to the main account's phone and is valid for 5 minutes; rerun with --code <code> to delete.",
-        ],
-        options: { code: { type: 'string' as const } },
+        usage: ['alias delete <name>'],
+        summary: 'delete an alias — its content reverts to the main account name automatically',
         positionals: { min: 1, max: 1 },
-        run: subAccountRun('delete'),
+        run: aliasRun('delete'),
+      },
+      {
+        name: 'use',
+        usage: ['alias use <name>'],
+        summary: 'record the default signature this machine signs content with (the main account name or "" clears it)',
+        notes: [
+          'purely local (writes the signature store, no hub call); the name is not checked against the hub — a typo surfaces as E_ALIAS_NOT_FOUND on the next publish.',
+        ],
+        positionals: { min: 1, max: 1 },
+        run: aliasRun('use'),
       },
     ],
+  },
+  {
+    name: 'sub-account',
+    usage: ['sub-account <list|create|rotate-ak|revoke|set-cap|delete>'],
+    summary: 'RETIRED — sub-accounts no longer exist',
+    // 旧子命令的旧选项（--cap、--code）仍留在选项袋里：老脚本带旗调用也能穿过解析、
+    // 落到下面的退役错误，而不是泛化 E_USAGE
+    options: { cap: { type: 'string' as const }, code: { type: 'string' as const } },
+    // 保留命令名是为了老脚本的错误可读：未知命令只有泛化 E_USAGE，存根给指向性 hint。
+    // 单一 run：六个旧子命令无论怎么调用，一律同一个退役错误
+    run: () => {
+      throw new CliError(
+        'E_RETIRED',
+        'sub-accounts are retired — signing names are `practi alias …`; credentials come from `practi login`',
+        EXIT.USAGE,
+        undefined,
+        undefined,
+        'run `practi alias list` to see your aliases, `practi login` to sign in',
+      );
+    },
   },
 ];

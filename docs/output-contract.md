@@ -20,7 +20,7 @@
 |---|---|
 | 0 | 成功（含 `--help`、`version`、lint 有提示——lint 不是门禁，退出码恒 0；`gc` 不带 `--apply` 的预演） |
 | 1 | hub 拒绝（401、403 以外）或出错、hub 应答读不懂、网络不通、本地校验拒绝、找不到对象、未预期的异常 |
-| 2 | 未登录、凭据已失效（AK 或 `PRACTI_TOKEN` 被 hub 拒、OAuth 续签被拒、身份文件的 hub 与 `PRACTI_HUB_URL` 不一致） |
+| 2 | 未登录、凭据已失效（`PRACTI_TOKEN` 被 hub 拒、OAuth 续签被拒、身份文件的 hub 与 `PRACTI_HUB_URL` 不一致），或用的是已退役的 AK（`prak_…` 令牌、盘上的 AK 身份——不发请求） |
 | 3 | 权限不够（hub 回 403；或本地预检发现凭据缺危险范围） |
 | 64 | 用法错（未知命令、参数不对、缺必填）；**缺 `--yes` 也算**（`delete`、`collection delete`） |
 
@@ -29,17 +29,24 @@
 | `error.code` | 退出码 | 什么时候 |
 |---|---|---|
 | `E_USAGE` | 64 | 用法错；带 `usage`（这条命令的正确写法，`practi ` 开头） |
-| `E_RETIRED` | 64 | 退役命令 |
-| `E_NOT_LOGGED_IN` | 2 | 没有身份；AK／`PRACTI_TOKEN` 被 hub 回 401；OAuth 续签被拒 |
+| `E_RETIRED` | 64 | 退役命令（实例：sub-account 六子命令退役——`hint` 指去 `practi alias` 与 `practi login`） |
+| `E_NOT_LOGGED_IN` | 2 | 没有身份；`PRACTI_TOKEN` 被 hub 回 401；OAuth 续签被拒；用了已退役的 AK（`prak_…` 令牌或盘上的 AK 身份——不发请求，`hint` 指向 `practi login`） |
 | `E_SCOPE` | 3 | hub 回 403 且 code 是 `E_SCOPE`；或本地预检发现凭据缺 `practice:delete` |
 | hub 的 code | 401→2，403→3，其余 1 | hub 回非 2xx 且应答带 `code`（`E_HEAD_MOVED`、`E_DUPLICATE`、`E_INSTANCE_NOT_FOUND`、`E_ANONYMOUS_ADDRESS_TAKEN` …）；`status` 是 HTTP 状态 |
+| `E_ALIAS_NOT_FOUND` | 1 | hub 回 400：署名参数查无此别名（`set --alias`、`collection set --alias`）或资源路径查无（`alias rename/delete`）——两个档位都落 1 |
+| `E_ALIAS_FORBIDDEN` | 3 | hub 回 403：那个别名不是你的 |
+| `E_ALIAS_COLLISION` | 1 | hub 回 409：删别名回主名撞名（主命名空间已有同名实践/实践集），整单拒绝 |
+| `E_ALIAS_PROTECTED` | 1 | hub 回 400：保护名不可占 |
+| `E_ALIAS_LIMIT` | 3 | hub 回 403：别名数超上限（默认 10） |
+| `E_ALIAS_NAME_TAKEN` | 1 | hub 回 409：别名名已被占 |
+| `E_ALIAS_NAME_SAME` | 1 | hub 回 400：rename 的新旧名相同 |
 | `E_HUB_ERROR` | 1 | hub 回非 2xx 但应答没有 `code`；或 2xx 但应答体不是 JSON；或 hub 回的文档验根不符（`show` 远程模式） |
 | `E_HUB_UNREACHABLE` | 1 | 网络、超时、token 端点不可达 |
 | `E_HUB_UNSUPPORTED` | 1 | 旧 hub 没有这个接口 |
 | `E_UPDATE_FAILED` | 1 | `practi update` 自己的各步失败（npm registry 不通、应答不对、安装器起不来、`npm install` 失败）——它连的是 npm 不是 hub，别借用 hub 的码。查不到最新版时没有 `hint`；安装器起不来、`npm install` 失败这两步的 `hint` 是手动安装的命令 |
 | SDK 的 code | 1 | SDK 抛的 `PracticeError`（`E_NOT_FOUND`、`E_PARSE`、`E_SCHEMA`、`E_JSON`、`E_MISSING` …），`code` 原样，`hint` 取它的 `hint` |
 | `E_CLONE_INCOMPLETE` | 1 | `clone` 有修订拉不下来；`details` 逐条列拉不下来的哈希与原因 |
-| `E_LOCAL` | 1 | 本地状态不满足、又没有更具体的码（比如“没有叫这个名字的子账户”“已经在那个位置”） |
+| `E_LOCAL` | 1 | 本地状态不满足、又没有更具体的码（比如“已经在那个位置”） |
 | `E_INTERNAL` | 1 | 其它没预料到的异常（堆栈打到 stderr） |
 | `E_LOGIN_ME_FAILED`、`E_IDENTITY_HUB_MISMATCH` | 1、2 | 登录后读不到账号名；身份文件签发的 hub 与这次要连的不一致 |
 
@@ -52,7 +59,7 @@ this credential has no practice:delete — sign in again with:
   practi login --scopes "practice:read practice:write practice:delete notification:read ticket:read ticket:write profile:write"
 ```
 
-范围这样取：当前身份的范围（身份文件或旧单文件里的 `scope`，按空白拆）并上缺的那一项（hub 的话里 `Requires scope: X` 或 `Requires scope: X or Y`；本地预检就是 `practice:delete`），按 `KNOWN_SCOPES` 的顺序排。不知道当前范围（`PRACTI_TOKEN`、AK、拿不到身份）就只带六项非危险范围，再并上缺的那一项——危险范围（`practice:delete`、`sub-account:manage`）不替人加：知道当前范围时原样保留，不知道时不出现。
+范围这样取：当前身份的范围（身份文件或旧单文件里的 `scope`，按空白拆）并上缺的那一项（hub 的话里 `Requires scope: X` 或 `Requires scope: X or Y`；本地预检就是 `practice:delete`），按 `KNOWN_SCOPES` 的顺序排。不知道当前范围（`PRACTI_TOKEN`、拿不到身份）就只带六项非危险范围，再并上缺的那一项——危险范围（`practice:delete`）不替人加：知道当前范围时原样保留，不知道时不出现。
 
 ## 四、逐命令输出契约
 
@@ -65,19 +72,19 @@ this credential has no practice:delete — sign in again with:
 | `version` | `{ "version": "<CLI_VERSION>", "pop_spec": "<POP_SPEC_VERSION>" }` |
 | `login` | `{ username, hub, scopes, identity_file }`。`--no-open` 的 `{ "authorize_url": … }` 走 **stderr**（一行 JSON），stdout 仍然只有结果对象 |
 | `logout` | `{ "logged_out": <账号名 \| null> }` |
-| `me` | `{ version, pop_spec, data_dir, hub, identity: { username, source, kind, scopes? }, account: <GET /api/auth/me 的应答 \| null> }`。身份按旧名归档而 hub 报的是新名（账号改名后没跑过 `practi login` 的机器）时，stderr 一行提示（令牌仍可用，跑 `practi login` 可按新名重新归档），stdout 形状不变 |
-| `account rename <新名> [--code <验证码>]` | 不带 `--code` 只发验证码（发到主账户手机）：`{ username, sms_required: true, phone }`，退出 0，stderr 一行提示带 `--code` 的重跑命令。带 `--code`：`{ old_username, username, identity_file, identity_migrated }`——成功后盘上旧名的身份文件迁到新名（记录里的 `username` 更新、当前指针跟随、旧文件不留）；盘上没有旧名的身份文件（`PRACTI_TOKEN`、旧单文件凭据）时省略 `identity_file`、`identity_migrated: false`。本地迁移失败（磁盘错误）→ `E_LOCAL`、退出 1，`message` 写明 hub 已改名、本地没挪成与手工修法——不谎报改名失败。`--code` 不是 6 位数字 → `E_USAGE`、退出 64（不发请求）；hub 的 code 原样透传（`smsCodeInvalid`、`accountNameTaken`、`E_DELETION_SCHEDULED`、`accountNameChangeLimit`、`noVerificationMethod`、`smsSendFailed` …，退出码照 401→2、403→3、其余 1），短信码与改名类错误各带专项 hint（表在 `cli/src/cli/hub-hints.ts`，与 sub-account delete 共用） |
+| `me` | `{ version, pop_spec, data_dir, hub, identity: { username, source, kind, scopes?, signature? }, account: <GET /api/auth/me 的应答 \| null> }`。`identity.signature` 只在生效署名是别名时出现（三级选法：`--alias` ＞ `PRACTI_ALIAS` ＞ `practi alias use` 的本机记录），署名是主名时不带该键。身份按旧名归档而 hub 报的是新名（账号改名后没跑过 `practi login` 的机器）时，stderr 一行提示（令牌仍可用，跑 `practi login` 可按新名重新归档），stdout 形状不变 |
+| `account rename <新名> [--code <验证码>]` | 不带 `--code` 只发验证码（发到主账户手机）：`{ username, sms_required: true, phone }`，退出 0，stderr 一行提示带 `--code` 的重跑命令。带 `--code`：`{ old_username, username, identity_file, identity_migrated }`——成功后盘上旧名的身份文件迁到新名（记录里的 `username` 更新、当前指针跟随、旧文件不留）；盘上没有旧名的身份文件（`PRACTI_TOKEN`、旧单文件凭据）时省略 `identity_file`、`identity_migrated: false`。本地迁移失败（磁盘错误）→ `E_LOCAL`、退出 1，`message` 写明 hub 已改名、本地没挪成与手工修法——不谎报改名失败。`--code` 不是 6 位数字 → `E_USAGE`、退出 64（不发请求）；hub 的 code 原样透传（`smsCodeInvalid`、`accountNameTaken`、`E_DELETION_SCHEDULED`、`accountNameChangeLimit`、`noVerificationMethod`、`smsSendFailed` …，退出码照 401→2、403→3、其余 1），短信码与改名类错误各带专项 hint（表在 `cli/src/cli/hub-hints.ts`，alias 命令共用） |
 | `remote` | 退役存根：`{ "deprecated": true, "command": "remote", "hub", "use": "PRACTI_HUB_URL" }`，退出 0 |
 | `account set [--bio <文本>] [--display-name <名字>]` | `{ username, display_name, bio }`——`username` 是当前身份的账号名（`PRACTI_TOKEN` 身份时是 null），`display_name`／`bio` 取 hub 应答的 `profileUsername`／`bio`（缺失按 null）。两个选项至少给一个，否则 `E_USAGE`、退出 64；bio 超 100 字符、显示名超 30 字符或含字符集（中文／字母／数字／下划线）以外的字符 → `E_USAGE`、退出 64，不发请求；空串原样进请求体＝清空该项（显示名发 hub 的 `username` 键）。非 2xx 走统一错误出口（hub 的 `bioAttemptLimit`、`bioModerationRejected`、`usernameTaken` 等原样透传） |
 | `account avatar <file>` | `{ username, avatar_url }`——`avatar_url` 是 hub 应答的 `avatarUrl`，应答里没有 → `E_HUB_ERROR`、退出 1。multipart 本地拼（boundary 随机生成，出现在文件字节里就换）。文件读不到／为空／超 5MB／扩展名不是 `.png` `.jpg` `.jpeg` `.webp` `.gif` 之一 → `E_USAGE`、退出 64、不发请求；文件类型真伪由 hub 探测。非 2xx 走统一错误出口（审核拒绝、额度用尽带 hub 原话） |
-| `account list` | `{ identities: [{ username, kind, hub, current }] }`——accounts/ 下的身份，按账号名字母序；`kind` 是 `oauth`／`ak`；恰有一个 `current: true`（无当前指针时全 false）。纯本地、不连 hub，未登录也能跑（退出 0）；读不出来的文件跳过；旧的单文件凭据与 `PRACTI_TOKEN` 不在列表里 |
+| `account list` | `{ identities: [{ username, kind, hub, current }] }`——accounts/ 下的身份，按账号名字母序；`kind` 是 `oauth`／`ak`（ak 已退役：旧文件照列，选中即报退役错误退出 2）；恰有一个 `current: true`（无当前指针时全 false）。纯本地、不连 hub，未登录也能跑（退出 0）；读不出来的文件跳过；旧的单文件凭据与 `PRACTI_TOKEN` 不在列表里 |
 | `account use <name>` | `{ username, current: true }`，stderr 一行 `run \`practi me\` to confirm`。纯本地（只挪 `accounts/current.json` 指针，不连 hub）；名字不分大小写；不在已存身份里 → `E_USAGE`、退出 64，`message` 列出可用的名字 |
 
 ### 本地命令
 
 | 命令 | 成功时的输出 |
 |---|---|
-| `new` | `{ "practice": "<name>", "path": "<实践文件夹>"（只在本地诞生时带：`--file` 分支不建文件夹，就没有这个键）, "revision": { "seq", "root_hash", "message" } \| null }`。`--base` 建了首版就有 `revision`，否则 `null`。带 `--file` 时多一个 `"instance": <POST /api/v1/instances 的应答原样>` |
+| `new` | `{ "practice": "<name>", "path": "<实践文件夹>"（只在本地诞生时带：`--file` 分支不建文件夹，就没有这个键）, "revision": { "seq", "root_hash", "message" } \| null }`。`--base` 建了首版就有 `revision`，否则 `null`。带 `--file` 时多一个 `"instance": <POST /api/v1/instances 的应答原样>`；`--file` 分支的 `--alias <n>`：创建请求恒带 body `alias`（三级选法的结果，`""`＝主名）。不带 `--file` 却给了 `--alias` → `E_USAGE`、退出 64（本地 new 不连 hub，署名无处生效） |
 | `commit` | `{ "practice", "branch", "action": "commit" \| "amend" \| "none", "seq"?, "root_hash", "message"?, "dropped"?, "warnings"? }`。`action: "none"` 是没有可提交的改动：`root_hash` 是当前头、`message` 是“nothing to commit — …”，不带 `seq`。带地址提交且 `--force` 时 `dropped` 是 hub 丢弃的不可达修订数 |
 | `export` | 不带 `-o`：文档 JSON。带 `-o`：`{ "hash": "<全哈希>", "file": "<文件路径>" }` |
 | `branch`（列表） | `{ "practice", "current": "<当前支>", "branches": [{ "name", "head": "<全哈希>" \| null }] }`，顺序照支表登记顺序 |
@@ -110,37 +117,35 @@ this credential has no practice:delete — sign in again with:
 
 | 命令 | 成功时的输出 |
 |---|---|
-| `push` | `{ "practice": "<owner>/<name>", "branch", "created": boolean, "action": "up-to-date" \| "pushed" \| "forced", "revisions": <这次推上去的条数>, "head": "<全哈希>", "seq", "dropped"?, "blobs_uploaded"?, "warnings"? }`。`seq` 是推上去之后本地的头版本号（`up-to-date` 时就是当前头）；`dropped` 只在 `forced` 时带（可以是 0）；`blobs_uploaded` 只在大于 0 时带。改名自愈（2026-12-07）：本地链文件记的 `owner` 与视图应答 `owner.account`（hub 现用账号名；anonymous 不算）不同时，取视图后链文件改记新名并落盘，stderr 一行 `this account was renamed on the hub (<旧名> → <新名>); the practice folder now records the new owner`——结果对象的 `practice` 与这次 push 余下的请求路径都用新名；名字只差大小写、视图没给 `owner.account`、账号是 anonymous、本地 `owner` 为空（首推）时不动 |
-| `pull` | `{ "practice", "branch", "action": "up-to-date" \| "pulled", "documents": <条数>, "revisions": <条数>, "head": "<全哈希>" \| null, "warnings"? }`。改名自愈同 `push`：取视图后判断，改记新名并落盘（这次没有新修订也生效），stderr 同款提示；结果对象的 `practice` 与后续修订拉取路径都用新名 |
-| `clone` | `{ "practice": "<owner>/<name>", "path": "<目录>", "visibility", "branch", "revisions": <条数>, "head": "<全哈希>" \| null, "missing"?: <条数> }`。`practice` 取 hub 视图里的 `ref`（匿名实例是三段 `anonymous/<名>/<序号>`）；空实例的 `head` 是 `null`。有修订拉不下来时抛 `E_CLONE_INCOMPLETE`，`message` 里写明目录与条数。改名自愈（2026-12-07）：命令行写的 owner 与视图应答 `owner.account`（hub 现用账号名）不同时，新链文件直接记现用名（克隆出的提交说明与后续修订拉取也用新名；匿名坐标不动），stderr 一行 `this account was renamed on the hub (<旧名> → <新名>); the clone records the new owner` |
-| `set` | 最后一次 `PATCH` 的 hub 应答原样。第一步（关镜像）成功、第二步失败时，错误对象的 `hint` 写明“它已经不在镜像了” |
-| `fork` | hub 应答原样；`--clone` 时多一个 `"clone": { "path", "branch", "head", "revisions" }`；镜像相关的后果提示进 `"warnings"` |
+| `push` | `{ "practice": "<owner>/<name>", "branch", "created": boolean, "action": "up-to-date" \| "pushed" \| "forced", "revisions": <这次推上去的条数>, "head": "<全哈希>", "seq", "dropped"?, "blobs_uploaded"?, "warnings"? }`。`seq` 是推上去之后本地的头版本号（`up-to-date` 时就是当前头）；`dropped` 只在 `forced` 时带（可以是 0）；`blobs_uploaded` 只在大于 0 时带。`--alias <n>`（`""`=主名；缺省按 `PRACTI_ALIAS`／`practi alias use` 的记录）：首推创建实例的请求恒带 body `alias`（三级选法的结果），实例已存在时 flag 不参与请求（地址携带署名）；首推撞名回退按署名段——409 `E_DUPLICATE` 时链文件记 `owner`＝署名非空 ? 署名 : 登录账号。改名自愈（2026-12-07）：本地链文件记的 `owner` 与视图应答 `owner.account`（hub 现用账号名；anonymous 不算）不同时，取视图后链文件改记新名并落盘，stderr 一行 `this practice moved on the hub (<旧名> → <新名>); the practice folder now records the new owner`——结果对象的 `practice` 与这次 push 余下的请求路径都用新名；名字只差大小写、视图没给 `owner.account`、账号是 anonymous、本地 `owner` 为空（首推）时不动 |
+| `pull` | `{ "practice", "branch", "action": "up-to-date" \| "pulled", "documents": <条数>, "revisions": <条数>, "head": "<全哈希>" \| null, "warnings"? }`。改名自愈同 `push`：取视图后判断，改记新名并落盘（这次没有新修订也生效），stderr 同款提示（`this practice moved on the hub (<旧名> → <新名>); the practice folder now records the new owner`）；结果对象的 `practice` 与后续修订拉取路径都用新名 |
+| `clone` | `{ "practice": "<owner>/<name>", "path": "<目录>", "visibility", "branch", "revisions": <条数>, "head": "<全哈希>" \| null, "missing"?: <条数> }`。`practice` 取 hub 视图里的 `ref`（匿名实例是三段 `anonymous/<名>/<序号>`）；空实例的 `head` 是 `null`。有修订拉不下来时抛 `E_CLONE_INCOMPLETE`，`message` 里写明目录与条数。改名自愈（2026-12-07）：命令行写的 owner 与视图应答 `owner.account`（hub 现用账号名）不同时，新链文件直接记现用名（克隆出的提交说明与后续修订拉取也用新名；匿名坐标不动），stderr 一行 `this practice moved on the hub (<旧名> → <新名>); the practice folder now records the new owner` |
+| `set` | 最后一次 `PATCH` 的 hub 应答原样。`--alias <name\|"">`（改署名，与“改成匿名”同机制）：未传不带键；`--alias ""` 原样发送 `alias: ""`＝回主名；名字＝迁移到该别名（非空先过本地预检，不合法 → `E_USAGE`、退出 64 不发请求）；目标空间撞名＝hub 409 `E_DUPLICATE`、退出 1。应答可含 `changes.alias { from, to }`（署名**名**，hub 侧新增）。第一步（关镜像）成功、第二步失败时，错误对象的 `hint` 写明“它已经不在镜像了” |
+| `fork` | hub 应答原样；`--clone` 时多一个 `"clone": { "path", "branch", "head", "revisions" }`；镜像相关的后果提示进 `"warnings"`。`--alias <n>`：fork 落点的署名，请求恒带 body `alias`（三级选法的结果，`""`＝主名） |
 | `delete` | hub 应答原样；`--local` 时多一个 `"local_removed": "<目录>"`。没带 `--yes` → `E_USAGE`、退出 64，`message` 是“permanently deletes …”，`usage` 是 `practi delete <owner>/<name> --yes`。`--dry-run` 时 `{ dry_run: true, would_delete: "<owner>/<name>", local_would_be_removed?: "<目录>" }`（不连 hub、退出 0，带不带 `--yes` 都一样） |
 | `visibility` / `source` / `notifications` / `appeal submit` / `appeal list` | 现状 |
 | `ls` / `search --remote` | `ls --remote`（我的）：`[{ owner, name, ref, visibility, title, description, revisions, fork, forked_from, mirror, updated }]`（hub 的 owner 视角恒给三键；极老 hub 缺键时三键不写）。`ls --remote <owner>`：`[{ owner, name, title, description, updated }]`，hub 给了 `is_fork`（新版）时每行再加 `fork`、`forked_from`（`{ owner, name, ref }` 或 null）、`mirror`（`fork` 为 false 也写；旧版 hub 不返回就不写这三个键）。`search --remote`：`{ query, mode, results, public_total }`；mine 行＝`ls --remote` 行加 `mine: true`，公开行＝`ls --remote <owner>` 行加 `mine: false`。`ls --remote <owner>` 的账号不存在 → `E_NOT_FOUND`（`message` 用 `no account named …`） |
 | `collection ls` / `collection show` | 现状 |
-| `collection new` / `set` / `add` / `remove` | hub 应答原样；`add`、`remove` 的后果提示进同一对象上的 `warnings` |
+| `collection new` / `set` / `add` / `remove` | hub 应答原样；`add`、`remove` 的后果提示进同一对象上的 `warnings`。`new`／`add` 的 `--alias <n>`：创建请求恒带 body `alias`（三级选法的结果，`""`＝主名；`add` 仅 fork/镜像收藏产生新内容时生效）；`set` 的 `--alias <name\|"">`：改署名同 `set` 行（未传不带键、`""`＝回主名、非空先过本地预检、撞名 409 `E_DUPLICATE`） |
 | `collection move` | hub 应答原样；已经在目标位置（不连 hub、退出 0）时 `{ "position": <位置>, "moved": false }` |
 | `collection delete` | hub 应答原样；`--dry-run` 时 `{ dry_run: true, would_delete: "<命令行里的地址>", practices_stay: true }`（不连 hub、退出 0）。没带 `--yes` → `E_USAGE`、退出 64 |
 
-### 通用接口与子账户
+### 通用接口与别名
 
 | 命令 | 成功时的输出 |
 |---|---|
 | `api [方法] <路径> [-f 键=值] [-H 头:值] [--input <文件\|->]` | 2xx 的应答体**字节原样**（是 JSON 就原样是 JSON，不是就原样不是；空体什么都不输出），退出 0。方法省略是 `GET`；`-f` 在 `GET`／`HEAD` 进查询串、其余方法进 JSON 体；值像数字、`true`／`false`／`null`、`{…}`／`[…]`／`"…"` 的按字面量解析（**超出安全整数的不转、加引号强制成字符串**：`-f phone="13800000000"`）；完整网址、覆盖 `authorization`／`host`、`-f` 与 `--input` 同用 → `E_USAGE`。非 2xx 走统一错误出口 |
-| `sub-account list` | hub 应答原样（`{ subAccounts: […] }`） |
-| `sub-account create <名字> [--cap <字节>]` | `{ username, id, ak, identity_file, current: true }`——AK 落成一份身份并成为当前身份 |
-| `sub-account rotate-ak <名字>` | `{ username, ak, prefix, identity_updated }`（盘上没有它的 AK 身份时 `identity_updated: false`） |
-| `sub-account revoke <名字>` | `{ username, revoked: true, identity_removed }` |
-| `sub-account set-cap <名字> <字节\|none>` | `{ username, storage_cap_bytes }`（`none` 是 `null`） |
-| `sub-account delete <名字>` | 不带 `--code` 只发验证码（发到主账户手机）：`{ username, sms_required: true, phone }`，退出 0；stderr 提示带 `--code` 的重跑命令 |
-| `sub-account delete <名字> --code <验证码>` | `{ username, deleted: true, identity_removed }`。错码／过期／没先发码 → hub 的 `smsCodeInvalid`、退出 1，`hint` 是重跑提示 |
+| `alias list` | hub 应答原样（`{ aliases: [{ name, createdAt, instanceCount, collectionCount }] }`） |
+| `alias create <名字>` | 201 应答原样（`{ name, createdAt }`）。名字本地预检（1-20 位、字母开头、单个连字符、发送前小写归一；超长/坏字符 → `E_USAGE`、退出 64 不发请求）；保护名、占名、上限由 hub 判（`E_ALIAS_PROTECTED`、`E_ALIAS_NAME_TAKEN`、`E_ALIAS_LIMIT`，退出码照 HTTP 映射） |
+| `alias rename <old> <new>` | 200 应答原样（`{ name, previousName }`）。两个位置参数都本地预检；同名 → hub 的 `E_ALIAS_NAME_SAME` 透传（退出 1）；改名保地址（旧别名地址 307 到现用别名），无 warnings |
+| `alias delete <名字>` | 200 应答原样（`{ name, deleted: true, reverted: { instances, collections } }`）＋**同一个对象上追加** `warnings` 数组一条：`content under '<名>/…' now lives in the main account namespace — update published references from '<名>/<practice>' to '<主名>/<practice>'; old /u/<名>/… addresses no longer resolve`（`<主名>`＝当前身份的账号名；无名身份——`PRACTI_TOKEN` 或旧单文件——拿不到主名，这句缩短成不带主名的 `content under '<名>/…' now lives in the main account namespace; old /u/<名>/… addresses no longer resolve`）。撞名 → hub 409 `E_ALIAS_COLLISION`、退出 1，`hint` 指 `practi set`／`practi collection set` 先改一边的名字 |
+| `alias use <名字>` | `{ "account": "<当前身份账号名>", "signature": "<别名名 \| null>" }`，stderr 一行 `run \`practi me\` to confirm`。纯本地（写署名存储 `accounts/signature.json`，不连 hub）；名字与当前身份账号名不分大小写相等＝清空该账号的署名记录（`signature` 为 `null`，回主名），否则小写归一后存；不做存在性校验（敲错由下次创建/改署名的 hub `E_ALIAS_NOT_FOUND`＋hint 暴露）。完全无身份 → `E_NOT_LOGGED_IN`（2）；`PRACTI_TOKEN` 等无名身份无法归键 → `E_LOCAL`（1） |
 
-子账户命令**不做本地范围预检**：缺 `sub-account:manage` 由 hub 的 `403 E_SCOPE` 来分（退出 3，`hint` 是补上这一项后的完整重登命令）；子账户自己的身份来调是 `403 E_SUB_FORBIDDEN`（退出 3，`hint` 叫它 `practi --as <主账户> …`）。按账号名找不到子账户 → `E_LOCAL`（退出 1）。
+`sub-account` 六子命令（list/create/rotate-ak/revoke/set-cap/delete）**退役**：无论怎么调用一律 `E_RETIRED`、退出 64，`message` 指去 `practi alias …` 与 `practi login`，`hint` 是 `run \`practi alias list\` to see your aliases, \`practi login\` to sign in`。
 
 ## 五、预检与兜底
 
-- `delete`、`collection delete` 在连 hub 之前先看凭据：没有身份 → `E_NOT_LOGGED_IN`（2）；凭据的范围里没有 `practice:delete` → `E_SCOPE`（3）并带上面那个 `hint`。**范围预检只对范围已知的凭据做**（OAuth 身份文件、旧的单文件凭据）；AK 与 `PRACTI_TOKEN` 不带范围（AK 就是子账户的全部权限），本地不预检，请求照发、由 hub 判。
+- `delete`、`collection delete` 在连 hub 之前先看凭据：没有身份 → `E_NOT_LOGGED_IN`（2）；凭据的范围里没有 `practice:delete` → `E_SCOPE`（3）并带上面那个 `hint`。**范围预检只对范围已知的凭据做**（OAuth 身份文件、旧的单文件凭据）；`PRACTI_TOKEN` 不带范围，本地不预检，请求照发、由 hub 判。`PRACTI_TOKEN=prak_…` 与盘上 ak 身份在身份解析时即报退役错误（退出 2），不发请求。
 - 参数本身非法（格式、类型、互斥、缺必填）→ `UsageError`（64）；参数合法但对象不存在或状态不允许 → `E_LOCAL`／SDK 已有的码（1）。
 - **身份**：凭据按账号存 `accounts/<账号名>.json`，`accounts/current.json` 是当前身份；一次命令用哪个身份按 `PRACTI_TOKEN` > `--as <账号>` > 当前身份 > 唯一身份 > 旧的单文件凭据。`--as` 写在命令前后都认（`practi --as <账号> <命令>`、`practi <命令> --as <账号>`）。盘上有好几个身份却没有当前身份（当前的那个被登出或删掉了）→ `E_NOT_LOGGED_IN`（2），`message` 列出已有的账号，`hint` 是 `practi --as <account> <command>`。
 - **网络**：一律走 `cli/src/net.ts`（读环境变量与 Windows 系统代理）；回环地址（`localhost`、`127.0.0.0/8`、`::1`）一律直连、不经代理——本机常驻的代理转发 plain-HTTP 时会丢掉 DELETE 的请求体。

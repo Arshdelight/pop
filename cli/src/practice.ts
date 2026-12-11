@@ -126,10 +126,10 @@ export function saveChain(repo: Repo): void {
 
 /**
  * 改名自愈（2026-12-07 账号名可改，push 与 pull 共用）：hub 实例视图应答里的现用账号名
- * （owner.account）与本地链文件记的 owner 不同（账号在别处改过名）→ 链文件改记新名并落盘，
- * stderr 一行提示。一律小写比较（只大小写不同的名字视为同名，不动）；视图没有
- * owner.account、account 是 anonymous（匿名实例）、本地 owner 为空（首推前）时也不动。
- * 返回是否改过。
+ * （owner.account）与本地链文件记的 owner 不同（实践在 hub 上搬了家——账号改名、改署名、
+ * 删别名回迁，2026-12-11 起三个原因同一条路）→ 链文件改记现用名并落盘，stderr 一行提示。
+ * 一律小写比较（只大小写不同的名字视为同名，不动）；视图没有 owner.account、account 是
+ * anonymous（匿名实例）、本地 owner 为空（首推前）时也不动。返回是否改过。
  */
 export function healRenamedOwner(repo: Repo, view: { owner?: unknown }): boolean {
   const account =
@@ -148,7 +148,7 @@ export function healRenamedOwner(repo: Repo, view: { owner?: unknown }): boolean
   const old = repo.chain.owner;
   repo.chain.owner = account;
   saveChain(repo);
-  hint(`this account was renamed on the hub (${old} → ${account}); the practice folder now records the new owner`);
+  hint(`this practice moved on the hub (${old} → ${account}); the practice folder now records the new owner`);
   return true;
 }
 

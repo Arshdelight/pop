@@ -5,7 +5,8 @@ import path from 'node:path';
  * 凭据分账（2026-12-06 定案）：身份按账号名一个文件存（<dataDir>/accounts/<账号名>.json），
  * 另有「当前身份」指针（<dataDir>/accounts/current.json）。两种身份：
  *   oauth — 浏览器登录换来的（有 refresh token，可续签）
- *   ak    — 子账户的访问令牌（prak_ 开头，不能续签）
+ *   ak    — 子账户访问令牌——已退役（2026-12-11），读旧文件用，选中即报退役错误；
+ *           本版零写入方，不再产生新的 AK 身份
  * 升级衔接：旧的单文件凭据（practi.auth.json，更早叫 pop.auth.json）照常可读（legacy），
  * 不迁移不改名，下次登录时才迁入新布局。写入一律原子（tmp + rename）；POSIX 上 chmod 600
  * （Windows 依赖用户级目录权限）。数据目录是 POP workspace、可能在 git 仓库里，密钥不进
@@ -20,7 +21,7 @@ const POP_AUTH_FILE = 'pop.auth.json';
 const ACCOUNTS_DIR = 'accounts';
 const CURRENT_FILE = 'current.json';
 
-/** 凭据身份。oauth＝浏览器登录换来的，可续签；ak＝子账户的访问令牌（prak_ 开头），不能续签 */
+/** 凭据身份。oauth＝浏览器登录换来的，可续签；ak＝子账户访问令牌——已退役，读旧文件用，选中即报退役错误 */
 export type Identity =
   | {
       schema: 1;
@@ -73,8 +74,9 @@ function currentPath(dataDir: string): string {
   return path.join(accountsDir(dataDir), CURRENT_FILE);
 }
 
-/** 原子写：先写 <文件>.tmp-<pid> 再 rename；POSIX 上 chmod 600（照旧单文件凭据的做法） */
-function atomicWrite(file: string, content: string): void {
+/** 原子写：先写 <文件>.tmp-<pid> 再 rename；POSIX 上 chmod 600（照旧单文件凭据的做法）。
+ *  signature.ts（署名存储）也用它——同一套原子写，单一真相 */
+export function atomicWrite(file: string, content: string): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp-${process.pid}`;
   fs.writeFileSync(tmp, content, 'utf8');

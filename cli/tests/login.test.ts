@@ -387,11 +387,11 @@ describe('practi login（身份分账版）', () => {
 
   it('--scopes 指定范围：DCR 与授权网址都用它；不认识的名字 → 退出 64', async () => {
     const home = freshHome(hub.baseUrl);
-    const rs = await driveLogin(home, ['--scopes', 'practice:read sub-account:manage']);
+    const rs = await driveLogin(home, ['--scopes', 'practice:read practice:delete']);
     expect(rs.code).toBe(0);
-    expect(hub.lastRegisterBody?.scope?.split(/\s+/).sort()).toEqual(['practice:read', 'sub-account:manage'].sort());
+    expect(hub.lastRegisterBody?.scope?.split(/\s+/).sort()).toEqual(['practice:read', 'practice:delete'].sort());
     const urlScope = (new URL(rs.authorizeUrl).searchParams.get('scope') ?? '').split(/\s+/).filter((s) => s !== '');
-    expect(urlScope.sort()).toEqual(['practice:read', 'sub-account:manage'].sort());
+    expect(urlScope.sort()).toEqual(['practice:read', 'practice:delete'].sort());
 
     // 不认识的名字：进流程之前就报用法错（等不到授权 URL，直接跑）
     const bad = await pop(home, ['login', '--no-open', '--scopes', 'practice:read not:a:scope']);

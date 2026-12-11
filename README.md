@@ -185,7 +185,7 @@ anywhere
                                 OAuth sign-in (PKCE, browser consent); credentials are
                                 stored per account and the login becomes the current
                                 identity; the six non-dangerous scopes are asked for by
-                                default, `practice:delete` and `sub-account:manage` must
+                                default, only `practice:delete` must
                                 be requested explicitly; --no-open prints the
                                 authorization URL to stderr (one JSON line) instead of
                                 opening a browser
@@ -198,7 +198,7 @@ anywhere
                                 "/" — the credential only ever goes to the hub, full URLs
                                 are rejected
   practi account rename <new-name> [--code <code>]
-                                rename your own account (a sub-account renames itself);
+                                rename your own account;
                                 without --code it only sends an SMS code to the main
                                 account's phone; credentials keep working after the
                                 rename and old addresses (old account / practice names)
@@ -225,17 +225,19 @@ anywhere
   practi account use <name>     make a stored identity the current one (later
                                 commands run as it unless --as); the name is
                                 case-insensitive
-  practi sub-account list
-  practi sub-account create <name> [--cap <bytes>]
-  practi sub-account rotate-ak <name>
-  practi sub-account revoke <name>
-  practi sub-account set-cap <name> <bytes|none>
-  practi sub-account delete <name> [--code <code>]
-                                manage the main account's sub-accounts (needs the
-                                sub-account:manage scope; create stores the new
-                                access key as an identity and makes it current;
-                                delete without --code only sends an SMS code to
-                                the main account's phone)
+  practi alias list
+  practi alias create <name>
+  practi alias rename <old> <new>
+  practi alias delete <name>
+  practi alias use <name>
+                                manage the signing names (aliases) your account
+                                publishes under; delete reverts the alias's content
+                                to the main account name, use records the default
+                                signature this machine signs with (purely local)
+  practi sub-account <list|create|rotate-ak|revoke|set-cap|delete>
+                                RETIRED — sub-accounts no longer exist; signing names
+                                are `practi alias …`, credentials come from
+                                `practi login` (any invocation exits 64 with E_RETIRED)
   practi ls [--remote [<owner>]] [--json]
                                 cross-practice overview from the practices home
                                 (branch / head / revisions / unpushed per practice);

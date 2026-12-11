@@ -426,7 +426,7 @@ describe('push：首推创建/缺支自动创建/FF/分叉/--force', () => {
     const body = json(out.stdout) as { practice: string; created: boolean; action: string; revisions: number; head: string };
     expect(body).toMatchObject({ practice: `${ME.username}/my-practice`, created: true, action: 'pushed', revisions: 1, head: root });
     expect(out.stderr).toMatch(/invisible to others — request publication with: practi visibility/);
-    expect(mock.createdInstances).toEqual([{ name: 'my-practice', visibility: 'PRIVATE' }]);
+    expect(mock.createdInstances).toEqual([{ name: 'my-practice', visibility: 'PRIVATE', alias: '' }]);
     expect(mock.storeCalls).toBe(1);
     expect(chainOf(repo).owner).toBe(ME.username);
     expect(chainOf(repo).commits[0]!.pushedAt).toBeDefined();

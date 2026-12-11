@@ -129,4 +129,34 @@ describe('practi dispatch: 命令表、帮助、用法错', () => {
     expect(noFileBody.error.message).toContain('--file');
     expect(noFileBody.error.usage).toMatch(/^practi commit /);
   });
+
+  it('sub-account 退役存根：不带或带任意旧子命令 → E_RETIRED、退出 64、hint 指向 practi alias', async () => {
+    for (const args of [['sub-account'], ['sub-account', 'list'], ['sub-account', 'create', 'x'], ['sub-account', 'delete', 'x', '--code', '123456']]) {
+      const r = await pop(tempDataDir(), args);
+      expect(r.code, args.join(' ')).toBe(64);
+      const body = json(r.stdout).error;
+      expect(body.code, args.join(' ')).toBe('E_RETIRED');
+      expect(body.message, args.join(' ')).toContain('sub-accounts are retired');
+      expect(body.hint, args.join(' ')).toContain('practi alias list');
+    }
+  });
+
+  it('alias 五子命令可达：未登录时各自落到命令本体（E_NOT_LOGGED_IN、退出 2），不是未知命令', async () => {
+    const dir = tempDataDir();
+    await init(dir);
+    const cases: string[][] = [
+      ['alias', 'list'],
+      ['alias', 'create', 'my-agent'],
+      ['alias', 'rename', 'old', 'new'],
+      ['alias', 'delete', 'my-agent'],
+      ['alias', 'use', 'my-agent'],
+    ];
+    for (const args of cases) {
+      const r = await pop(dir, args);
+      expect(r.code, args.join(' ')).toBe(2);
+      const body = json(r.stdout).error;
+      expect(body.code, args.join(' ')).toBe('E_NOT_LOGGED_IN');
+      expect(body.message, args.join(' ')).not.toContain('unknown subcommand');
+    }
+  });
 });

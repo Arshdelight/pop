@@ -346,7 +346,7 @@ describe('practi fork：POST /forks 的请求体与输出', () => {
     expect(forkPosts).toHaveLength(1);
     expect(forkPosts[0]!.owner).toBe('alice');
     expect(forkPosts[0]!.name).toBe('deploy');
-    expect(forkPosts[0]!.body).toEqual({});
+    expect(forkPosts[0]!.body).toEqual({ alias: '' });
     expect(json(r.stdout)).toEqual({
       id: 'id-deploy',
       name: 'deploy',
@@ -364,7 +364,7 @@ describe('practi fork：POST /forks 的请求体与输出', () => {
     const home = await hubHome();
     const r = await pop(home, ['fork', 'alice/deploy', '--name', 'my-deploy', '--private']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    expect(forkPosts[0]!.body).toEqual({ name: 'my-deploy', visibility: 'PRIVATE' });
+    expect(forkPosts[0]!.body).toEqual({ name: 'my-deploy', visibility: 'PRIVATE', alias: '' });
     expect(json(r.stdout)).toMatchObject({ name: 'my-deploy', visibility: 'PRIVATE' });
   });
 
@@ -374,7 +374,7 @@ describe('practi fork：POST /forks 的请求体与输出', () => {
     const home = await hubHome();
     const r = await pop(home, ['fork', 'alice/deploy', '--mirror']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    expect(forkPosts[0]!.body).toEqual({ mirror: true });
+    expect(forkPosts[0]!.body).toEqual({ mirror: true, alias: '' });
     expect(json(r.stdout)).toMatchObject({ mirror: true, visibility: 'PUBLIC' });
     expect(r.stderr).toContain('`practi set tester/deploy --mirror off`');
   });
@@ -387,7 +387,7 @@ describe('practi fork：POST /forks 的请求体与输出', () => {
     expect(bare.code).toBe(64);
     expect(json(bare.stdout).error.code).toBe('E_USAGE');
     expect(json(bare.stdout).error.message).toContain("a fork copies someone else's practice — give its full address: `practi fork <owner>/<name>`");
-    expect(json(bare.stdout).error.usage).toBe('practi fork <owner>/<name> [--name <n>] [--private] [--mirror] [--clone [--dir <path>]]');
+    expect(json(bare.stdout).error.usage).toBe('practi fork <owner>/<name> [--name <n>] [--private] [--mirror] [--alias <n>] [--clone [--dir <path>]]');
 
     const branchy = await pop(home, ['fork', 'alice/deploy@main']);
     expect(branchy.code).toBe(64);

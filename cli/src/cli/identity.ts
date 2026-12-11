@@ -22,7 +22,8 @@ export interface ResolvedIdentity {
   username: string | null;
   /** 这次请求的基址 */
   hub: string;
-  /** oauth＝可续签；ak＝访问令牌；static＝环境变量给的裸令牌（不是 prak_ 开头，也不续签） */
+  /** oauth＝可续签；ak＝退役（选中即抛，运行时不可达）；static＝环境变量给的裸令牌
+   *  （不是 prak_ 开头，也不续签） */
   kind: 'oauth' | 'ak' | 'static';
   accessToken: string;
   /** kind 是 oauth、且来自身份文件或旧文件时有；续签要回写它 */
@@ -48,6 +49,15 @@ function hubMismatch(username: string, issued: string, hub: string): CliError {
 }
 
 function fromStoredIdentity(source: IdentitySource, id: Identity, hub: string): ResolvedIdentity {
+  // AK＝退役（2026-12-11）：盘上旧文件照读（类型可达性），选中即报退役错误——
+  // named/current/only 三条选中路径都经这里，一处拦全。不静默跳到别的身份
+  // （身份不存在了，不是换个人）
+  if (id.kind === 'ak') {
+    throw new NotLoggedInError(
+      `stored identity "${id.username}" uses a retired access key — sign in again with \`practi login\``,
+      'practi login',
+    );
+  }
   if (id.hub !== hub) throw hubMismatch(id.username, id.hub, hub);
   return {
     source,
@@ -73,11 +83,18 @@ export function resolveIdentity(dataDir: string): ResolvedIdentity {
   const envToken = process.env.PRACTI_TOKEN?.trim();
   if (envToken) {
     hint('PRACTI_TOKEN is set — --as and the stored identity are ignored');
+    // prak_ 开头＝退役的子账户访问令牌：零网络请求、确定性退出 2（hub 侧裸打照旧 401，两面对齐）
+    if (envToken.startsWith('prak_')) {
+      throw new NotLoggedInError(
+        'access keys (prak_…) are retired — sign in with `practi login`',
+        'practi login',
+      );
+    }
     return {
       source: 'env',
       username: null,
       hub,
-      kind: envToken.startsWith('prak_') ? 'ak' : 'static',
+      kind: 'static',
       accessToken: envToken,
     };
   }

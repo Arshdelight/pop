@@ -17,6 +17,8 @@ import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
 import { CliError, EXIT, NotLoggedInError, UsageError, hubFailure, scopeHint } from '../cli/errors.js';
 import { hint, printJson } from '../cli/output.js';
+import { resolveSignature } from '../signature.js';
+import { ACCOUNT_NAME_MAX, ACCOUNT_PATTERN } from './alias.js';
 
 /**
  * practi collection：实践集（hub v0.2.32 起）的 CLI 面。实践集是登录者自建的有序清单，
@@ -56,16 +58,32 @@ export interface CollectionOpts {
   mirror?: boolean;
   /** move：--to */
   to?: string;
+  /** new / set / add：--alias（署名；new/add=创建落点，set=改署名，""＝回主名） */
+  alias?: string;
 }
 
 const LS_USAGE = 'collection ls [<owner>] [--json]';
-const NEW_USAGE = 'collection new <name> [--description <text>] [--public]';
+const NEW_USAGE = 'collection new <name> [--description <text>] [--public] [--alias <n>]';
 const SHOW_USAGE = 'collection show <[owner/]name> [--json]';
-const SET_USAGE = 'collection set <[owner/]name> [--name <n>] [--description <text>] [--public|--private|--anonymous]';
+const SET_USAGE = 'collection set <[owner/]name> [--name <n>] [--description <text>] [--public|--private|--anonymous] [--alias <name|"">]';
 const DELETE_USAGE = 'collection delete <[owner/]name> --yes';
-const ADD_USAGE = 'collection add <[owner/]collection> <[owner/]practice> [--fork|--mirror]';
+const ADD_USAGE = 'collection add <[owner/]collection> <[owner/]practice> [--fork|--mirror] [--alias <n>]';
 const REMOVE_USAGE = 'collection remove <[owner/]collection> <[owner/]practice|#N>';
 const MOVE_USAGE = 'collection move <[owner/]collection> <[owner/]practice|#N> --to <N>';
+
+/** 改署名（collection set --alias）的非空值本地预检：与 alias 命令同源（ACCOUNT_PATTERN+20）；
+ *  空串合法＝回主名。不合法 → UsageError 64 不发请求 */
+function checkAliasValue(raw: string, usage: string): string {
+  if (raw === '') return '';
+  const name = raw.trim().toLowerCase();
+  if (name.length > ACCOUNT_NAME_MAX || !ACCOUNT_PATTERN.test(name)) {
+    throw new UsageError(
+      `--alias expects an alias name (start with a letter, then letters, digits or single dashes, up to ${ACCOUNT_NAME_MAX}) or "" for the main account name`,
+      usage,
+    );
+  }
+  return name;
+}
 
 /** 实践集与实践共用的地址：`<owner>/<name>`、匿名三段 `anonymous/<name>/<seq>`（序号纯数字），
  *  或只写 `<name>`（= 自己的）。实践集名可以是中文，字符规则由 hub 把关——这里只看结构 */
@@ -313,7 +331,7 @@ export async function runCollection(opts: CollectionOpts): Promise<number> {
       if (name.includes('/')) {
         throw new UsageError('a new collection is created under your account — give just the name', NEW_USAGE);
       }
-      const body: Record<string, unknown> = { name };
+      const body: Record<string, unknown> = { name, alias: resolveSignature(dataDir, opts.alias) };
       if (opts.description !== undefined) body.description = opts.description;
       if (opts.public === true) body.visibility = 'PUBLIC';
       printJson(await writeCollection(dataDir, remote, 'POST', '/api/v1/collections', body, { name }));
@@ -348,10 +366,19 @@ export async function runCollection(opts: CollectionOpts): Promise<number> {
       ) {
         throw new UsageError('--public, --private and --anonymous are mutually exclusive', SET_USAGE);
       }
-      if (opts.name === undefined && opts.description === undefined && opts.public !== true && opts.private !== true && opts.anonymous !== true) {
+      if (
+        opts.name === undefined &&
+        opts.description === undefined &&
+        opts.public !== true &&
+        opts.private !== true &&
+        opts.anonymous !== true &&
+        opts.alias === undefined
+      ) {
         // 缺必填的改动项：是用法错，与实例级 practi set 同口径
-        throw new UsageError('nothing to set — give at least one of --name/--description/--public/--private/--anonymous', SET_USAGE);
+        throw new UsageError('nothing to set — give at least one of --name/--description/--public/--private/--anonymous/--alias', SET_USAGE);
       }
+      // 改署名：未传不带键；空串原样发送＝回主名；非空先过本地预检
+      const alias = opts.alias !== undefined ? checkAliasValue(opts.alias, SET_USAGE) : undefined;
       const addr = await collectionAddress(dataDir, remote, positional[0], SET_USAGE);
       const body: Record<string, unknown> = {};
       if (opts.name !== undefined) body.name = opts.name;
@@ -359,6 +386,7 @@ export async function runCollection(opts: CollectionOpts): Promise<number> {
       if (opts.public === true) body.visibility = 'PUBLIC';
       if (opts.private === true) body.visibility = 'PRIVATE';
       if (opts.anonymous === true) body.visibility = 'ANONYMOUS';
+      if (alias !== undefined) body.alias = alias;
       printJson(
         await writeCollection(
           dataDir,
@@ -446,6 +474,8 @@ export async function runCollection(opts: CollectionOpts): Promise<number> {
       if (practiceRef.seq === undefined && practiceRef.owner !== undefined) body.owner = practiceRef.owner;
       if (opts.fork === true) body.mode = 'fork';
       if (opts.mirror === true) body.mode = 'mirror';
+      // fork/镜像收藏产生新内容时的署名落点（普通收藏不产生新内容，hub 归一）；''＝主名
+      body.alias = resolveSignature(dataDir, opts.alias);
       printJson(
         await writeCollection(
           dataDir,

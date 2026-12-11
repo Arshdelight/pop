@@ -624,7 +624,7 @@ describe('practi collection new', () => {
     const home = await hubHome();
     const r = await pop(home, ['collection', 'new', 'reading-list2']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    expect(requests.find((q) => q.method === 'POST' && q.path === '/api/v1/collections')!.body).toEqual({ name: 'reading-list2' });
+    expect(requests.find((q) => q.method === 'POST' && q.path === '/api/v1/collections')!.body).toEqual({ name: 'reading-list2', alias: '' });
     expect(json(r.stdout)).toEqual({ id: expect.any(String), name: 'reading-list2', visibility: 'PRIVATE', owner: ME });
   });
 
@@ -637,6 +637,7 @@ describe('practi collection new', () => {
       name: 'recipes',
       description: 'good ones',
       visibility: 'PUBLIC',
+      alias: '',
     });
     expect(json(r.stdout)).toEqual({ id: expect.any(String), name: 'recipes', visibility: 'PUBLIC', owner: ME });
   });
@@ -649,7 +650,7 @@ describe('practi collection new', () => {
     const body = json(r.stdout);
     expect(body.error.code).toBe('E_USAGE');
     expect(body.error.message).toContain('give just the name');
-    expect(body.error.usage).toBe('practi collection new <name> [--description <text>] [--public]');
+    expect(body.error.usage).toBe('practi collection new <name> [--description <text>] [--public] [--alias <n>]');
     expect(requests).toEqual([]);
   });
 
@@ -660,7 +661,7 @@ describe('practi collection new', () => {
     expect(r.code).toBe(64);
     const body = json(r.stdout);
     expect(body.error.code).toBe('E_USAGE');
-    expect(body.error.usage).toBe('practi collection new <name> [--description <text>] [--public]');
+    expect(body.error.usage).toBe('practi collection new <name> [--description <text>] [--public] [--alias <n>]');
   });
 
   it('五种错误码各给规格里的提示（hint），退出码按 HTTP 状态', async () => {
@@ -859,7 +860,7 @@ describe('practi collection set', () => {
     expect(none.code).toBe(64);
     const noneBody = json(none.stdout);
     expect(noneBody.error.code).toBe('E_USAGE');
-    expect(noneBody.error.message).toBe('nothing to set — give at least one of --name/--description/--public/--private/--anonymous');
+    expect(noneBody.error.message).toBe('nothing to set — give at least one of --name/--description/--public/--private/--anonymous/--alias');
 
     const both = await pop(home, ['collection', 'set', 'tester/c1', '--public', '--private']);
     expect(both.code).toBe(64);
@@ -960,7 +961,7 @@ describe('practi collection add', () => {
     const home = await hubHome();
     const bare = await pop(home, ['collection', 'add', 'tester/c1', 'my-notes']);
     expect(bare.code, `stdout=${bare.stdout} stderr=${bare.stderr}`).toBe(0);
-    expect(requests.find((q) => q.path === '/api/v1/collections/tester/c1/items')!.body).toEqual({ name: 'my-notes' });
+    expect(requests.find((q) => q.path === '/api/v1/collections/tester/c1/items')!.body).toEqual({ name: 'my-notes', alias: '' });
     expect(json(bare.stdout)).toEqual({ id: expect.any(String), instance: { owner: ME, name: 'my-notes' } });
 
     const owned = await pop(home, ['collection', 'add', 'c1', 'alice/pan-seared-steak']);
@@ -968,6 +969,7 @@ describe('practi collection add', () => {
     expect(requests.filter((q) => q.path === '/api/v1/collections/tester/c1/items')[1]!.body).toEqual({
       owner: 'alice',
       name: 'pan-seared-steak',
+      alias: '',
     });
     expect(json(owned.stdout)).toEqual({ id: expect.any(String), instance: { owner: 'alice', name: 'pan-seared-steak' } });
   });
@@ -981,6 +983,7 @@ describe('practi collection add', () => {
       owner: 'alice',
       name: 'pan-seared-steak',
       mode: 'fork',
+      alias: '',
     });
     expect(json(fork.stdout)).toEqual({ id: expect.any(String), instance: { owner: ME, name: 'pan-seared-steak' } });
 
@@ -990,6 +993,7 @@ describe('practi collection add', () => {
       owner: 'alice',
       name: 'sourdough',
       mode: 'mirror',
+      alias: '',
     });
     expect(json(mirror.stdout)).toEqual({ id: expect.any(String), instance: { owner: ME, name: 'sourdough' } });
   });
@@ -1255,7 +1259,7 @@ describe('匿名 ref（2026-12-01）：三段地址与 --anonymous', () => {
     const home = await hubHome();
     const r = await pop(home, ['collection', 'add', 'tester/c1', 'anonymous/quiet-notes/4']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    expect(requests.find((q) => q.path === '/api/v1/collections/tester/c1/items')!.body).toEqual({ ref: 'anonymous/quiet-notes/4' });
+    expect(requests.find((q) => q.path === '/api/v1/collections/tester/c1/items')!.body).toEqual({ ref: 'anonymous/quiet-notes/4', alias: '' });
     expect(json(r.stdout)).toEqual({ id: expect.any(String), instance: { owner: 'anonymous', name: 'quiet-notes' } });
   });
 
