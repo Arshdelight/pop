@@ -126,10 +126,14 @@ export function saveChain(repo: Repo): void {
 
 /**
  * 改名自愈（2026-12-07 账号名可改，push 与 pull 共用）：hub 实例视图应答里的现用账号名
- * （owner.account）与本地链文件记的 owner 不同（实践在 hub 上搬了家——账号改名、改署名、
- * 删别名回迁，2026-12-11 起三个原因同一条路）→ 链文件改记现用名并落盘，stderr 一行提示。
+ * （owner.account）与本地链文件记的 owner 不同（账号在 hub 上改过名——旧地址仍解析得到，
+ * 视图 200 并回现用名）→ 链文件改记现用名并落盘，stderr 一行提示。
  * 一律小写比较（只大小写不同的名字视为同名，不动）；视图没有 owner.account、account 是
  * anonymous（匿名实例）、本地 owner 为空（首推前）时也不动。返回是否改过。
+ *
+ * 只对账号改名成立。实践改署名（practi set --alias）与删别名回迁不走这条路：hub 不保留
+ * 旧署名地址（别名不标归属，不往主名跳），旧坐标的视图是 404、到不了这里——那种情况给
+ * ADDRESS_GONE_HINT。
  */
 export function healRenamedOwner(repo: Repo, view: { owner?: unknown }): boolean {
   const account =
@@ -151,6 +155,12 @@ export function healRenamedOwner(repo: Repo, view: { owner?: unknown }): boolean
   hint(`this practice moved on the hub (${old} → ${account}); the practice folder now records the new owner`);
   return true;
 }
+
+/** 实例视图 404（E_INSTANCE_NOT_FOUND）时给 agent 的提示，push 与 pull 共用：已推送过的实践，
+ *  地址在 hub 上解析不到——多半是它在别处被改了署名、所在的别名被删，或实例被删。
+ *  hub 不保留旧署名地址，本地也没法推断它搬去了哪，只能让它查自己的清单后重新 clone。 */
+export const ADDRESS_GONE_HINT =
+  'this address no longer resolves on the hub — the practice may have been re-signed to another name (`practi set --alias`), its alias may have been deleted, or the practice was deleted; run `practi ls --remote` to see what you still have and clone it again under its current address';
 
 /** 当前支头（空仓库=null） */
 export function chainHead(chain: ChainFile, branch?: string): string | null {

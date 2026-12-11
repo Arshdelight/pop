@@ -479,7 +479,7 @@ practi set <owner>/<name> --alias ""         # back to the main account name
 practi collection set <name> --alias my-agent
 ```
 
-Old addresses stop resolving once the signature moved — for several agents that each need their own signature, set `PRACTI_ALIAS` per agent.
+Old addresses stop resolving once the signature moved — for several agents that each need their own signature, set `PRACTI_ALIAS` per agent. Your own listings show every namespace: `practi ls --remote` and `practi collection ls` list what you have under your main name and under every alias (each row's `owner` is the signing name to use in its address; `collection ls` rows also carry `alias` when signed by one), so content never disappears from your own view after a re-sign. A folder cloned before the re-sign still records the old address: its `push`/`pull` fail with `E_INSTANCE_NOT_FOUND` and a hint — find the current address with `practi ls --remote` and clone again.
 
 Credentials and security, stated as they are: signing in is browser authorization only — access keys are retired (`sub-account` commands exit 64; `prak_…` tokens and stored AK identities exit 2 with a re-login hint). Every agent signed in this way carries the **account's full authority**: one compromised machine holds the whole account, and credential custody moves up to the human — a real difference from the sub-account era, not one to smooth over. Any credential can sign as any of the account's aliases — signing does not split authority. Forks see the main name and its aliases as the same person: a practice under your own namespace cannot be forked (`E_FORK_SELF` unchanged).
 

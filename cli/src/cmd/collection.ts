@@ -311,16 +311,22 @@ export async function runCollection(opts: CollectionOpts): Promise<number> {
             : `${owner} has no public collections on the hub`
         );
       }
-      printJson(
-        list.map((r) => ({
-          ...(owner !== undefined ? { owner } : {}),
-          name: r.name,
-          visibility: r.visibility,
-          description: r.description,
-          items: r.items,
-          updated: r.updated,
-        }))
-      );
+      // 自己的清单（不带 owner）：hub 给了署名段就每行带上——主名空间与别名空间可以同名，光看名字
+      // 分不清是哪一份，操作它的坐标是 `<owner>/<name>`；别名署名的行再带 alias。
+      // 旧版 hub 不给这两个键，输出保持原来的形状。带 owner 的分支输出请求里的账号
+      const rowOf = (r: CollectionListItem) =>
+        owner !== undefined
+          ? { owner, name: r.name, visibility: r.visibility, description: r.description, items: r.items, updated: r.updated }
+          : {
+              ...(r.owner !== null ? { owner: r.owner } : {}),
+              ...(r.owner !== null && r.alias ? { alias: r.alias } : {}),
+              name: r.name,
+              visibility: r.visibility,
+              description: r.description,
+              items: r.items,
+              updated: r.updated,
+            };
+      printJson(list.map(rowOf));
       return 0;
     }
     case 'new': {

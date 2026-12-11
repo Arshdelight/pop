@@ -32,6 +32,8 @@ let includeOwner: boolean;
 let hubChain: { seq: number; root_hash: string; parent_hash: string | null }[];
 let remoteDocs: Map<string, unknown>;
 let requests: MockRequest[];
+/** 在 hub 上已不解析的实例视图路径（改署名、删别名回迁后旧地址的真实形态：404 E_INSTANCE_NOT_FOUND） */
+let goneAddresses: Set<string>;
 
 function respond(res: http.ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'content-type': 'application/json' });
@@ -44,6 +46,7 @@ function resetHub(account: string): void {
   hubChain = [];
   remoteDocs = new Map();
   requests = [];
+  goneAddresses = new Set();
 }
 
 beforeAll(async () => {
@@ -65,6 +68,11 @@ beforeAll(async () => {
       // 实例视图（被测应答）：旧地址照常解析，owner.account 回现用账号名；匿名三段坐标回 anonymous
       const instMatch = /^\/api\/v1\/instances\/([^/]+)\/([^/]+)(?:\/(\d+))?$/.exec(p);
       if (instMatch && req.method === 'GET') {
+        // 改署名／删别名回迁后的旧地址：hub 不保留它（别名不标归属），视图 404
+        if (goneAddresses.has(p)) {
+          respond(res, 404, { error: 'Instance not found', code: 'E_INSTANCE_NOT_FOUND' });
+          return;
+        }
         const name = decodeURIComponent(instMatch[2]!);
         const anonSeq = instMatch[3] !== undefined ? Number(instMatch[3]) : undefined;
         respond(res, 200, {
@@ -179,21 +187,42 @@ describe('push：改名自愈', () => {
     expect(requests.some((q) => q.path === '/api/v1/instances/liz/p/branches/main/revisions')).toBe(true);
   });
 
-  it('改署名／删别名回迁同一个自愈（owner=happy、视图回 liz）：链文件改记 liz、stderr 同款提示', async () => {
+  it('改署名或删别名回迁后的旧地址（视图 404）：不自愈，退出 1 带提示去查现坐标；链文件不动', async () => {
+    // 2026-12-12 审查修正：hub 不保留旧署名地址（别名不标归属，不往主名跳），旧克隆的 push 拿不到
+    // 视图——改名自愈只对账号改名成立（视图 200 才走得到）。之前这条用例的假 hub 让旧地址照常
+    // 回 200，是真实 hub 给不出的应答
     const home = await hubHome();
     resetHub('liz');
+    goneAddresses.add('/api/v1/instances/happy/p');
     const { repo } = await practiceWithOwner(home, 'happy');
     const out = await runIn(repo, home, ['push']);
-    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
-    expect(json(out.stdout).practice).toBe('liz/p');
-    expect(out.stderr).toContain('this practice moved on the hub (happy → liz); the practice folder now records the new owner');
-    expect(chainOf(repo).owner).toBe('liz');
-    expect(requests[0]).toMatchObject({ method: 'GET', path: '/api/v1/instances/happy/p' });
-    expect(requests.some((q) => q.method === 'POST' && q.path === '/api/v1/instances/liz/p/branches/main/revisions')).toBe(true);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(1);
+    const error = json(out.stdout).error as { code: string; status?: number; hint?: string };
+    expect(error.code).toBe('E_INSTANCE_NOT_FOUND');
+    expect(error.status).toBe(404);
+    expect(error.hint).toContain('practi ls --remote');
+    expect(error.hint).toContain('practi set --alias');
+    // 没有可依据的新名：链文件不动，也没有自愈提示；只发了一次视图请求
+    expect(chainOf(repo).owner).toBe('happy');
+    expect(out.stderr).not.toContain('moved on the hub');
+    expect(requests).toHaveLength(1);
   });
 });
 
 describe('pull：改名自愈', () => {
+  it('改署名或删别名回迁后的旧地址（视图 404）：不自愈，退出 1 带提示去查现坐标；链文件不动', async () => {
+    const home = await hubHome();
+    resetHub('liz');
+    goneAddresses.add('/api/v1/instances/happy/p');
+    const { repo } = await practiceWithOwner(home, 'happy');
+    const out = await runIn(repo, home, ['pull']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(1);
+    const error = json(out.stdout).error as { code: string; status?: number; hint?: string };
+    expect(error.code).toBe('E_INSTANCE_NOT_FOUND');
+    expect(error.hint).toContain('practi ls --remote');
+    expect(chainOf(repo).owner).toBe('happy');
+    expect(out.stderr).not.toContain('moved on the hub');
+  });
   it('无新修订也落盘：up-to-date 输出新名、链文件改记 liz2、stderr 提示', async () => {
     const home = await hubHome();
     resetHub('liz2');

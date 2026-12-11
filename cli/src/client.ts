@@ -740,6 +740,11 @@ export interface CollectionListItem {
   items: number;
   /** ISO 时间；hub 没给=null */
   updated: string | null;
+  /** 署名段（hub v0.2.59 起带）：这份实践集所在空间的对外名字——主名空间＝账号名，别名空间＝
+   *  别名名。操作它的坐标是 `<owner>/<name>`；两个空间可以同名。旧版 hub 不给这个键＝null */
+  owner: string | null;
+  /** 别名署名时＝别名名；主名署名、或旧版 hub 不给这个键＝null */
+  alias: string | null;
 }
 
 /** 条目指向的实践（对当前观察者可见时才有）；null=已不可用 */
@@ -795,6 +800,8 @@ function collectionList(body: Record<string, unknown>): CollectionListItem[] {
         visibility: text(r.visibility) ?? 'PRIVATE',
         items: typeof r.item_count === 'number' ? r.item_count : 0,
         updated: text(r.updated_at),
+        owner: text(r.owner_account),
+        alias: text(r.alias),
       },
     ];
   });

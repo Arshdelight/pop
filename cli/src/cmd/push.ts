@@ -7,6 +7,7 @@ import { hint, printJson } from '../cli/output.js';
 import { mirrorStoppedNote } from './fork.js';
 import { shortHash } from '../render.js';
 import {
+  ADDRESS_GONE_HINT,
   chainHead,
   healRenamedOwner,
   openPool,
@@ -198,7 +199,15 @@ export async function pushRepo(
     viewRes = await authedFetch(opts.dataDir, `${base}?branch=${encodeURIComponent(branch)}`);
     view = (await viewRes.json().catch(() => ({}))) as Record<string, unknown>;
   }
-  if (!viewRes.ok) throw await hubFailure(viewRes, undefined, grantedScopes(opts.dataDir));
+  if (!viewRes.ok) {
+    // 已推送过的实践地址解析不到（改署名／删别名回迁／实例被删）：改名自愈到不了（视图不是 200），
+    // 给一条能照着做的提示
+    throw await hubFailure(
+      viewRes,
+      view.code === 'E_INSTANCE_NOT_FOUND' ? ADDRESS_GONE_HINT : undefined,
+      grantedScopes(opts.dataDir)
+    );
+  }
   // 改名自愈：视图应答的现用账号名 ≠ 本地记录（账号在别处改过名）→ 链文件改记新名，
   // 这次 push 余下的地址（POST 路径、结果对象的 practice）都用新名
   if (healRenamedOwner(repo, view)) {
