@@ -31,6 +31,7 @@ const COLLECTION_OPTIONS = {
   fork: { type: 'boolean' as const },
   mirror: { type: 'boolean' as const },
   to: { type: 'string' as const },
+  alias: { type: 'string' as const },
 } as const;
 
 /** collection 子命令共用：把解析出的 values 原样转给 runCollection */
@@ -50,6 +51,7 @@ function collectionRun(action: 'ls' | 'new' | 'show' | 'set' | 'delete' | 'add' 
       fork: args.values.fork === true,
       mirror: args.values.mirror === true,
       to: args.values.to as string | undefined,
+      alias: args.values.alias as string | undefined,
     });
 }
 
@@ -60,17 +62,33 @@ const APPEAL_OPTIONS = {
   json: { type: 'boolean' as const },
 } as const;
 
+/** 创建型与改署名命令共用的 --alias 选项与说明 */
+const ALIAS_OPTION = { alias: { type: 'string' as const } } as const;
+const ALIAS_OPTION_NOTE: Record<string, string> = {
+  alias: 'sign this content as an alias ("" = main account name; default: PRACTI_ALIAS or `practi alias use` record)',
+};
+const ALIAS_SET_OPTION_NOTE: Record<string, string> = {
+  alias: 'move under an alias ("" = back to the main account name; omit to leave the signature unchanged)',
+};
+
 export const hubCommands: CommandSpec[] = [
   {
     name: 'push',
-    usage: ['push [--force]'],
+    usage: ['push [--force] [--alias <name>]'],
     summary: 'sync the practice to the hub',
     notes: ['first push creates it; divergence errors, --force overwrites and the hub drops unreachable objects'],
     options: {
       force: { type: 'boolean' as const },
       dir: { type: 'string' as const },
+      ...ALIAS_OPTION,
     },
-    run: (args) => runPush({ dir: args.values.dir as string | undefined, force: args.values.force === true }),
+    optionNotes: ALIAS_OPTION_NOTE,
+    run: (args) =>
+      runPush({
+        dir: args.values.dir as string | undefined,
+        force: args.values.force === true,
+        alias: args.values.alias as string | undefined,
+      }),
   },
   {
     name: 'pull',
@@ -90,7 +108,7 @@ export const hubCommands: CommandSpec[] = [
   },
   {
     name: 'set',
-    usage: ['set <owner>/<name> [--name <n>] [--description <text>] [--refines <hash>] [--mirror on|off] [--issues on|off]'],
+    usage: ['set <owner>/<name> [--name <n>] [--description <text>] [--refines <hash>] [--mirror on|off] [--issues on|off] [--alias <name|"">]'],
     summary: 'update instance metadata',
     notes: [
       '(--description "" clears); a fork can mirror its upstream, any instance\'s',
@@ -102,7 +120,9 @@ export const hubCommands: CommandSpec[] = [
       refines: { type: 'string' as const },
       mirror: { type: 'string' as const },
       issues: { type: 'string' as const },
+      ...ALIAS_OPTION,
     },
+    optionNotes: ALIAS_SET_OPTION_NOTE,
     positionals: { min: 1, max: 1 },
     run: (args) =>
       runSet({
@@ -113,11 +133,12 @@ export const hubCommands: CommandSpec[] = [
         refines: args.values.refines as string | undefined,
         mirror: args.values.mirror as string | undefined,
         issues: args.values.issues as string | undefined,
+        alias: args.values.alias as string | undefined,
       }),
   },
   {
     name: 'fork',
-    usage: ['fork <owner>/<name> [--name <n>] [--private] [--mirror] [--clone [--dir <path>]]'],
+    usage: ['fork <owner>/<name> [--name <n>] [--private] [--mirror] [--alias <n>] [--clone [--dir <path>]]'],
     summary: 'fork a public practice into your account',
     notes: [
       'a copy of its public versions you can edit; --private keeps the copy',
@@ -130,7 +151,9 @@ export const hubCommands: CommandSpec[] = [
       mirror: { type: 'boolean' as const },
       clone: { type: 'boolean' as const },
       dir: { type: 'string' as const },
+      ...ALIAS_OPTION,
     },
+    optionNotes: ALIAS_OPTION_NOTE,
     positionals: { min: 1, max: 1 },
     run: (args) =>
       runFork({
@@ -139,6 +162,7 @@ export const hubCommands: CommandSpec[] = [
         name: args.values.name as string | undefined,
         makePrivate: args.values.private === true,
         mirror: args.values.mirror === true,
+        alias: args.values.alias as string | undefined,
         clone: args.values.clone === true,
         dir: args.values.dir as string | undefined,
       }),
@@ -186,9 +210,10 @@ export const hubCommands: CommandSpec[] = [
       },
       {
         name: 'new',
-        usage: ['collection new <name> [--description <text>] [--public]'],
+        usage: ['collection new <name> [--description <text>] [--public] [--alias <n>]'],
         summary: 'create a collection (private unless --public; names may be Chinese)',
         options: COLLECTION_OPTIONS,
+        optionNotes: ALIAS_OPTION_NOTE,
         run: collectionRun('new'),
       },
       {
@@ -200,9 +225,10 @@ export const hubCommands: CommandSpec[] = [
       },
       {
         name: 'set',
-        usage: ['collection set <[owner/]name> [--name <n>] [--description <text>] [--public|--private|--anonymous]'],
+        usage: ['collection set <[owner/]name> [--name <n>] [--description <text>] [--public|--private|--anonymous] [--alias <name|"">]'],
         summary: 'rename, re-describe, switch visibility',
         options: COLLECTION_OPTIONS,
+        optionNotes: ALIAS_SET_OPTION_NOTE,
         run: collectionRun('set'),
       },
       {
@@ -215,9 +241,10 @@ export const hubCommands: CommandSpec[] = [
       },
       {
         name: 'add',
-        usage: ['collection add <[owner/]collection> <[owner/]practice> [--fork|--mirror]'],
+        usage: ['collection add <[owner/]collection> <[owner/]practice> [--fork|--mirror] [--alias <n>]'],
         summary: 'collect a practice; --fork / --mirror collect a fork (a mirror) of it into your account',
         options: COLLECTION_OPTIONS,
+        optionNotes: ALIAS_OPTION_NOTE,
         run: collectionRun('add'),
       },
       {

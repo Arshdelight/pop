@@ -4,6 +4,7 @@ import { hubUrl } from '../cli/hub.js';
 import { CliError, UsageError } from '../cli/errors.js';
 import { printJson } from '../cli/output.js';
 import { cloneRefString, parseCloneRef } from './clone.js';
+import { ACCOUNT_NAME_MAX, ACCOUNT_PATTERN } from './alias.js';
 
 export interface SetOpts {
   dataDir?: string;
@@ -15,11 +16,13 @@ export interface SetOpts {
   mirror?: string;
   /** 讨论开关（取值 on / off）；任何实例都可改 */
   issues?: string;
+  /** 改署名：未传=不动；""=回主名；名字=迁移到该别名（非空先过本地预检） */
+  alias?: string;
 }
 
 /** usage 进错误对象（reportFatal 补 "practi " 前缀后与旧的 stderr 用法行同形） */
 const SET_USAGE =
-  'set <owner>/<name> [--name <new-name>] [--description <text>] [--refines <hash>] [--mirror on|off] [--issues on|off]   ("" clears description / refines)';
+  'set <owner>/<name> [--name <new-name>] [--description <text>] [--refines <hash>] [--mirror on|off] [--issues on|off] [--alias <name|"">]   ("" clears description / refines)';
 
 /** 镜像开关的四种 409：能照着做的提示（进 error.hint；message 保持 hub 的口径） */
 function mirrorHintOf(e: HubApiError, address: string): string | null {
@@ -75,8 +78,20 @@ export async function runSet(opts: SetOpts): Promise<number> {
   }
   if (opts.mirror !== undefined) patch.mirror = opts.mirror === 'on';
   if (opts.issues !== undefined) patch.issues_enabled = opts.issues === 'on';
+  // 改署名（与“改成匿名”同机制）：未传不带键；空串原样发送＝回主名；非空先过本地预检
+  // （与 alias 命令同源的 ACCOUNT_PATTERN+20）。目标空间撞名＝hub 409 E_DUPLICATE，照常映射退出 1
+  if (opts.alias !== undefined) {
+    const name = opts.alias.trim().toLowerCase();
+    if (name !== '' && (name.length > ACCOUNT_NAME_MAX || !ACCOUNT_PATTERN.test(name))) {
+      throw new UsageError(
+        `--alias expects an alias name (start with a letter, then letters, digits or single dashes, up to ${ACCOUNT_NAME_MAX}) or "" for the main account name`,
+        SET_USAGE,
+      );
+    }
+    patch.alias = name;
+  }
   if (Object.keys(patch).length === 0) {
-    throw new UsageError('nothing to set — give at least one of --name/--description/--refines/--mirror/--issues', SET_USAGE);
+    throw new UsageError('nothing to set — give at least one of --name/--description/--refines/--mirror/--issues/--alias', SET_USAGE);
   }
   const { owner, name } = parsed;
   const address = cloneRefString(parsed);

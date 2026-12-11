@@ -177,7 +177,7 @@ npm install -g @arshdelight/practi
   practi login [--scopes <a b …>] [--no-open]
                                 OAuth 登录（PKCE，浏览器授权）；凭据按账号存放，
                                 登录后即成为当前身份；默认申请六项非危险范围，
-                                `practice:delete` 与 `sub-account:manage` 必须显式
+                                只有 `practice:delete` 必须显式
                                 申请；--no-open 不开浏览器，把授权网址打到
                                 stderr（一行 JSON）
   practi logout                 吊销并删除一份身份（默认当前身份，--as 可指定）
@@ -187,7 +187,7 @@ npm install -g @arshdelight/practi
                                 原样打印；<path> 必须以 / 开头——凭据只发给
                                 hub，完整网址一律拒绝
   practi account rename <new-name> [--code <code>]
-                                改自己的账号名（子账户改自己的）；不带 --code 只给主账户
+                                改自己的账号名；不带 --code 只给主账户
                                 手机发验证码，带 --code 才改名；改名后凭据不失效，旧地址
                                 （旧账号名／实践名）在旧名被别人注册前一直有效（被注册后
                                 会 404——受影响的克隆工作区要重新 clone）；经旧地址克隆
@@ -205,16 +205,18 @@ npm install -g @arshdelight/practi
                                 纯本地，未登录也能跑
   practi account use <name>     把一份已存身份设为当前（之后不带 --as 的命令都以它
                                 执行）；名字不分大小写
-  practi sub-account list
-  practi sub-account create <name> [--cap <bytes>]
-  practi sub-account rotate-ak <name>
-  practi sub-account revoke <name>
-  practi sub-account set-cap <name> <bytes|none>
-  practi sub-account delete <name> [--code <code>]
-                                管理主账户的子账户（需要 sub-account:manage
-                                范围；create 会把新访问密钥存成身份并切为
-                                当前身份；delete 不带 --code 时只给主账户
-                                手机发验证码）
+  practi alias list
+  practi alias create <name>
+  practi alias rename <old> <new>
+  practi alias delete <name>
+  practi alias use <name>
+                                管理本账户的别名（发布内容时的署名）；delete 会把
+                                别名名下的内容自动回主名，use 记下本机默认署名
+                                （纯本地）
+  practi sub-account <list|create|rotate-ak|revoke|set-cap|delete>
+                                已退役——子账户不复存在；署名用 `practi alias …`，
+                                登录用 `practi login`（任何调用都以 E_RETIRED
+                                退出 64）
   practi ls [--remote [<owner>]] [--json]
                                 practices 家目录的跨实践概览
                                 （每个实践的分支 / 头 / 版本数 / 未推送数）；

@@ -7,6 +7,7 @@ import { hint, printJson } from '../cli/output.js';
 import { mirrorStoppedNote } from './fork.js';
 import { shortHash } from '../render.js';
 import {
+  ADDRESS_GONE_HINT,
   chainHead,
   healRenamedOwner,
   openPool,
@@ -15,6 +16,7 @@ import {
   type ChainCommit,
   type Repo,
 } from '../practice.js';
+import { resolveSignature } from '../signature.js';
 
 export interface PushOpts {
   dataDir?: string;
@@ -22,6 +24,8 @@ export interface PushOpts {
   dir?: string;
   /** 强推：本地链覆盖远端支头（hub 清不可达对象）；分叉时必须 */
   force?: boolean;
+  /** --alias <n>：首推创建实例时的署名（显式档，""=主名）；实例已存在时地址已携带署名，不参与请求 */
+  alias?: string;
 }
 
 /** push 的结果对象（契约第四节）：revisions=这次推上去的条数；blobs_uploaded 只在传过字节时带 */
@@ -99,13 +103,13 @@ async function ensureRemoteBlobs(
 }
 
 /** 实例在 hub 侧不存在时创建（首次 push 诞生），回填 owner。
- *  幂等：hub 已有同名实例（换机器重推/上次创建后中断）→ owner=登录账号（实例名
- *  归属于本人命名空间）。失败一律 throw（统一错误出口）。 */
-async function ensureHubInstance(repo: Repo, dataDir: string, remote: string): Promise<string> {
+ *  幂等：hub 已有同名实例（换机器重推/上次创建后中断）→ owner=署名非空 ? 署名 : 登录账号
+ *  （撞名按请求的目标命名空间判——首推请求带署名段，实例名归属于该命名空间）。失败一律 throw。 */
+async function ensureHubInstance(repo: Repo, dataDir: string, remote: string, signature: string): Promise<string> {
   const res = await authedFetch(dataDir, '/api/v1/instances', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ name: repo.chain.name, visibility: 'PRIVATE' }),
+    body: JSON.stringify({ name: repo.chain.name, visibility: 'PRIVATE', alias: signature }),
   });
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (res.ok) {
@@ -121,13 +125,15 @@ async function ensureHubInstance(repo: Repo, dataDir: string, remote: string): P
     repo.chain.owner = owner;
     return owner;
   }
-  // 已有同名实例（E_DUPLICATE）→ 归属本人：owner=登录账号
+  // 已有同名实例（E_DUPLICATE）→ 归属请求的目标命名空间：署名非空=署名段，否则=登录账号
   if (res.status === 409 || body.code === 'E_DUPLICATE') {
     const me = await authedFetch(dataDir, '/api/auth/me');
     const meBody = (await me.json().catch(() => ({}))) as { username?: unknown };
-    if (me.ok && typeof meBody.username === 'string' && meBody.username !== '') {
-      repo.chain.owner = meBody.username;
-      return meBody.username;
+    const meName = me.ok && typeof meBody.username === 'string' && meBody.username !== '' ? meBody.username : null;
+    const owner = signature !== '' ? signature : meName;
+    if (owner !== null) {
+      repo.chain.owner = owner;
+      return owner;
     }
     throw new CliError(
       'E_DUPLICATE',
@@ -158,12 +164,13 @@ function exportDoc(repo: Repo, root: string): unknown | null {
  */
 export async function pushRepo(
   repo: Repo,
-  opts: { dataDir: string; remote: string; force?: boolean }
+  opts: { dataDir: string; remote: string; force?: boolean; alias?: string }
 ): Promise<PushOutcome> {
-  // 首推：hub 无此实例 → 创建（owner 回填；诞生门）
+  // 首推：hub 无此实例 → 创建（owner 回填；诞生门）。署名三级选法在这里定一次：
+  // 创建请求恒带 body.alias（''＝主名）；实例已存在时 flag 不参与请求（地址携带署名）
   let created = false;
   if (repo.chain.owner === null) {
-    const owner = await ensureHubInstance(repo, opts.dataDir, opts.remote);
+    const owner = await ensureHubInstance(repo, opts.dataDir, opts.remote, resolveSignature(opts.dataDir, opts.alias));
     created = true;
     saveChain(repo);
     hint(`invisible to others — request publication with: practi visibility ${owner}/${repo.chain.name} public`);
@@ -192,7 +199,15 @@ export async function pushRepo(
     viewRes = await authedFetch(opts.dataDir, `${base}?branch=${encodeURIComponent(branch)}`);
     view = (await viewRes.json().catch(() => ({}))) as Record<string, unknown>;
   }
-  if (!viewRes.ok) throw await hubFailure(viewRes, undefined, grantedScopes(opts.dataDir));
+  if (!viewRes.ok) {
+    // 已推送过的实践地址解析不到（改署名／删别名回迁／实例被删）：改名自愈到不了（视图不是 200），
+    // 给一条能照着做的提示
+    throw await hubFailure(
+      viewRes,
+      view.code === 'E_INSTANCE_NOT_FOUND' ? ADDRESS_GONE_HINT : undefined,
+      grantedScopes(opts.dataDir)
+    );
+  }
   // 改名自愈：视图应答的现用账号名 ≠ 本地记录（账号在别处改过名）→ 链文件改记新名，
   // 这次 push 余下的地址（POST 路径、结果对象的 practice）都用新名
   if (healRenamedOwner(repo, view)) {
@@ -427,6 +442,6 @@ export async function runPush(opts: PushOpts): Promise<number> {
   if (head === null) {
     throw new CliError('E_LOCAL', `practice "${repo.chain.name}" has no revisions yet — write the working file and \`practi commit -m "..."\` first`, EXIT.FAILED);
   }
-  printJson(await pushRepo(repo, { dataDir, remote: hubUrl(), force: opts.force }));
+  printJson(await pushRepo(repo, { dataDir, remote: hubUrl(), force: opts.force, alias: opts.alias }));
   return 0;
 }

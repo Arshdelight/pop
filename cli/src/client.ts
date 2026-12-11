@@ -207,11 +207,6 @@ export async function authedRequest(
 
   let res = await call(id.accessToken);
   if (res.status === 401) {
-    if (id.kind === 'ak') {
-      throw new NotLoggedInError(
-        `access key for "${id.username}" was rejected by the hub (401) — rotate it on the hub (settings → sub-accounts) or run \`practi sub-account rotate-ak ${id.username}\` as the main account`,
-      );
-    }
     if (id.kind === 'static') {
       throw new NotLoggedInError('PRACTI_TOKEN was rejected by the hub (401) — it may have expired');
     }
@@ -707,19 +702,20 @@ export interface ForkResult {
 
 /** POST /api/v1/instances/<ref 路径>/forks：fork 一个实践到自己名下。
  *  body 只带调用方给的字段（name/visibility/mirror 都可省——缺省由 hub 决定：
- *  名字沿用上游、可见性跟随上游、mirror=false）。 */
+ *  名字沿用上游、可见性跟随上游、mirror=false；alias=署名落点，''＝主名）。 */
 export async function forkInstanceOnHub(
   dataDir: string,
   remote: string,
   owner: string,
   name: string,
   seq: number | undefined,
-  body: { name?: string; visibility?: 'PRIVATE' | 'PUBLIC'; mirror?: boolean }
+  body: { name?: string; visibility?: 'PRIVATE' | 'PUBLIC'; mirror?: boolean; alias?: string }
 ): Promise<ForkResult> {
   const payload: Record<string, unknown> = {};
   if (body.name !== undefined) payload.name = body.name;
   if (body.visibility !== undefined) payload.visibility = body.visibility;
   if (body.mirror !== undefined) payload.mirror = body.mirror;
+  if (body.alias !== undefined) payload.alias = body.alias;
   const res = await authedFetch(
     dataDir,
     `/api/v1/instances/${hubRefPath(owner, name, seq)}/forks`,
@@ -744,6 +740,11 @@ export interface CollectionListItem {
   items: number;
   /** ISO 时间；hub 没给=null */
   updated: string | null;
+  /** 署名段（hub v0.2.59 起带）：这份实践集所在空间的对外名字——主名空间＝账号名，别名空间＝
+   *  别名名。操作它的坐标是 `<owner>/<name>`；两个空间可以同名。旧版 hub 不给这个键＝null */
+  owner: string | null;
+  /** 别名署名时＝别名名；主名署名、或旧版 hub 不给这个键＝null */
+  alias: string | null;
 }
 
 /** 条目指向的实践（对当前观察者可见时才有）；null=已不可用 */
@@ -799,6 +800,8 @@ function collectionList(body: Record<string, unknown>): CollectionListItem[] {
         visibility: text(r.visibility) ?? 'PRIVATE',
         items: typeof r.item_count === 'number' ? r.item_count : 0,
         updated: text(r.updated_at),
+        owner: text(r.owner_account),
+        alias: text(r.alias),
       },
     ];
   });

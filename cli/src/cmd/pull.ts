@@ -4,7 +4,7 @@ import { fetchRemoteDoc } from '../client.js';
 import { fetchInstanceChain } from '../sync.js';
 import { CliError, EXIT } from '../cli/errors.js';
 import { printJson } from '../cli/output.js';
-import { dirtyGuardMessage, healRenamedOwner, isDirty, openPool, resolveRepo, saveChain, writeWorkingFile } from '../practice.js';
+import { dirtyGuardMessage, healRenamedOwner, isDirty, openPool, resolveRepo, saveChain, writeWorkingFile, ADDRESS_GONE_HINT } from '../practice.js';
 import { shortHash } from '../render.js';
 
 export interface PullOpts {
@@ -37,7 +37,16 @@ export async function runPull(opts: PullOpts): Promise<number> {
   }
   openPool(repo); // 池标记就绪检查（practice.yaml/nodes 缺失即在此报）
 
-  const view = await fetchInstanceChain(dataDir, remote, chain.owner, chain.name, chain.seq, chain.current);
+  // 视图 404（改署名／删别名回迁／实例被删）：改名自愈到不了，给一条能照着做的提示
+  let view: Awaited<ReturnType<typeof fetchInstanceChain>>;
+  try {
+    view = await fetchInstanceChain(dataDir, remote, chain.owner, chain.name, chain.seq, chain.current);
+  } catch (e) {
+    if (e instanceof CliError && e.code === 'E_INSTANCE_NOT_FOUND') {
+      throw new CliError(e.code, e.message, EXIT.FAILED, undefined, e.status, ADDRESS_GONE_HINT);
+    }
+    throw e;
+  }
   // 改名自愈：视图应答的现用账号名 ≠ 本地记录（账号在别处改过名）→ 链文件改记新名
   // （healRenamedOwner 内落盘，这次没有新修订也生效），之后的拉取与结果地址都用新名
   healRenamedOwner(repo, view);

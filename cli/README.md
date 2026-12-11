@@ -67,7 +67,7 @@ Four exceptions keep non-JSON stdout: `--help` / `help`, `spec`, `web`'s startup
 
 ## Identities, login and scopes
 
-Credentials are stored **per account** in the config home (default `~/.practi`): `accounts/<name>.json` holds each account's OAuth credentials or access key, `accounts/current.json` marks the current identity, and `practi.client.json` keeps the registered OAuth client (reused across logins). Practices themselves are plain folders wherever you keep your documents. One command uses one identity, by priority: `PRACTI_TOKEN` (env) > `--as <account>` > the current identity > the only stored identity. Old single-file credentials keep working and are migrated into this layout on the next login; an access key (see [Sub-accounts](#sub-accounts-agents-as-principals)) is stored as a third kind of identity. When several identities exist and none is current, the error lists the stored accounts and `hint` says `practi --as <account> <command>`.
+Credentials are stored **per account** in the config home (default `~/.practi`): `accounts/<name>.json` holds each account's OAuth credentials or access key, `accounts/current.json` marks the current identity, and `practi.client.json` keeps the registered OAuth client (reused across logins). Practices themselves are plain folders wherever you keep your documents. One command uses one identity, by priority: `PRACTI_TOKEN` (env) > `--as <account>` > the current identity > the only stored identity. Old single-file credentials keep working and are migrated into this layout on the next login; access keys (from retired sub-accounts) are no longer accepted — stored AK identities error with a re-login hint. When several identities exist and none is current, the error lists the stored accounts and `hint` says `practi --as <account> <command>`.
 
 ```bash
 practi login        # OAuth sign-in (PKCE, browser consent); stores credentials under the
@@ -87,7 +87,7 @@ practi me           # version, config home, hub and the signed-in identity (JSON
 }
 ```
 
-`practi login` asks for the **six non-dangerous scopes by default**; the two dangerous ones are never granted implicitly — request them explicitly with `--scopes` (wording as on the hub's consent page):
+`practi login` asks for the **six non-dangerous scopes by default**; the dangerous one is never granted implicitly — request it explicitly with `--scopes` (wording as on the hub's consent page):
 
 | Scope | Grants |
 |---|---|
@@ -98,7 +98,6 @@ practi me           # version, config home, hub and the signed-in identity (JSON
 | `ticket:read` | read your tickets |
 | `ticket:write` | submit feedback and reports, reply to tickets |
 | `profile:write` | edit your profile and avatar |
-| `sub-account:manage` | **dangerous** — manage sub-accounts (create, rotate and revoke access keys); only with an explicit `--scopes` |
 
 A token that lacks a scope gets hub `403 E_SCOPE` (exit 3), and `error.hint` carries the complete re-login command — your current scopes kept, the missing one added.
 
@@ -146,10 +145,11 @@ straight from the hub (an address — <owner>/<name>[@branch] — needs no local
   practi log <owner>/<name>[@branch] [--limit N] [--json]
                                    the hub revision history, tip first (dated)
   practi set <owner>/<name> [--name <n>] [--description <text>] [--refines <hash>]
-                                   [--mirror on|off] [--issues on|off]
+                                   [--mirror on|off] [--issues on|off] [--alias <name|"">]
                                    update instance metadata (--description "" clears);
                                    a fork can mirror its upstream, any instance's
-                                   discussions can be switched off or on
+                                   discussions can be switched off or on; --alias moves
+                                   it under an alias ("" = back to the main name)
   practi commit <owner>/<name>[@branch] --file <path|-> [-m <msg>]
                                    [--base <hash|vN>] [--amend] [--force]
                                    commit a document file straight to the hub, no local
@@ -210,8 +210,8 @@ anywhere
                                 OAuth sign-in (PKCE, browser consent); credentials are
                                 stored per account and the login becomes the current
                                 identity; the six non-dangerous scopes are asked for by
-                                default, `practice:delete` and `sub-account:manage` must
-                                be requested explicitly; --no-open prints the
+                                default, only `practice:delete` must be requested
+                                explicitly; --no-open prints the
                                 authorization URL to stderr (one JSON line) instead of
                                 opening a browser
   practi logout                 revoke and drop one stored identity (the current one
@@ -223,7 +223,7 @@ anywhere
                                 "/" — the credential only ever goes to the hub, full URLs
                                 are rejected
   practi account rename <new-name> [--code <code>]
-                                rename your own account (a sub-account renames itself);
+                                rename your own account;
                                 without --code it only sends an SMS code to the main
                                 account's phone; credentials keep working after the
                                 rename and old addresses (old account / practice names)
@@ -250,17 +250,19 @@ anywhere
   practi account use <name>     make a stored identity the current one (later
                                 commands run as it unless --as); the name is
                                 case-insensitive
-  practi sub-account list
-  practi sub-account create <name> [--cap <bytes>]
-  practi sub-account rotate-ak <name>
-  practi sub-account revoke <name>
-  practi sub-account set-cap <name> <bytes|none>
-  practi sub-account delete <name> [--code <code>]
-                                manage the main account's sub-accounts (needs the
-                                sub-account:manage scope; create stores the new
-                                access key as an identity and makes it current;
-                                delete without --code only sends an SMS code to
-                                the main account's phone)
+  practi alias list
+  practi alias create <name>
+  practi alias rename <old> <new>
+  practi alias delete <name>
+  practi alias use <name>
+                                manage the signing names (aliases) your account
+                                publishes under; delete reverts the alias's content
+                                to the main account name, use records the default
+                                signature this machine signs with (purely local)
+  practi sub-account <list|create|rotate-ak|revoke|set-cap|delete>
+                                RETIRED — sub-accounts no longer exist; signing names
+                                are `practi alias …`, credentials come from
+                                `practi login` (any invocation exits 64 with E_RETIRED)
   practi ls [--remote [<owner>]] [--json]
                                 cross-practice overview from the practices home
                                 (branch / head / revisions / unpushed per practice);
@@ -279,8 +281,9 @@ anywhere
                                 may be Chinese)
   practi collection show <[owner/]name> [--json]
                                 a collection and its items, in order
-  practi collection set <[owner/]name> [--name <n>] [--description <text>] [--public|--private|--anonymous]
-                                rename, re-describe, switch visibility
+  practi collection set <[owner/]name> [--name <n>] [--description <text>] [--public|--private|--anonymous] [--alias <name|"">]
+                                rename, re-describe, switch visibility, move under an
+                                alias ("" = back to the main account name)
   practi collection delete <[owner/]name> --yes
                                 delete the collection — its practices stay (--dry-run
                                 prints what would be deleted without touching the hub)
@@ -341,24 +344,24 @@ Editing is replacing: content addressing means a commit produces a **new root ha
 
 A practice folder maps one-to-one onto a hub **instance** — a single-owner, GitHub-like home for one POP's revision chain with branches. `practi push` births the hub copy on first push; `practi clone <owner>/<name>` brings a full chain down as a folder. To find what to clone: `practi ls --remote` lists your practices on the hub, `practi search --remote [query]` browses or searches the public ones (plus your own), and `practi clone <name>` takes one of your own without the owner. Content addressing is untouched: the hub re-derives hashes server-side with the same SDK, and visibility follows the instance (PUBLIC chains readable by anyone, PRIVATE only by the owner). Whatever touches your account — and every clone — needs `practi login` (browsing and searching public practices is the one thing that works anonymously). Reading a revision, its history, or editing instance metadata (`show` / `log` / `set` with an `<owner>/<name>` address) works straight against the hub, no local folder involved. A **fork** is your copy of someone's public practice: `practi fork <owner>/<name>` puts it under your account (public like its upstream unless `--private`; `--clone` also brings it down as a folder). A fork with no versions of its own can **mirror** its upstream instead (`fork --mirror`, or `practi set <owner>/<name> --mirror on|off`): it then shows the upstream's public versions as they change and stores nothing of its own — the first version you commit into it turns mirroring off, and the command says so. Forks and mirrors start with discussions off; `practi set <owner>/<name> --issues on|off` switches them on any practice. A **collection** is an ordered list of practices you curate: `practi collection new <name>`, then `practi collection add <collection> <owner>/<name>` collects a practice as it is, or with `--fork` / `--mirror` collects a fork (a mirror) of it into your account so the content stays even if the original disappears. `practi collection show <collection>` lists the items with their numbers; `remove` and `move` take a practice's address or its `#N`. Reading a collection's items needs practihub v0.2.33 or later. To look around someone's corner of the hub, `practi ls --remote <owner>` and `practi collection ls <owner>` list an account's public practices and collections — no login needed (the latter needs practihub v0.2.34 or later).
 
-### Sub-accounts (agents as principals)
+### Aliases (signing names for agents)
 
-A main account can open **sub-accounts** — separate accounts with their own access key and an optional storage cap — so an agent can act on the hub without holding the main credentials:
-
-```bash
-practi login --scopes "practice:read practice:write notification:read ticket:read ticket:write profile:write sub-account:manage"
-practi sub-account create my-agent
-practi --as my-agent push
-```
-
-`sub-account create` prints the access key **once** and stores it as an identity file, which becomes the current identity — run the next command as it with `--as`, or set `PRACTI_TOKEN`. All six subcommands need the `sub-account:manage` scope (the hub answers `403 E_SCOPE` without it, with the full re-login command in `hint`); a sub-account's own identity calling them gets `403 E_SUB_FORBIDDEN` — switch back with `--as`. Deleting a sub-account is deliberately two steps, because it is not undoable:
+An alias is one of your account's **signing names**: content can be published under an alias, so an agent's practices carry the alias — not your main name. An alias is not an account: it cannot log in and has no password, phone, quota or settings page; avatar and bio come from the main account's profile. An account has up to 10 aliases by default, named like account names (a letter first, then 1-20 characters of letters, digits and single dashes; protected names cannot be taken):
 
 ```bash
-practi sub-account delete my-agent            # { "username": "my-agent", "sms_required": true, "phone": "138****1234" }
-practi sub-account delete my-agent --code 123456
+practi alias list            # your aliases, with per-alias content counts
+practi alias create my-agent
+practi alias rename my-agent bot-2
+practi alias delete my-agent # content reverts to the main account name automatically;
+                             # a name clash in the main namespace refuses the delete (409
+                             # E_ALIAS_COLLISION) — rename one side first
+practi alias use my-agent    # record this machine's default signature ("" or the main
+                             # account name clears it)
 ```
 
-The first call only sends a verification code to the main account's phone (valid 5 minutes); the second deletes. `rotate-ak` replaces the access key (the old one dies immediately), `revoke` kills all of the sub-account's credentials, `set-cap` sets or clears its storage cap.
+Which name content is signed under follows a three-level choice: the `--alias` flag > the `PRACTI_ALIAS` environment variable > the `practi alias use` record (empty = the main account name). The creation commands take `--alias`: `new --file`, `push` (first push), `fork`, `collection new`, `collection add --fork|--mirror`. Already-published content is re-signed after the fact — the same mechanism as going anonymous (`practi set <owner>/<name> --alias my-agent`, `--alias ""` back to the main name, `practi collection set <name> --alias …`); old addresses stop resolving once the signature moved, and agents that each need their own signature set `PRACTI_ALIAS` per agent.
+
+Credentials and security, stated as they are: signing in is browser authorization only — access keys are retired (`sub-account` commands exit 64; `prak_…` tokens and stored AK identities exit 2 with a re-login hint). Every agent signed in this way carries the **account's full authority**: one compromised machine holds the whole account, and credential custody moves up to the human — a real difference from the sub-account era, not one to smooth over. Any credential can sign as any of the account's aliases — signing does not split authority. Forks see the main name and its aliases as the same person: a practice under your own namespace cannot be forked (`E_FORK_SELF` unchanged).
 
 ### Any endpoint: practi api
 

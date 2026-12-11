@@ -4,6 +4,7 @@ import { hubUrl } from '../cli/hub.js';
 import { CliError, UsageError } from '../cli/errors.js';
 import { hint, printJson } from '../cli/output.js';
 import { cloneRefString, cloneRepo, parseCloneRef, type CloneResult } from './clone.js';
+import { resolveSignature } from '../signature.js';
 
 export interface ForkOpts {
   dataDir?: string;
@@ -14,6 +15,8 @@ export interface ForkOpts {
   makePrivate?: boolean;
   /** 建出来就是镜像：跟随上游的公开版本，不存自己的版本 */
   mirror?: boolean;
+  /** --alias <n>：fork 落点的署名（显式档，""=主名） */
+  alias?: string;
   /** fork 完顺手克隆到本地文件夹 */
   clone?: boolean;
   /** 配合 --clone：克隆目标目录（缺省 cwd/<name>） */
@@ -21,7 +24,7 @@ export interface ForkOpts {
 }
 
 /** usage 进错误对象（reportFatal 补 "practi " 前缀后与旧的 stderr 用法行同形） */
-const FORK_USAGE = 'fork <owner>/<name> [--name <n>] [--private] [--mirror] [--clone [--dir <path>]]';
+const FORK_USAGE = 'fork <owner>/<name> [--name <n>] [--private] [--mirror] [--alias <n>] [--clone [--dir <path>]]';
 
 /** fork 的三种专属错误码：能照着做的提示（进 error.hint；message 保持 hub 的口径） */
 function forkHintOf(e: HubApiError, createdName: string, src: string): string | null {
@@ -55,10 +58,12 @@ export async function runFork(opts: ForkOpts): Promise<number> {
   const src = cloneRefString(parsed);
   const dataDir = opts.dataDir ?? defaultDataDir();
   const remote = hubUrl();
-  const body: { name?: string; visibility?: 'PRIVATE' | 'PUBLIC'; mirror?: boolean } = {};
+  const body: { name?: string; visibility?: 'PRIVATE' | 'PUBLIC'; mirror?: boolean; alias?: string } = {};
   if (opts.name !== undefined) body.name = opts.name;
   if (opts.makePrivate === true) body.visibility = 'PRIVATE';
   if (opts.mirror === true) body.mirror = true;
+  // 署名落点：创建请求恒带 body.alias＝三级选法的结果（''＝主名，hub 归一）
+  body.alias = resolveSignature(dataDir, opts.alias);
   let created: ForkResult;
   try {
     created = await forkInstanceOnHub(dataDir, remote, owner, name, parsed.seq, body);

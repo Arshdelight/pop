@@ -664,7 +664,7 @@ describe('new --file：hub 上诞生实例', () => {
     const file = writeDoc(parent, 'first.json', DOC3);
     const out = await runIn(parent, home, ['new', NAME, '--file', file, '-m', 'first']);
     expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
-    expect(createdInstances).toEqual([{ name: NAME, visibility: 'PRIVATE' }]);
+    expect(createdInstances).toEqual([{ name: NAME, visibility: 'PRIVATE', alias: '' }]);
     expect(revisionPosts).toHaveLength(1);
     expect(revisionPosts[0]!.branch).toBe('main');
     expect(revisionPosts[0]!.body.parent_hash).toBeNull();

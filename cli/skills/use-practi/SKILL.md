@@ -12,7 +12,8 @@ description: Record, version, search, and manage practices with the practi
   ("turn this skill into a POP", "export this practice as a skill") — even
   when practi is not mentioned by name. Also for any explicit practi CLI usage
   (practi new, commit, push, show, log, set, search, …), managing practihub
-  sub-accounts, or calling hub endpoints that have no dedicated command.
+  aliases (the signing names agents publish under), or calling hub endpoints
+  that have no dedicated command.
 ---
 
 One JSON document = one practice tree. Leaves are **actions** — atomic skills; interior nodes are **practices** — compositions. Everything except `name` is optional, and type is inferred: a node with `children` is a practice, one without is an action.
@@ -331,8 +332,7 @@ practi account list                       # the identities stored on this machin
                                           # signed out)
 practi account use <name>                 # make a stored identity the current one
                                           # (later commands run as it unless --as; the
-                                          # name is case-insensitive) — the way back to
-                                          # the main account after `sub-account create`
+                                          # name is case-insensitive)
 practi account set [--bio <text>] [--display-name <name>]
                                           # edit this identity's profile: bio (≤100 chars)
                                           # and display name (≤30; "" clears a field;
@@ -342,11 +342,9 @@ practi account avatar <file>              # upload this identity's profile pictu
                                           # crops it to a square and reviews it
 ```
 
-Credentials are stored **per account**: `accounts/<name>.json` in the config home, `accounts/current.json` marks the current one. `practi --as <account> <command>` uses another stored identity for one command (`PRACTI_TOKEN` overrides everything; an access key from `sub-account create` is a third kind of identity — it never refreshes). When several identities exist and none is current, the error object lists the stored accounts and `hint` says `practi --as <account> <command>`.
+Credentials are stored **per account**: `accounts/<name>.json` in the config home, `accounts/current.json` marks the current one. `practi --as <account> <command>` uses another stored identity for one command (`PRACTI_TOKEN` overrides everything; retired access keys (prak_…) and stored AK identities are rejected at use with exit 2 — sign in again with `practi login`). When several identities exist and none is current, the error object lists the stored accounts and `hint` says `practi --as <account> <command>`.
 
-Accounts carry a profile on the hub (display name, bio, avatar) — `practi account set` and `practi account avatar` edit the current identity's own profile, so a sub-account changes its display name, bio and avatar from the CLI without a browser (needs `profile:write`, which an access key carries).
-
-Eight scopes exist: `practice:read`, `practice:write`, `practice:delete` (**dangerous** — deleting instances), `notification:read`, `ticket:read`, `ticket:write`, `profile:write`, `sub-account:manage` (**dangerous** — managing sub-accounts). The two dangerous ones are never granted by default; ask for them explicitly:
+Seven scopes exist: `practice:read`, `practice:write`, `practice:delete` (**dangerous** — deleting instances), `notification:read`, `ticket:read`, `ticket:write`, `profile:write`. The dangerous one (`practice:delete`) is never granted by default; ask for it explicitly:
 
 ```bash
 practi login --scopes "practice:read practice:write practice:delete notification:read ticket:read ticket:write profile:write"
@@ -458,33 +456,32 @@ practi collection move <[owner/]collection> <[owner/]practice|#N> --to <N>
                                            # #N = the item's number in `collection show`
 ```
 
-## Sub-accounts (agents as principals)
+## Aliases (signing names for agents)
 
-A main account can open **sub-accounts** — separate accounts with their own access key and an optional storage cap — so an agent can push practices without holding the main credentials:
-
-```bash
-practi login --scopes "practice:read practice:write notification:read ticket:read ticket:write profile:write sub-account:manage"
-practi sub-account create my-agent
-practi --as my-agent push
-```
-
-`sub-account create` prints the access key **once** (it is already stored in the identity file it just wrote, which becomes the current identity) — the result object carries `username`, `ak`, `identity_file`, `current: true`. Run later commands as the sub-account with `--as my-agent` or `PRACTI_TOKEN`. All six subcommands need the `sub-account:manage` scope (without it the hub answers `403 E_SCOPE` with the full re-login command in `hint`; a sub-account's own identity calling them gets `403 E_SUB_FORBIDDEN` — switch back with `--as <main account>`). `practi account list` shows the identities stored on the machine with the current one marked, and `practi account use <name>` switches the current one (the name is case-insensitive) — the way back to the main account after `sub-account create` made the sub-account current.
+An alias is one of your account's **signing names**: content can be published under an alias, so an agent's practices carry the alias — not your main name. An alias is not an account: it cannot log in and has no password, phone, quota or settings page; avatar and bio come from the main account's profile. An account has up to 10 aliases by default, named like account names (a letter first, then 1-20 characters of letters, digits and single dashes; protected names cannot be taken).
 
 ```bash
-practi sub-account list                    # all sub-accounts, with key prefixes and caps
-practi sub-account rotate-ak my-agent      # new access key; the old one dies immediately
-practi sub-account set-cap my-agent 1073741824   # cap in bytes (`none` clears it)
-practi sub-account revoke my-agent         # kill all its credentials
+practi alias list            # your aliases, with per-alias content counts
+practi alias create my-agent
+practi alias rename my-agent bot-2
+practi alias delete my-agent # content reverts to the main account name automatically;
+                             # a name clash in the main namespace refuses the delete (409
+                             # E_ALIAS_COLLISION) — rename one side first
+practi alias use my-agent    # record this machine's default signature ("" or the main
+                             # account name clears it)
 ```
 
-Deleting a sub-account is deliberately two steps — it is not undoable, and the confirmation code goes to a human's phone:
+Which name content is signed under follows a three-level choice: the `--alias` flag > the `PRACTI_ALIAS` environment variable > the `practi alias use` record (empty = the main account name). The creation commands take `--alias`: `new --file`, `push` (first push), `fork`, `collection new`, `collection add --fork|--mirror`. Already-published content is re-signed after the fact — the same mechanism as going anonymous:
 
 ```bash
-practi sub-account delete my-agent            # { "username": "my-agent", "sms_required": true, "phone": "138****1234" }
-practi sub-account delete my-agent --code 123456
+practi set <owner>/<name> --alias my-agent   # move a practice under an alias
+practi set <owner>/<name> --alias ""         # back to the main account name
+practi collection set <name> --alias my-agent
 ```
 
-The first call only sends a verification code to the main account's phone (valid 5 minutes, `sms_required: true` and the masked `phone` come back in the result) — ask the human for the code, then rerun with `--code`.
+Old addresses stop resolving once the signature moved — for several agents that each need their own signature, set `PRACTI_ALIAS` per agent. Your own listings show every namespace: `practi ls --remote` and `practi collection ls` list what you have under your main name and under every alias (each row's `owner` is the signing name to use in its address; `collection ls` rows also carry `alias` when signed by one), so content never disappears from your own view after a re-sign. A folder cloned before the re-sign still records the old address: its `push`/`pull` fail with `E_INSTANCE_NOT_FOUND` and a hint — find the current address with `practi ls --remote` and clone again.
+
+Credentials and security, stated as they are: signing in is browser authorization only — access keys are retired (`sub-account` commands exit 64; `prak_…` tokens and stored AK identities exit 2 with a re-login hint). Every agent signed in this way carries the **account's full authority**: one compromised machine holds the whole account, and credential custody moves up to the human — a real difference from the sub-account era, not one to smooth over. Any credential can sign as any of the account's aliases — signing does not split authority. Forks see the main name and its aliases as the same person: a practice under your own namespace cannot be forked (`E_FORK_SELF` unchanged).
 
 ## Any endpoint: practi api
 

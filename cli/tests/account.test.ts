@@ -193,21 +193,22 @@ describe('practi account list', () => {
 });
 
 describe('practi account use', () => {
-  it('切到另一身份：指针变了、stdout { username, current: true }、stderr 有 confirm 提示；之后不带 --as 的命令以它执行', async () => {
+  it('切到另一身份：指针变了、stdout { username, current: true }、stderr 有 confirm 提示；ak 身份被选中即报退役错误', async () => {
     const dir = await home([oauthIdentity('liz'), akIdentity('amy')], 'liz');
     const r = await pop(dir, ['account', 'use', 'amy']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     expect(json(r.stdout)).toEqual({ username: 'amy', current: true });
     expect(r.stderr).toContain('run `practi me` to confirm');
     expect(currentPointer(dir)).toBe('amy');
-    // 之后不带 --as 的命令解析到 amy（AK 身份：Bearer 是它的访问令牌）
+    // 之后不带 --as 的命令解析到 amy——AK 已退役（2026-12-11）：选中即报退役错误（退出 2）、零请求
     const me = await pop(dir, ['me']);
-    expect(me.code).toBe(0);
-    const meBody = json(me.stdout);
-    expect(meBody.identity.username).toBe('amy');
-    expect(meBody.identity.kind).toBe('ak');
-    expect(requests.at(-1)!.path).toBe('/api/auth/me');
-    expect(requests.at(-1)!.bearer).toBe('amy-ak-token');
+    expect(me.code).toBe(2);
+    const meBody = json(me.stdout).error;
+    expect(meBody.code).toBe('E_NOT_LOGGED_IN');
+    expect(meBody.message).toContain('amy');
+    expect(meBody.message).toContain('retired access key');
+    expect(meBody.hint).toBe('practi login');
+    expect(requests).toHaveLength(0);
   });
 
   it('名字不分大小写：AMY → amy', async () => {

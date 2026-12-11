@@ -131,23 +131,32 @@ describe('resolveIdentity（直接调函数）', () => {
     expect(hasIdentity(dir)).toBe(false); // --as 点了不存在的名字算没有
   });
 
-  it('PRACTI_TOKEN=prak_… → env/ak/username null；非 prak_ → static；两者都压过 --as', () => {
+  it('PRACTI_TOKEN=prak_… → 退役错误（E_NOT_LOGGED_IN、退出 2、hint 含 practi login）；非 prak_ → static 照旧；static 压过 --as', () => {
     const dir = freshDir();
     saveIdentity(dir, oauthIdentity(DEFAULT_HUB));
     setCurrentIdentity(dir, 'liz');
     selectIdentity({ as: 'liz' });
 
+    // AK 退役（2026-12-11）：prak_ 令牌在身份解析处即拦下，确定性退出 2、零请求
     process.env.PRACTI_TOKEN = 'prak_abc';
-    const ak = resolveIdentity(dir);
-    expect(ak.source).toBe('env');
-    expect(ak.kind).toBe('ak');
-    expect(ak.username).toBeNull();
-    expect(ak.accessToken).toBe('prak_abc');
+    try {
+      resolveIdentity(dir);
+      expect.unreachable('should have thrown');
+    } catch (e) {
+      const err = e as NotLoggedInError & { code?: string; exitCode?: number; hint?: string };
+      expect(err).toBeInstanceOf(NotLoggedInError);
+      expect(err.code).toBe('E_NOT_LOGGED_IN');
+      expect(err.exitCode).toBe(2);
+      expect(err.message).toContain('access keys (prak_…) are retired');
+      expect(err.hint).toBe('practi login');
+    }
 
     process.env.PRACTI_TOKEN = 'bare-token';
     const st = resolveIdentity(dir);
     expect(st.source).toBe('env');
     expect(st.kind).toBe('static');
+    expect(st.username).toBeNull();
+    expect(st.accessToken).toBe('bare-token');
   });
 
   it('身份文件的 hub 与 PRACTI_HUB_URL 不等 → E_IDENTITY_HUB_MISMATCH（CLI 上退出码 2）', () => {
@@ -342,20 +351,20 @@ describe('请求层：AK / 裸令牌 / oauth 续签', () => {
     setCurrentIdentity(dir, null); // 不设指针 → 唯一身份解析
   }
 
-  it('AK 身份：请求头是 Bearer prak_…；hub 回 401 → 退出码 2（E_NOT_LOGGED_IN）且只发一次请求', async () => {
+  it('AK 身份文件：选中即退役错误（退出码 2、hint 含 practi login），零请求', async () => {
     const dir = freshDir();
     const ak: Identity = { schema: 1, kind: 'ak', username: 'amy', hub: hub.baseUrl, access_token: 'prak_abc123' };
     seedAccount(dir, ak);
 
-    hub.instances401 = true;
     const r = await pop(dir, ['ls', '--remote']);
 
     expect(r.code).toBe(2);
-    expect(json(r.stdout).error.code).toBe('E_NOT_LOGGED_IN');
-    expect(json(r.stdout).error.message).toContain('amy');
-    expect(hub.requests).toHaveLength(1);
-    expect(hub.requests[0]!.path).toBe('/api/v1/instances');
-    expect(hub.requests[0]!.authorization).toBe('Bearer prak_abc123');
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_NOT_LOGGED_IN');
+    expect(body.message).toContain('amy');
+    expect(body.message).toContain('retired access key');
+    expect(body.hint).toBe('practi login');
+    expect(hub.requests).toHaveLength(0);
   });
 
   it('PRACTI_TOKEN 裸令牌 + hub 401 → 退出码 2 且只发一次请求', async () => {

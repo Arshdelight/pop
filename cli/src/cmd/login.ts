@@ -35,6 +35,7 @@ import {
 import { validAccessToken } from '../client.js';
 import { fetchUrl } from '../net.js';
 import { openBrowser } from '../web.js';
+import { resolveSignature } from '../signature.js';
 
 export interface LoginOpts {
   dataDir?: string;
@@ -255,6 +256,9 @@ export async function runMe(opts: MeOpts): Promise<number> {
       `this identity is filed under the old name "${id.username}" — the hub now calls it "${hubName}"; the token still works, run \`practi login\` to file it under the new name`,
     );
   }
+  // 生效署名（三级选法）：仅别名署名（非主名）时带该键；env 身份（username=null）下
+  // PRACTI_ALIAS 仍可解析出署名——照解析器语义
+  const signature = resolveSignature(dataDir);
   printJson({
     version: CLI_VERSION,
     pop_spec: POP_SPEC_VERSION,
@@ -265,6 +269,7 @@ export async function runMe(opts: MeOpts): Promise<number> {
       source: id.source,
       kind: id.kind,
       ...(scopes !== undefined ? { scopes } : {}),
+      ...(signature !== '' ? { signature } : {}),
     },
     account,
   });

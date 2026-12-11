@@ -26,7 +26,7 @@ import { UsageError } from '../errors.js';
 export const localCommands: CommandSpec[] = [
   {
     name: 'new',
-    usage: ['new <name> [--base <file.json>] [-m <msg>]', 'new <name> --file <path|-> [-m <msg>]'],
+    usage: ['new <name> [--base <file.json>] [-m <msg>]', 'new <name> --file <path|-> [-m <msg>] [--alias <n>]'],
     summary: 'birth a practice folder in cwd',
     notes: [
       'birth a practice folder in cwd; --base seeds the first revision from a',
@@ -40,6 +40,10 @@ export const localCommands: CommandSpec[] = [
       file: { type: 'string' as const },
       message: { type: 'string' as const, short: 'm' },
       dir: { type: 'string' as const },
+      alias: { type: 'string' as const },
+    },
+    optionNotes: {
+      alias: 'sign this content as an alias ("" = main account name; default: PRACTI_ALIAS or `practi alias use` record) — only with --file',
     },
     run: (args) =>
       runNew({
@@ -47,6 +51,7 @@ export const localCommands: CommandSpec[] = [
         base: args.values.base as string | undefined,
         file: args.values.file as string | undefined,
         message: args.values.message as string | undefined,
+        alias: args.values.alias as string | undefined,
         dataDir: str(args.values['data-dir']),
       }),
   },

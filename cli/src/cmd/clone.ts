@@ -111,13 +111,13 @@ export async function cloneRepo(opts: CloneOpts): Promise<CloneResult> {
     );
   }
   // 改名自愈（2026-12-07 账号名可改）：旧地址照常解析，视图应答 owner.account 是现用
-  // 账号名——与命令行写的不一样时，这次克隆直接记现用名（链文件、克隆出的提交说明与
-  // 后续修订拉取都用新名），stderr 一行提示；匿名坐标（account 是 anonymous）与旧版
-  // hub 不给这个键的不动
+  // 账号名——与命令行写的不一样时（账号改名、改署名、删别名回迁），这次克隆直接记
+  // 现用名（链文件、克隆出的提交说明与后续修订拉取都用新名），stderr 一行提示；
+  // 匿名坐标（account 是 anonymous）与旧版 hub 不给这个键的不动
   const account = view.owner?.account;
   if (typeof account === 'string' && account !== '' && account.toLowerCase() !== 'anonymous') {
     if (account.toLowerCase() !== owner.toLowerCase()) {
-      hint(`this account was renamed on the hub (${owner} → ${account}); the clone records the new owner`);
+      hint(`this practice moved on the hub (${owner} → ${account}); the practice folder now records the new owner`);
     }
     owner = account;
   }
