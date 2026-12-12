@@ -15,7 +15,7 @@ import { hubUrl } from '../cli/hub.js';
 import { CliError, UsageError } from '../cli/errors.js';
 import { EXIT } from '../cli/exit.js';
 import { hint, printJson } from '../cli/output.js';
-import { resolveIdentity } from '../cli/identity.js';
+import { NotLoggedInError, resolveIdentity, type ResolvedIdentity } from '../cli/identity.js';
 import {
   cliResource,
   clientInfo,
@@ -236,8 +236,15 @@ export async function runMe(opts: MeOpts): Promise<number> {
   const dataDir = opts.dataDir ?? defaultDataDir();
   const { dir } = describeDataDir(opts.dataDir);
   // oauth 身份的 access token 过期就先续签；续签失败不拦（me 是用来看现状的，account 报 null 即可）。
-  // 没登录时两边都抛 NotLoggedInError。
-  const id = await validAccessToken(dataDir).catch(() => resolveIdentity(dataDir));
+  // 没登录时抛 NotLoggedInError。身份解析自己抛的 NotLoggedInError（没有身份、退役的 prak_ 令牌）原样抛：
+  // 退回去再解析一次结果一样，只会把“PRACTI_TOKEN is set”那句提示打两遍。
+  let id: ResolvedIdentity;
+  try {
+    id = await validAccessToken(dataDir);
+  } catch (e) {
+    if (e instanceof NotLoggedInError) throw e;
+    id = resolveIdentity(dataDir);
+  }
   let account: Record<string, unknown> | null = null;
   try {
     const r = await fetchUrl(`${id.hub}/api/auth/me`, {
