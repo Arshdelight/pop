@@ -437,4 +437,17 @@ describe('请求层：AK / 裸令牌 / oauth 续签', () => {
     expect(next.access_token).toBe('access-2');
     expect(next.refresh_token).toBe('refresh-2');
   });
+
+  it('me：PRACTI_TOKEN 是退役的 prak_ 令牌 → 退出 2、零请求，“PRACTI_TOKEN is set”只提示一次', async () => {
+    const dir = freshDir();
+    process.env.PRACTI_TOKEN = 'prak_abc';
+
+    const r = await pop(dir, ['me']);
+
+    expect(r.code).toBe(2);
+    expect(json(r.stdout).error.code).toBe('E_NOT_LOGGED_IN');
+    // 此前身份解析被走了一遍半，这句提示打两遍
+    expect(r.stderr.split('PRACTI_TOKEN is set').length - 1).toBe(1);
+    expect(hub.requests).toHaveLength(0);
+  });
 });

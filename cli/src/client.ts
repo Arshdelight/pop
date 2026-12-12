@@ -10,8 +10,11 @@ import {
 import { refreshAccessToken } from './oauth.js';
 import { fetchUrl, type FetchUrlResult } from './net.js';
 import { NotLoggedInError, resolveIdentity, type ResolvedIdentity } from './cli/identity.js';
-import { CliError, hubErrorMessage, missingScopesOf, scopeHint } from './cli/errors.js';
+import { CliError, hubErrorMessage, hubFailure, missingScopesOf, scopeHint } from './cli/errors.js';
+import { ALIAS_FAILURES } from './cli/hub-hints.js';
+import { hint } from './cli/output.js';
 import { EXIT } from './cli/exit.js';
+import type { Signing } from './signature.js';
 import { createFromDoc, loadWorkspace, parseDocument, readBlob, storeBlob } from '@arshdelight/pop-sdk';
 
 // hubErrorMessage 的定义挪到了 cli/errors.ts（hubFailure 与错误出口共用）；cmd/collection.ts
@@ -242,6 +245,123 @@ export async function authedFetch(
   init?: AuthedRequest
 ): Promise<ApiReply> {
   return toReply(await authedRequest(dataDir, path, init));
+}
+
+/** hub 那次应答的短记：`hub: HTTP <status> <code> — <hub 原话>`（给 message 收尾用；没有码就只有状态） */
+function hubNote(res: ApiReply, body: Record<string, unknown>): string {
+  const code = text(body.code);
+  const detail = text(body.message) ?? text(body.error) ?? 'failed';
+  return `hub: HTTP ${res.status}${code !== null ? ` ${code}` : ''} — ${detail}`;
+}
+
+/** 显式 --alias 查无时替人建别名（authedFetchSigned 的后半段）。建成在 stderr 打一行提示——
+ *  stdout 仍是那条命令自己的应答，形状不变。建不出来一律抛 CliError，一种原因一个码（2026-12-12
+ *  用户定：“只要建不出来，给到 agent 的报错码一定要把理由写具体”）：code、status、退出码照 hub 那次
+ *  应答（表见 ALIAS_FAILURES，E_SCOPE 的 hint 由 scopeHint 生成）；hub 没给已知理由的照原码报、message
+ *  带上状态与原话；hub 没有别名接口（v0.2.59 之前的版本）是 E_HUB_UNSUPPORTED（与发现面、实践集同
+ *  码）；连不上是 E_HUB_UNREACHABLE。这些情况下带署名的那个请求已被 hub 拒绝在先，什么都没发出去。 */
+async function createAliasForFlag(dataDir: string, name: string): Promise<void> {
+  const lead = `--alias ${name}: no alias with that name under this account, and creating it failed — `;
+  let res: ApiReply;
+  try {
+    res = await authedFetch(dataDir, '/api/v1/aliases', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name }),
+    });
+  } catch (e) {
+    if (e instanceof CliError) throw e; // 未登录／凭据失效：NotLoggedInError 已带码与提示
+    throw new HubUnreachableError(
+      `${lead}the hub could not be reached — nothing was published; run the command again (${(e as Error).message})`,
+    );
+  }
+  if (res.ok) {
+    hint(`no alias '${name}' under this account yet — created it (\`practi alias list\` to see your aliases)`);
+    return;
+  }
+  const body = await res.json().catch(() => ({}));
+  if (res.status === 404) {
+    // 与发现面、实践集同一口径（discover.ts、CollectionUnsupportedError）：旧 hub 没有这个接口
+    throw new CliError(
+      'E_HUB_UNSUPPORTED',
+      `${lead}this hub cannot create aliases yet — it needs practihub v0.2.59 or later; nothing was published`,
+      EXIT.FAILED,
+    );
+  }
+  const failure = await hubFailure(res, undefined, grantedScopes(dataDir));
+  const known = ALIAS_FAILURES[failure.code];
+  throw new CliError(
+    failure.code,
+    `${lead}${known?.reason ?? 'the hub rejected it without a known reason'} — nothing was published (${hubNote(res, body)})`,
+    failure.exitCode,
+    undefined,
+    failure.status,
+    failure.hint ?? known?.hint,
+  );
+}
+
+/**
+ * 带署名落点的请求（2026-12-12 用户定：“别名没被占用的时候，用 --alias xxx 就可以快速使用
+ * xxx 作为别名”）：显式 --alias 给的名字在这个账号下还没有时，替人建一次再发一遍。
+ * - signing＝resolveSigning 的结果；undefined 或主名（name 为 ''）就是普通请求。
+ * - 做法：请求原样发，hub 回 400 E_ALIAS_NOT_FOUND（这个账号下没有这个别名）才建、才重发。
+ *   别名已在时零额外请求——查清单与建别名都要 profile:write，先查后发会让不带这个范围的
+ *   旧凭据连已有的别名都用不了。
+ * - 署名来自 PRACTI_ALIAS 或本机记录时查无不建：那可能是别的机器上改名、删除之后留下的旧值，
+ *   静默重建会把一个笔名劈成两个——报 E_ALIAS_NOT_FOUND，message 点名是哪一档给的、hint 给三条出路。
+ * - 别的别名类拒绝（保护名、别人的别名）也在这里换成带具体理由的错误，开头点明署名是哪一档给的；
+ *   其余应答原样交给调用处。
+ * - send 只发这一个请求，且请求体里带 alias＝signing.name；重试就是再调一次。hub 对未知别名的
+ *   拒绝排在机审与额度之前，第一遍不留下任何东西，重发是安全的。
+ */
+export async function authedFetchSigned(
+  dataDir: string,
+  signing: Signing | undefined,
+  send: () => Promise<ApiReply>
+): Promise<ApiReply> {
+  const res = await send();
+  if (signing === undefined || signing.name === '' || res.ok) return res;
+  const body = await res.json();
+  const code = text(body.code);
+  const note = hubNote(res, body);
+  if (res.status === 400 && code === 'E_ALIAS_NOT_FOUND') {
+    if (signing.source === 'flag') {
+      await createAliasForFlag(dataDir, signing.name);
+      return send();
+    }
+    const from =
+      signing.source === 'env' ? 'the PRACTI_ALIAS environment variable' : 'this machine’s `practi alias use` record';
+    throw new CliError(
+      'E_ALIAS_NOT_FOUND',
+      `no alias '${signing.name}' under this account — the signature came from ${from}, which may be stale (the alias was renamed or deleted elsewhere); nothing was published (${note})`,
+      EXIT.FAILED,
+      undefined,
+      res.status,
+      `run \`practi alias list\` to see the aliases you have; create '${signing.name}' with \`practi alias create ${signing.name}\`, switch with \`practi alias use <name>\`, or pass --alias '${signing.name}' on the command to create it on the spot`,
+    );
+  }
+  const known = code === null ? undefined : ALIAS_FAILURES[code];
+  if ((code === 'E_ALIAS_PROTECTED' || code === 'E_ALIAS_FORBIDDEN') && known !== undefined) {
+    const failure = await hubFailure(res, undefined, grantedScopes(dataDir));
+    // 署名不是命令上给的（环境变量、本机记录）时 agent 不一定知道自己带着它：开头与 hint 都点明来自哪一档，
+    // 只写“--alias <名>”它会去命令上找一个不存在的参数
+    const origin =
+      signing.source === 'env' ? 'the PRACTI_ALIAS environment variable' : 'the `practi alias use` record on this machine';
+    const onCommand = signing.source === 'flag';
+    const lead = onCommand ? `--alias ${signing.name}` : `the name '${signing.name}' from ${origin}`;
+    const next = onCommand
+      ? known.hint
+      : `${known.hint ?? 'pick a different name'}; this name comes from ${origin} — change it there, or pass --alias on the command`;
+    throw new CliError(
+      failure.code,
+      `${lead}: ${known.reason} — nothing was published (${note})`,
+      failure.exitCode,
+      undefined,
+      failure.status,
+      next,
+    );
+  }
+  return res;
 }
 
 // ── 发现面（practi ls --remote / search --remote）：hub 实例的 CLI 侧投影 ──
@@ -666,24 +786,27 @@ export async function fetchDirectRevision(
   };
 }
 
-/** PATCH 实例元数据（set / visibility）：body 只带调用方给的字段 */
+/** PATCH 实例元数据（set / visibility）：body 只带调用方给的字段。
+ *  signing（改署名时传）：这一步带非空 alias 且是显式 --alias 给的，才走 authedFetchSigned。 */
 export async function patchInstanceMetadata(
   dataDir: string,
   remote: string,
   owner: string,
   name: string,
   seq: number | undefined,
-  patch: Record<string, unknown>
+  patch: Record<string, unknown>,
+  signing?: Signing
 ): Promise<Record<string, unknown>> {
-  const res = await authedFetch(
-    dataDir,
-    `/api/v1/instances/${hubRefPath(owner, name, seq)}`,
-    {
+  const send = () =>
+    authedFetch(dataDir, `/api/v1/instances/${hubRefPath(owner, name, seq)}`, {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(patch),
-    }
-  );
+    });
+  const res =
+    signing !== undefined && typeof patch.alias === 'string' && patch.alias !== ''
+      ? await authedFetchSigned(dataDir, signing, send)
+      : await send();
   const body = (await res.json().catch(() => ({})) as Record<string, unknown>);
   if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body), grantedScopes(dataDir));
   return body;
@@ -702,29 +825,32 @@ export interface ForkResult {
 
 /** POST /api/v1/instances/<ref 路径>/forks：fork 一个实践到自己名下。
  *  body 只带调用方给的字段（name/visibility/mirror 都可省——缺省由 hub 决定：
- *  名字沿用上游、可见性跟随上游、mirror=false；alias=署名落点，''＝主名）。 */
+ *  名字沿用上游、可见性跟随上游、mirror=false；alias=署名落点，''＝主名）。
+ *  signing（body.alias 的来源）：显式 --alias 给的非空署名走 authedFetchSigned（查无就建）。 */
 export async function forkInstanceOnHub(
   dataDir: string,
   remote: string,
   owner: string,
   name: string,
   seq: number | undefined,
-  body: { name?: string; visibility?: 'PRIVATE' | 'PUBLIC'; mirror?: boolean; alias?: string }
+  body: { name?: string; visibility?: 'PRIVATE' | 'PUBLIC'; mirror?: boolean; alias?: string },
+  signing?: Signing
 ): Promise<ForkResult> {
   const payload: Record<string, unknown> = {};
   if (body.name !== undefined) payload.name = body.name;
   if (body.visibility !== undefined) payload.visibility = body.visibility;
   if (body.mirror !== undefined) payload.mirror = body.mirror;
   if (body.alias !== undefined) payload.alias = body.alias;
-  const res = await authedFetch(
-    dataDir,
-    `/api/v1/instances/${hubRefPath(owner, name, seq)}/forks`,
-    {
+  const send = (): Promise<ApiReply> =>
+    authedFetch(dataDir, `/api/v1/instances/${hubRefPath(owner, name, seq)}/forks`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(payload),
-    }
-  );
+    });
+  const res =
+    signing !== undefined && typeof payload.alias === 'string' && payload.alias !== ''
+      ? await authedFetchSigned(dataDir, signing, send)
+      : await send();
   const resBody = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) throw new HubApiError(res.status, text(resBody.code), hubErrorMessage(res.status, resBody), grantedScopes(dataDir));
   return resBody as unknown as ForkResult;

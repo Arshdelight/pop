@@ -4,7 +4,7 @@ import { hubUrl } from '../cli/hub.js';
 import { CliError, UsageError } from '../cli/errors.js';
 import { hint, printJson } from '../cli/output.js';
 import { cloneRefString, cloneRepo, parseCloneRef, type CloneResult } from './clone.js';
-import { resolveSignature } from '../signature.js';
+import { resolveSigning } from '../signature.js';
 
 export interface ForkOpts {
   dataDir?: string;
@@ -62,11 +62,12 @@ export async function runFork(opts: ForkOpts): Promise<number> {
   if (opts.name !== undefined) body.name = opts.name;
   if (opts.makePrivate === true) body.visibility = 'PRIVATE';
   if (opts.mirror === true) body.mirror = true;
-  // 署名落点：创建请求恒带 body.alias＝三级选法的结果（''＝主名，hub 归一）
-  body.alias = resolveSignature(dataDir, opts.alias);
+  // 署名落点：创建请求恒带 body.alias＝三级选法的结果（''＝主名，hub 归一）；显式 --alias 查无时建别名
+  const signing = resolveSigning(dataDir, opts.alias);
+  body.alias = signing.name;
   let created: ForkResult;
   try {
-    created = await forkInstanceOnHub(dataDir, remote, owner, name, parsed.seq, body);
+    created = await forkInstanceOnHub(dataDir, remote, owner, name, parsed.seq, body, signing);
   } catch (e) {
     if (e instanceof HubApiError) {
       const createdName = opts.name ?? parsed.name;

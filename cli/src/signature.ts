@@ -52,3 +52,19 @@ export function resolveSignature(dataDir: string, explicit?: string): string {
   if (current === null) return '';
   return readSignatures(dataDir)[current.toLowerCase()] ?? '';
 }
+
+/** 带署名落点的请求要的两样：署名名（''＝主名）与它来自哪一档。只有 flag（命令上显式 --alias）
+ *  才“没有就建”（client.ts 的 authedFetchSigned）：env 与 stored 可能是在别的机器上改名、删除
+ *  之后留下的旧值，静默重建会把一个笔名劈成两个——报错时点明是哪一档，agent 才知道去改哪里。 */
+export type SignatureSource = 'flag' | 'env' | 'stored';
+
+export interface Signing {
+  name: string;
+  source: SignatureSource;
+}
+
+export function resolveSigning(dataDir: string, aliasOpt: string | undefined): Signing {
+  if (aliasOpt !== undefined) return { name: resolveSignature(dataDir, aliasOpt), source: 'flag' };
+  const source: SignatureSource = process.env.PRACTI_ALIAS !== undefined ? 'env' : 'stored';
+  return { name: resolveSignature(dataDir), source };
+}

@@ -5,6 +5,7 @@ import { CliError, UsageError } from '../cli/errors.js';
 import { printJson } from '../cli/output.js';
 import { cloneRefString, parseCloneRef } from './clone.js';
 import { ACCOUNT_NAME_MAX, ACCOUNT_PATTERN } from './alias.js';
+import { resolveSigning } from '../signature.js';
 
 export interface SetOpts {
   dataDir?: string;
@@ -97,6 +98,8 @@ export async function runSet(opts: SetOpts): Promise<number> {
   const address = cloneRefString(parsed);
   const dataDir = opts.dataDir ?? defaultDataDir();
   const remote = hubUrl();
+  // 改署名是显式 --alias 给的：hub 查无这个别名时建一次再发（authedFetchSigned）；回主名与不带 alias 的步骤不参与
+  const signing = opts.alias !== undefined ? resolveSigning(dataDir, opts.alias) : undefined;
   // 关镜像与改描述／改进声明一起给时拆成两个请求：hub 先按「此刻还是镜像」判描述与改进声明
   // 能不能改（E_MIRROR_READ_ONLY），之后才处理开关——塞进同一个请求必被拒。改名、可见性、
   // 讨论开关镜像下本来就能动，跟着第二步走
@@ -112,20 +115,22 @@ export async function runSet(opts: SetOpts): Promise<number> {
   try {
     for (const [i, step] of steps.entries()) {
       try {
-        last = await patchInstanceMetadata(dataDir, remote, owner, name, parsed.seq, step);
+        last = await patchInstanceMetadata(dataDir, remote, owner, name, parsed.seq, step, signing);
       } catch (e) {
         if (i > 0) mirrorAlreadyOff = true;
         throw e;
       }
     }
   } catch (e) {
-    // 镜像开关的四种 409 换成能照着做的提示（hint）；其余码原样抛出（HubApiError 是 CliError）
-    if (e instanceof HubApiError) {
-      const hint = mirrorHintOf(e, address);
+    // 镜像开关的四种 409 换成能照着做的提示（hint）；其余码原样抛出（HubApiError 是 CliError）。
+    // 别名类错误由 authedFetchSigned 抛出（不是 HubApiError，自带 hint）——两步时同样要带“镜像已关”那句
+    if (e instanceof CliError) {
+      const hint = e instanceof HubApiError ? mirrorHintOf(e, address) : null;
       if (hint !== null || mirrorAlreadyOff) {
-        const parts = [hint, mirrorAlreadyOff ? `${address} is no longer mirroring; the other changes were not applied` : null].filter(
-          (s): s is string => s !== null,
-        );
+        const parts = [
+          hint ?? e.hint,
+          mirrorAlreadyOff ? `${address} is no longer mirroring; the other changes were not applied` : null,
+        ].filter((s): s is string => s !== null && s !== undefined);
         throw new CliError(e.code, e.message, e.exitCode, undefined, e.status, parts.join('\n'));
       }
     }
