@@ -1,8 +1,16 @@
 import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
 import { hasIdentity } from '../cli/identity.js';
-import { fetchAccountPractices, fetchMyInstances, fetchPublicInstances, HubUnreachableError, type RemoteInstance } from '../client.js';
-import { CliError, EXIT } from '../cli/errors.js';
+import {
+  fetchAccountPractices,
+  fetchMyInstances,
+  fetchPublicInstances,
+  fetchPublicNodes,
+  HubUnreachableError,
+  type RemoteInstance,
+  type RemoteNode,
+} from '../client.js';
+import { CliError, EXIT, UsageError } from '../cli/errors.js';
 import { hint, printJson } from '../cli/output.js';
 
 /**
@@ -10,6 +18,8 @@ import { hint, printJson } from '../cli/output.js';
  * 数据真相在 hub——GET /api/v1/instances（我的，owner 全量视角）与
  * GET /api/v1/search/instances（公开，匿名）。两个都是 anywhere 命令，不碰实践文件夹。
  * 输出 = 各自的 JSON 对象（--json 的形状成为唯一输出）；给人看的提示走 stderr。
+ * 节点面（2026-12-12）：`search --remote --node` 走 GET /api/v1/pop/search?scope=nodes
+ * （匿名）——hub 上公开可读的步骤行，带哈希、机审状态与出处；只搜索不浏览。
  */
 
 const CLONE_HINT = 'get one down with `practi clone <owner>/<name>`';
@@ -100,6 +110,8 @@ export interface SearchRemoteOpts {
   /** 查询词；多词 = AND（与本地 search 同约定），全空 = 浏览最近更新的公开实践 */
   positional: string[];
   limit: number;
+  /** --node：改搜 hub 上公开可读的步骤（节点）行，不并入「我的」 */
+  node?: boolean;
 }
 
 /** practi search --remote [query...]：公开实践（hub 排名）+ 我自己的（按名字/描述匹配，排前面） */
@@ -107,6 +119,8 @@ export async function runSearchRemote(opts: SearchRemoteOpts): Promise<number> {
   const home = opts.dataDir ?? defaultDataDir();
   const remote = hubUrl();
   const terms = opts.positional.join(' ').split(/\s+/).filter((t) => t !== '');
+  // 节点面（--node）：没给词在本地就拦下（零请求），给了词走专门的节点检索
+  if (opts.node === true) return runSearchNodes(opts, terms);
   const browse = terms.length === 0;
 
   // 多词 = AND：hub 的词法检索按整串匹配（「部署 阿里云」要求这五个字连着出现），所以拆词
@@ -172,6 +186,77 @@ export async function runSearchRemote(opts: SearchRemoteOpts): Promise<number> {
   } else {
     hint(`${mineShown.length + pubShown.length} matched — ${CLONE_HINT}`);
     if (!signedIn) hint(LOGIN_NOTE);
+  }
+  printJson(payload);
+  return 0;
+}
+
+/** 节点行的机器形态（键名与顺序照 docs/output-contract.md 第四节） */
+function nodeRow(r: RemoteNode): Record<string, unknown> {
+  return {
+    node_hash: r.nodeHash,
+    type: r.type,
+    name: r.name,
+    description: r.description,
+    review_result: r.reviewResult,
+    ref_count: r.refCount,
+    root_hash: r.rootHash,
+    source:
+      r.source === null
+        ? null
+        : { owner: r.source.owner, name: r.source.name, ref: r.source.ref, published_at: r.source.publishedAt },
+    created: r.createdAt,
+  };
+}
+
+/** practi search --remote --node <query...>：hub 上公开可读的步骤（节点）行。与另外两种模式
+ *  同一组键（results 恒为 []、public_total 恒为 0——读 results 的既有消费者不会拿到 undefined），
+ *  节点行只进 node_results；不并入「我的」（没有「我的节点」这一面），不读登录态。 */
+async function runSearchNodes(opts: SearchRemoteOpts, terms: string[]): Promise<number> {
+  if (terms.length === 0) {
+    // 节点面只搜索不浏览（hub 对空 q 回 400 E_SCHEMA）——没给词本地直接拦下，零请求
+    throw new UsageError(
+      '--node takes a query: it searches the hub for reusable steps, it does not browse',
+      'search --remote --node <query...> [--limit N] [--json]',
+    );
+  }
+  const remote = hubUrl();
+  // 多词 = AND，与文档面同款：每个词各发一次检索（hub 按整串匹配），按 nodeHash 取交集，
+  // 保留首词的返回顺序。客户端不重排——服务端的排序（相关性 → 已审优先 → 被包含次数 →
+  // 登记时间）就是信号，重排会把口径藏进 CLI。
+  const hits = new Map<string, RemoteNode>();
+  for (const [i, term] of terms.entries()) {
+    const page = await reachable(remote, () => fetchPublicNodes(remote, term, 50));
+    if (page === null) {
+      // 旧版 hub 不认识 scope=nodes（400 E_SCHEMA）
+      throw new CliError('E_HUB_UNSUPPORTED', 'this hub cannot search its steps yet — it needs practihub v0.2.61 or later', EXIT.FAILED);
+    }
+    if (i === 0) {
+      for (const r of page.results) hits.set(r.nodeHash, r);
+    } else {
+      const seen = new Set(page.results.map((r) => r.nodeHash));
+      for (const k of hits.keys()) if (!seen.has(k)) hits.delete(k);
+    }
+  }
+  const shown = [...hits.values()].slice(0, opts.limit);
+  const payload = {
+    query: terms.join(' '),
+    mode: 'nodes',
+    results: [] as unknown[],
+    public_total: 0,
+    node_results: shown.map(nodeRow),
+    total: hits.size,
+  };
+  // 给人看的命中数与无命中措辞建议走 stderr。取字节：hub 的按哈希读是匿名接口，登录了走
+  // `practi api`，没登录就随便什么 HTTP 客户端直接 GET（`practi api` 走带凭据的通道，未登录不可用）
+  if (shown.length === 0) {
+    hint(`no steps on the hub match "${terms.join(' ')}"`);
+    hint('  the hub search matches wording — try fewer or different words');
+  } else {
+    hint(
+      `${shown.length} matched (steps on the hub) — read one at GET /api/v1/pop/<node_hash>` +
+        ' (signed in: `practi api GET /api/v1/pop/<node_hash>`) and paste it in verbatim'
+    );
   }
   printJson(payload);
   return 0;
