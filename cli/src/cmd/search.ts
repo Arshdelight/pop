@@ -19,6 +19,8 @@ export interface SearchOpts {
   notes: boolean;
   /** 查 hub 上的实践（公开 + 我的）而不是这个实践的节点池；anywhere 命令 */
   remote?: boolean;
+  /** --remote --node：改搜 hub 上公开可读的步骤（节点）行（见 runSearchNodes） */
+  node?: boolean;
   dataDir?: string;
 }
 

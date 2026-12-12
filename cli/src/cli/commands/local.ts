@@ -273,20 +273,35 @@ export const localCommands: CommandSpec[] = [
   },
   {
     name: 'search',
-    usage: ['search [query...] [--limit N] [--json] [--notes]', 'search --remote [query...] [--limit N] [--json]'],
+    usage: [
+      'search [query...] [--limit N] [--json] [--notes]',
+      'search --remote [query...] [--limit N] [--json]',
+      'search --remote --node <query...> [--limit N] [--json]',
+    ],
     summary: "search this practice's revisions",
     notes: [
       'with --remote: practices on the hub — public ones (hub ranking) plus',
       'yours; no query = browse the newest public',
+      'with --remote --node: steps (nodes) on the hub that are publicly readable, each',
+      'with its hash, review state, how many documents include it and the practice it',
+      'comes from; a query is required',
     ],
     options: {
       limit: { type: 'string' as const },
       json: { type: 'boolean' as const },
       notes: { type: 'boolean' as const },
       remote: { type: 'boolean' as const },
+      node: { type: 'boolean' as const },
       dir: { type: 'string' as const },
     },
     run: (args) => {
+      // 节点面只在 --remote 下有意义；本地拦截（退出 64、零请求）
+      if (args.values.node === true && args.values.remote !== true) {
+        throw new UsageError(
+          '--node searches the hub — use it together with --remote',
+          'search --remote --node <query...> [--limit N] [--json]',
+        );
+      }
       const limit = args.values.limit ? Number(args.values.limit) : 20;
       // --json 开关留在选项袋里（兼容，不报错）；输出统一 JSON 后不再往下传
       return runSearch({
@@ -295,6 +310,7 @@ export const localCommands: CommandSpec[] = [
         notes: args.values.notes === true,
         dir: args.values.dir as string | undefined,
         remote: args.values.remote === true,
+        node: args.values.node === true,
         dataDir: str(args.values['data-dir']),
       });
     },

@@ -180,6 +180,8 @@ Time and level are optional. Add a time only when it changes the reader's decisi
 
 Practices are independent units: a reader who opens this one has read none of your others. Declare what the reader has to get as `inputs` on the steps that use them — they become the practice's *what you need*. If a step needs a skill that is explained elsewhere, inline the minimum here — never make "see my other practice" a prerequisite. (Naming a related practice in plain text, for going deeper, is fine.)
 
+Reusing an exact subtree from the hub — pasted in verbatim — keeps the document self-contained for the reader (the hub stores the expanded tree), so reuse never violates standing alone; what this rule forbids is pointing at your other practice in prose.
+
 ### Only actions are nodes
 
 A child step is something the reader does — with their hands or with their head. Not a step: the work *you* did to find the route — research, comparisons, background, pitfalls, dead ends. The reader needs only its conclusion, so put that conclusion in one line of the step that needs it. What the reader must work out for themselves — an idea of their own, a decision that depends on their case — **is** a step: its result is that step's `output`, and the steps after it take it with `from`. Test: *who does the work — you, before writing, or the reader, while doing?*
@@ -209,12 +211,15 @@ One document is one thing a reader pulls up and follows end-to-end for a single 
 ### From a session to a practice
 
 1. **Write the promise.** Root `name` = the result; `description` = one sentence describing the whole practice more concretely: where it starts, by what route, to what result.
-2. **List what the reader does** — not what you did. Three to eight verbs, in order.
-3. **For each step fill four fields**: `inputs` (what the reader has to get) → `content` (how) → `outputs` (what it yields, with the done-when check) → `notice`, only if there is a pitfall.
-4. **Wire the products.** Every input that is another step's output gets `from`.
-5. **Choose the shape.** `seq` unless the reader's path branches (`choice`), repeats (`loop`) or genuinely does not care about order (`par`). Group past 8 steps.
-6. **Check the derived lists.** `practi new <name> --base doc.json`, then `practi show <hash>`: *external inputs* and *final outputs* must read like the shopping list and the deliverable — ask of every line in the first: *would the reader have to go and get this?* Leave the root `content` empty unless the reader needs a line of guidance to do it.
-7. **Read it once as a newcomer.** Resolve every `W_*`; every question you would have to ask is a missing field; every line you would skip is a cut.
+2. **Check the hub before writing operational steps.** Procedures, verification routines, install flows — anything another practitioner likely recorded — may exist as an approved subtree: `practi search --remote --node <keywords>`. On a match with `review_result: "APPROVED"`, take the bytes by hash — `GET /api/v1/pop/<node_hash>` on the hub (`practi api GET /api/v1/pop/<node_hash>` when signed in, a plain anonymous GET otherwise) — and paste the `document` field in **verbatim** as a child. A pasted step keeps its `from` wires as hashes: paste along the steps they point at (the row's `root_hash` names the whole document — read it the same way), or the commit fails with `E_FLOW_FROM`. Credit, review verdicts and trust all ride on exact content: a paraphrased copy earns no anchor, and rewording re-rolls the moderation dice on your copy.
+3. **List what the reader does** — not what you did. Three to eight verbs, in order.
+4. **For each step fill four fields**: `inputs` (what the reader has to get) → `content` (how) → `outputs` (what it yields, with the done-when check) → `notice`, only if there is a pitfall.
+5. **Wire the products.** Every input that is another step's output gets `from`.
+6. **Choose the shape.** `seq` unless the reader's path branches (`choice`), repeats (`loop`) or genuinely does not care about order (`par`). Group past 8 steps.
+7. **Check the derived lists.** `practi new <name> --base doc.json`, then `practi show <hash>`: *external inputs* and *final outputs* must read like the shopping list and the deliverable — ask of every line in the first: *would the reader have to go and get this?* Leave the root `content` empty unless the reader needs a line of guidance to do it.
+8. **Read it once as a newcomer.** Resolve every `W_*`; every question you would have to ask is a missing field; every line you would skip is a cut.
+
+Write your own words only for what no subtree covers — notices, acceptance checks, case-specific judgment. When a shared step must diverge, include it verbatim first and vary a copy: variation is evolution material, but it belongs after the anchor.
 
 ### E_ blocks, W_ only prompts
 
@@ -368,6 +373,10 @@ practi search --remote [q]                # practices on the hub: public ones (h
                                           # plus yours by name/description; no query =
                                           # browse the newest public. Public part works
                                           # without a login
+practi search --remote --node <query...>   # steps (nodes) on the hub that are publicly
+                                          # readable: hash, review state, how many
+                                          # documents include each, and the practice it
+                                          # comes from; multiple words = AND
 practi clone <owner>/<name>[@branch] [--dir <path>]   # a hub practice → a local folder
                                           # (full chain + working file; git clone);
                                           # just <name> = one of your own
@@ -509,7 +518,7 @@ practi api POST /api/v1/… --input payload.json    # raw body from a file or st
 - **Results are ranked title-first and each says why it matched.** Trust the explanation over the number.
 - **`practi similar <hash>` answers the other question** — not "where did I write X" but "what else is about X". Literal: a paraphrase sharing no wording will not surface.
 - Across practices, `practi ls` is the one-glance overview — branch, head, revision count and **unpushed** count for every practice in the home (unpushed also counts history rewrites that cleared push stamps). Browse folders in your file manager for anything richer — a practice folder *is* its own listing.
-- **On the hub, two commands answer the same two questions.** `practi ls --remote` lists every practice you have on the hub, whatever its visibility — many of them may have no local folder. `practi search --remote <q>` searches the hub: public practices by their wording (title hits first), plus your own by name and description — not step content. With no query it browses the newest public practices. It is literal like the local search, so on an empty result try other words rather than the same ones again. Without a login only the public part is searched. Every result names its `owner/name`, ready for `practi clone`. To look at one account's public side, `practi ls --remote <owner>` and `practi collection ls <owner>` list its public practices and collections (no login needed).
+- **On the hub, two commands answer the same two questions.** `practi ls --remote` lists every practice you have on the hub, whatever its visibility — many of them may have no local folder. `practi search --remote <q>` searches the hub: public practices by their wording (title hits first), plus your own by name and description — not step content. For steps, `practi search --remote --node <q>` searches publicly readable nodes across the hub: each row's `node_hash` reads the node (`GET /api/v1/pop/<node_hash>` — `practi api GET` with that path when signed in, an anonymous GET otherwise), and `source.ref` names the practice to `clone`. Needs practihub v0.2.61 or later. With no query it browses the newest public practices. It is literal like the local search, so on an empty result try other words rather than the same ones again. Without a login only the public part is searched. Every result names its `owner/name`, ready for `practi clone`. To look at one account's public side, `practi ls --remote <owner>` and `practi collection ls <owner>` list its public practices and collections (no login needed).
 
 ## Local notes
 
@@ -544,7 +553,7 @@ practi skill import <dir>                # replay a `practi skill export` direct
 |---|---|
 | `E_SCHEMA` | shape violation: unknown field anywhere, a non-string `notice`, derived fields on a practice, op/children/loop on an action, duplicate attachment names, unresolvable `@label` |
 | `E_DANGLING` | a `{hash}` child not stored in this practice |
-| `E_FLOW_FROM` | `from` names no node in scope |
+| `E_FLOW_FROM` | `from` names no node in scope — including the `from` of a step pasted in from the hub: paste the step it points at as well |
 | `E_HASH_FORMAT` | not `sha256:` + 64 lowercase hex |
 | `E_MEDIA_REF` | inline media reference with no matching attachment |
 | `E_BLOB_MISSING` / `E_BLOB_CORRUPT` | blob absent / bytes disagree with the pointer |

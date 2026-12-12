@@ -32,6 +32,16 @@ let accountKnown: boolean;
 /** users 端点收到的路径与每次调用是否带了 Authorization（公开面必须匿名） */
 let usersRequested: string[];
 let usersAuthed: boolean[];
+/** 节点检索（GET /api/v1/pop/search?scope=nodes）的行与开关：false = 旧版 hub（400 E_SCHEMA——
+ *  不认识 scope=nodes，按 hub 的 schema 校验口径回） */
+let nodeRows: Row[];
+let nodeSupported: boolean;
+/** 节点端点收到的查询串（按调用顺序） */
+let nodeQueries: string[];
+/** 节点端点的每次调用是否带了 Authorization（公开面必须匿名） */
+let nodeAuthed: boolean[];
+/** node() 行工厂的序号：node_hash 用它生成一个可分辨的 64 位 hex */
+let nodeSeq: number;
 
 function respond(res: http.ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'content-type': 'application/json' });
@@ -72,6 +82,24 @@ function pub(owner: string, name: string, title: string, extra: Row = {}): Row {
   };
 }
 
+/** hub 节点检索的一行（NodeRow）：node_hash 按序号生成 64 位 hex（序号 <16 时是单个 hex 字符
+ *  重复 64 次），其余键照 hub 应答的缺省形 */
+function node(name: string, extra: Row = {}): Row {
+  nodeSeq += 1;
+  return {
+    node_hash: `sha256:${nodeSeq.toString(16).repeat(64)}`,
+    type: 'action',
+    name,
+    description: null,
+    review_result: 'APPROVED',
+    ref_count: 1,
+    created_at: '2026-12-12T10:00:00.000Z',
+    root_hash: 'sha256:' + 'f'.repeat(64),
+    source: { owner: 'alice', name: 'build-pc', ref: 'alice/build-pc', published_at: '2026-12-12T09:00:00.000Z' },
+    ...extra,
+  };
+}
+
 beforeAll(async () => {
   const port = await freePort();
   myRows = [];
@@ -83,6 +111,11 @@ beforeAll(async () => {
   accountKnown = true;
   usersRequested = [];
   usersAuthed = [];
+  nodeRows = [];
+  nodeSupported = true;
+  nodeQueries = [];
+  nodeAuthed = [];
+  nodeSeq = 0;
   server = http.createServer((req, res) => {
     const authed = (req.headers.authorization ?? '').startsWith('Bearer mock-');
     const u = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
@@ -98,6 +131,20 @@ beforeAll(async () => {
       const q = (u.searchParams.get('q') ?? '').toLowerCase();
       const results = publicRows.filter((r) => q === '' || `${String(r.name)} ${String(r.head_name)}`.toLowerCase().includes(q));
       respond(res, 200, { results, total: results.length });
+      return;
+    }
+    if (p === '/api/v1/pop/search') {
+      nodeQueries.push(u.search);
+      nodeAuthed.push(authed);
+      if (!nodeSupported) {
+        // 旧版 hub：不认识 scope=nodes，按 schema 校验口径回 400 E_SCHEMA
+        respond(res, 400, { error: 'Invalid query', code: 'E_SCHEMA', issues: [] });
+        return;
+      }
+      // 与 hub 同款：按 q 整串子串匹配 name + description（大小写不敏感）
+      const q = (u.searchParams.get('q') ?? '').toLowerCase();
+      const results = nodeRows.filter((r) => `${String(r.name)} ${String(r.description ?? '')}`.toLowerCase().includes(q));
+      respond(res, 200, { results, total: results.length, page: 1, limit: 50 });
       return;
     }
     const userMatch = /^\/api\/v1\/users\/([^/]+)$/.exec(p);
@@ -549,6 +596,125 @@ describe('practi search --remote：公开实践浏览/检索 + 我的', () => {
     expect(r.code, `stderr=${r.stderr}`).toBe(0);
     const parsed = json(r.stdout) as { results: { ref: string; owner: string }[] };
     expect(parsed.results[0]).toMatchObject({ owner: 'anonymous', ref: 'anonymous/make-tea/3' });
+  });
+});
+
+describe('practi search --remote --node：节点检索', () => {
+  it('不带查询词 → 64 E_USAGE（usage 指路 --remote --node），零请求（节点面只搜索不浏览）', async () => {
+    const home = await hubHome();
+    nodeQueries = [];
+    const r = await pop(home, ['search', '--remote', '--node']);
+    expect(r.code).toBe(64);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_USAGE');
+    expect(body.usage).toContain('--remote --node');
+    expect(nodeQueries).toEqual([]);
+  });
+
+  it('--node 没带 --remote → 64 E_USAGE，零请求（本地拦截，连 hub 都不问）', async () => {
+    const anon = await hubHome(true);
+    nodeQueries = [];
+    const r = await pop(anon, ['search', 'cpu', '--node']);
+    expect(r.code).toBe(64);
+    expect(json(r.stdout).error.code).toBe('E_USAGE');
+    expect(nodeQueries).toEqual([]);
+  });
+
+  it('命中：已登录配置家也走匿名请求；stdout 与另两种模式同一组键，节点行形状与顺序照 hub', async () => {
+    const home = await hubHome(); // 已登录也必须匿名——公开面不依赖登录态
+    nodeRows = [node('安装 CPU'), node('清洁 CPU 风扇')];
+    nodeQueries = [];
+    nodeAuthed = [];
+    const r = await pop(home, ['search', '--remote', '--node', 'cpu']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(nodeQueries).toHaveLength(1);
+    const q = new URLSearchParams(nodeQueries[0]!);
+    expect(q.get('q')).toBe('cpu');
+    expect(q.get('scope')).toBe('nodes');
+    expect(q.get('limit')).toBe('50');
+    expect(nodeAuthed).toEqual([false]);
+    const parsed = json(r.stdout) as Record<string, unknown>;
+    expect(Object.keys(parsed)).toEqual(['query', 'mode', 'results', 'public_total', 'node_results', 'total']);
+    expect(parsed.mode).toBe('nodes');
+    expect(parsed.results).toEqual([]);
+    expect(parsed.public_total).toBe(0);
+    const rows = parsed.node_results as Record<string, unknown>[];
+    expect(rows.map((x) => x.name)).toEqual(['安装 CPU', '清洁 CPU 风扇']); // 顺序照 mock 返回，客户端不重排
+    expect(Object.keys(rows[0]!)).toEqual(['node_hash', 'type', 'name', 'description', 'review_result', 'ref_count', 'root_hash', 'source', 'created']);
+    expect(Object.keys(rows[0]!.source as Record<string, unknown>)).toEqual(['owner', 'name', 'ref', 'published_at']);
+    expect(rows[0]).toMatchObject({
+      node_hash: `sha256:${'1'.repeat(64)}`,
+      type: 'action',
+      description: null,
+      review_result: 'APPROVED',
+      ref_count: 1,
+      root_hash: `sha256:${'f'.repeat(64)}`,
+      source: { owner: 'alice', name: 'build-pc', ref: 'alice/build-pc', published_at: '2026-12-12T09:00:00.000Z' },
+      created: '2026-12-12T10:00:00.000Z',
+    });
+    expect(r.stderr).toContain('2 matched (steps on the hub)');
+    expect(r.stderr).toContain('`practi api GET /api/v1/pop/<node_hash>`');
+  });
+
+  it('多词 = AND：拆词各查一次再按 nodeHash 取交集，顺序按首词的返回序', async () => {
+    const home = await hubHome(true);
+    nodeRows = [
+      node('Install CPU', { description: 'how to install a cpu' }), // 两词都含
+      node('CPU setup', { description: 'install steps for a cpu' }), // 两词都含
+      node('Install RAM', { description: 'memory install only' }), // 只含 install
+    ];
+    nodeQueries = [];
+    const r = await pop(home, ['search', '--remote', '--node', 'install', 'cpu']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(nodeQueries.map((s) => new URLSearchParams(s).get('q'))).toEqual(['install', 'cpu']);
+    const parsed = json(r.stdout) as { node_results: { name: string }[]; total: number };
+    expect(parsed.node_results.map((x) => x.name)).toEqual(['Install CPU', 'CPU setup']);
+    expect(parsed.total).toBe(2);
+  });
+
+  it('--limit 1：三行命中只出第一行，total 仍是命中数', async () => {
+    const home = await hubHome(true);
+    nodeRows = [node('CPU one'), node('CPU two'), node('CPU three')];
+    const r = await pop(home, ['search', '--remote', '--node', 'cpu', '--limit', '1']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    const parsed = json(r.stdout) as { node_results: { name: string }[]; total: number };
+    expect(parsed.node_results.map((x) => x.name)).toEqual(['CPU one']);
+    expect(parsed.total).toBe(3);
+  });
+
+  it('旧版 hub（scope=nodes 回 400 E_SCHEMA）→ 1 E_HUB_UNSUPPORTED，message 说明需要的 hub 版本', async () => {
+    const home = await hubHome(true);
+    nodeSupported = false;
+    const r = await pop(home, ['search', '--remote', '--node', 'cpu']);
+    nodeSupported = true;
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_HUB_UNSUPPORTED');
+    expect(body.message).toMatch(/cannot search its steps yet — it needs practihub v0\.2\.61/);
+  });
+
+  it('零命中 → 0，node_results 是空数组、total 0，stderr 给换词建议', async () => {
+    const home = await hubHome(true);
+    nodeRows = [node('安装 CPU')];
+    const r = await pop(home, ['search', '--remote', '--node', 'nothing-matches-this']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    const parsed = json(r.stdout) as { node_results: unknown[]; total: number };
+    expect(parsed.node_results).toEqual([]);
+    expect(parsed.total).toBe(0);
+    expect(r.stderr).toContain('no steps on the hub match');
+    expect(r.stderr).toContain('try fewer or different words');
+  });
+
+  it('文档面不受影响：search --remote（不带 --node）照常工作，且不向 /api/v1/pop/search 发请求', async () => {
+    const home = await hubHome(true);
+    publicRows = [pub('alice', 'deploy-ssr', 'Deploy an SSR app')];
+    searchQueries = [];
+    nodeQueries = [];
+    const r = await pop(home, ['search', '--remote', 'deploy']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect((json(r.stdout) as { results: unknown[] }).results).toHaveLength(1);
+    expect(searchQueries).toHaveLength(1);
+    expect(nodeQueries).toEqual([]);
   });
 });
 

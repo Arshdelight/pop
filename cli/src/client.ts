@@ -519,6 +519,86 @@ export async function fetchAccountPractices(remote: string, owner: string): Prom
   });
 }
 
+/** hub 节点一行。nodeHash 是 GET /api/v1/pop/<hash> 的地址（按哈希取字节）；rootHash 是包含它的那篇
+ *  文档（回上下文用）；source 是出处实践（与 practi source 同口径）。 */
+export interface RemoteNode {
+  nodeHash: string;
+  /** action | practice；hub 没给或不认识 = null */
+  type: string | null;
+  name: string;
+  description: string | null;
+  /** 机审判定（APPROVED / null …），原样透传 */
+  reviewResult: string | null;
+  /** 被包含 N 次 */
+  refCount: number;
+  /** 节点首次入库时间（ISO）；hub 没给 = null */
+  createdAt: string | null;
+  /** 包含它的根文档哈希；hub 没给 = null */
+  rootHash: string | null;
+  /** 出处实践；hub 没给 = null */
+  source: { owner: string; name: string; ref: string; publishedAt: string | null } | null;
+}
+
+/** 节点检索行的映射：node_hash 或 name 不是非空字符串的行丢弃；source 不是对象或缺 owner/name
+ *  → null；source.ref 缺省回落 `<owner>/<name>`（与 forkedFromOf 同思路）；ref_count 不是数字
+ *  → 0；其余字符串键用 text()（hub 没给 = null） */
+function toNode(row: Record<string, unknown>): RemoteNode | null {
+  const nodeHash = text(row.node_hash);
+  const name = text(row.name);
+  if (nodeHash === null || name === null) return null;
+  const rawSource = typeof row.source === 'object' && row.source !== null ? (row.source as Record<string, unknown>) : null;
+  const srcOwner = rawSource !== null ? text(rawSource.owner) : null;
+  const srcName = rawSource !== null ? text(rawSource.name) : null;
+  return {
+    nodeHash,
+    type: text(row.type),
+    name,
+    description: text(row.description),
+    reviewResult: text(row.review_result),
+    refCount: typeof row.ref_count === 'number' ? row.ref_count : 0,
+    createdAt: text(row.created_at),
+    rootHash: text(row.root_hash),
+    source:
+      rawSource !== null && srcOwner !== null && srcName !== null
+        ? {
+            owner: srcOwner,
+            name: srcName,
+            ref: text(rawSource.ref) ?? `${srcOwner}/${srcName}`,
+            publishedAt: text(rawSource.published_at),
+          }
+        : null,
+  };
+}
+
+/** 节点检索（GET /api/v1/pop/search?scope=nodes，匿名）：hub 的词法排名（按整串匹配）。
+ *  total = 命中总数（hub 封顶 50）。
+ *  返回 null = 这个 hub 还没有节点检索（scope=nodes 不被识别：400 E_SCHEMA——这条函数自己拼的请求，
+ *  支持它的 hub 不会回这个码）。其他非 2xx 抛 HubApiError（hub 的码原样透传）。 */
+export async function fetchPublicNodes(
+  remote: string,
+  q: string,
+  limit: number
+): Promise<{ results: RemoteNode[]; total: number } | null> {
+  const qs = new URLSearchParams({ q, scope: 'nodes', limit: String(limit) });
+  let res: ApiReply;
+  try {
+    res = toReply(await fetchUrl(`${remote}/api/v1/pop/search?${qs}`));
+  } catch (e) {
+    throw new Error(`cannot reach ${remote} — is the hub running? (${(e as Error).message})`);
+  }
+  const body = await res.json().catch(() => ({}) as Record<string, unknown>);
+  if (res.status === 400 && text(body.code) === 'E_SCHEMA') return null;
+  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body));
+  const results = Array.isArray(body.results) ? (body.results as Record<string, unknown>[]) : [];
+  return {
+    results: results.flatMap((r) => {
+      const node = toNode(r);
+      return node ? [node] : [];
+    }),
+    total: typeof body.total === 'number' ? body.total : results.length,
+  };
+}
+
 /** 当前登录账号（auth username）——实例地址的 owner 段（/u/{account}/{name}） */
 export async function fetchMyUsername(home: string, remote: string): Promise<string> {
   const res = await authedFetch(home, '/api/auth/me');
