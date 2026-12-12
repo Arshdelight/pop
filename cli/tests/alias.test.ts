@@ -24,11 +24,13 @@ import {
  * - use：纯本地，signature.json 落盘形状直接断言；env 身份无法归键报 E_LOCAL。
  * - 署名三级选法（--alias > PRACTI_ALIAS > 本机记录）经创建型命令的 body.alias 与
  *   `me` 的 identity.signature 断言；push 首推撞名回退按署名段。
- * - 显式 --alias 查无就建（2026-12-12，client.ts 的 authedFetchSigned）：七个入口的
+ * - 显式 --alias 查无就建（2026-12-12，client.ts 的 authedFetchSigned）：六个入口的
  *   「署名请求 400 → 建别名 → 重发成功」流；env/stored 查无不建；建不出来一种原因
  *   一个码（ALIAS_FAILURES 表的理由与 hint 逐项断言）。假 hub 与真 hub 同口径校验
  *   body.alias（保留名/别人的别名/查无）、建别名失败体用 error 键，另有 aliasCreateError
- *   与 dropNextAliasCreate 两个一次性开关。
+ *   与 dropNextAliasCreate 两个一次性开关。collection add --fork|--mirror 不在列：
+ *   落点跟随实践集所在的署名空间（假 hub 按创建时的署名记实践集，GET 单个回同空间的
+ *   owner.account），显式 --alias 与它不一致是 E_ALIAS_MISMATCH 本地拦截。
  * - `sub-account` 退役存根：任何子命令 → E_RETIRED、退出 64、hint 指向 practi alias。
  * 全部走 127.0.0.1，不碰真实网络。
  */
@@ -75,6 +77,9 @@ let forkBodies: Record<string, unknown>[];
 let collectionCreates: Record<string, unknown>[];
 /** POST items 的请求体（collection add --alias 断言用） */
 let itemCreates: Record<string, unknown>[];
+/** 实践集与其署名空间：创建时按 ownerOf 记 owner（主名空间＝账号名、别名空间＝别名名），
+ *  GET 单个实践集照它回 owner.account——collection add --fork|--mirror 的落点判定读这个 */
+let mockCollections: { owner: string; name: string }[];
 
 function respond(res: http.ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'content-type': 'application/json' });
@@ -97,6 +102,9 @@ function resetHub(): void {
   forkBodies = [];
   collectionCreates = [];
   itemCreates = [];
+  // 别人的公开实践集（收藏面用）：GET 单个可读（mine:false、owner.account＝alice），
+  // 往它发 items 的 POST 按 hub 口径回 404——fork 收藏只进自己的实践集
+  mockCollections = [{ owner: 'alice', name: 'notes' }];
 }
 
 /** 真 hub 对带署名写请求 body.alias 的判定（未知别名的拒绝排在一切之前，第一遍什么都不建）：
@@ -293,10 +301,32 @@ beforeAll(async () => {
       // ── 实践集 ──
       if (p === '/api/v1/collections' && req.method === 'POST') {
         collectionCreates.push(body);
+        mockCollections.push({ owner: ownerOf(body.alias), name: String(body.name) });
         respond(res, 201, { id: 'col-1', name: String(body.name), visibility: 'PRIVATE', owner: ME });
         return;
       }
       const colPatch = /^\/api\/v1\/collections\/([^/]+)\/([^/]+)$/.exec(p);
+      if (colPatch !== null && req.method === 'GET') {
+        // 单个实践集的全视图（show/remove/move 与 add --fork|--mirror 的落点判定都先读）：
+        // owner.account＝实践集所在空间的对外名字（主名＝账号名、别名空间＝别名名）
+        const owner = decodeURIComponent(colPatch[1]!);
+        const name = decodeURIComponent(colPatch[2]!);
+        const row = mockCollections.find((c) => c.owner === owner && c.name === name);
+        if (row === undefined) {
+          respond(res, 404, { code: 'E_COLLECTION_NOT_FOUND', message: 'collection not found' });
+          return;
+        }
+        respond(res, 200, {
+          name,
+          ref: `${owner}/${name}`,
+          visibility: 'PRIVATE',
+          owner: { account: owner },
+          // mine＝这份实践集是登录者的（主名或自己的别名空间都算，照真 hub 口径）
+          mine: owner === ME || aliases.some((a) => a.name === owner),
+          items: [],
+        });
+        return;
+      }
       if (colPatch !== null && req.method === 'PATCH') {
         collectionPatchBodies.push(body);
         if (duplicateOnPatch) {
@@ -308,6 +338,16 @@ beforeAll(async () => {
       }
       const itemsMatch = /^\/api\/v1\/collections\/([^/]+)\/([^/]+)\/items$/.exec(p);
       if (itemsMatch !== null && req.method === 'POST') {
+        // 照真 hub：只收得进自己署名空间（主名或自己的别名）里的实践集；别人的与不存在
+        // 的同一回 404 E_COLLECTION_NOT_FOUND
+        const itemOwner = decodeURIComponent(itemsMatch[1]!);
+        const itemName = decodeURIComponent(itemsMatch[2]!);
+        const row = mockCollections.find((c) => c.owner === itemOwner && c.name === itemName);
+        const writable = row !== undefined && (row.owner === ME || aliases.some((a) => a.name === row.owner));
+        if (!writable) {
+          respond(res, 404, { code: 'E_COLLECTION_NOT_FOUND', message: 'collection not found' });
+          return;
+        }
         itemCreates.push(body);
         respond(res, 201, { id: 'item-1', instance: { owner: ME, name: String(body.name ?? 'up') } });
         return;
@@ -601,7 +641,7 @@ describe('创建型命令的 body.alias', () => {
     duplicateOnCreate = false;
   });
 
-  it('fork / collection new / collection add --fork：body.alias 都带署名', async () => {
+  it('fork / collection new：body.alias 都带署名（本机记录来源）', async () => {
     const home = await hubHome();
     await pop(home, ['alias', 'use', 'bot']);
 
@@ -612,10 +652,6 @@ describe('创建型命令的 body.alias', () => {
     const col = await pop(home, ['collection', 'new', 'reading']);
     expect(col.code).toBe(0);
     expect(collectionCreates.at(-1)).toEqual({ name: 'reading', alias: 'bot' });
-
-    const add = await pop(home, ['collection', 'add', 'reading', 'alice/deploy', '--fork']);
-    expect(add.code, `stdout=${add.stdout} stderr=${add.stderr}`).toBe(0);
-    expect(itemCreates.at(-1)).toEqual({ name: 'deploy', owner: 'alice', mode: 'fork', alias: 'bot' });
   });
 });
 
@@ -718,7 +754,7 @@ function expectNothingWasCreated(name: string): void {
   expect(aliases.some((a) => a.name === name)).toBe(false);
 }
 
-describe('显式 --alias 查无就建：七个入口的 400 → 建别名 → 重发成功流', () => {
+describe('显式 --alias 查无就建：六个入口的 400 → 建别名 → 重发成功流', () => {
   it('push --alias Nova：建 nova 再发一遍，退出 0，实例落 nova 名下、stderr 有建成行', async () => {
     const home = await hubHome();
     const repo = await practiceWithCommit(home);
@@ -762,15 +798,6 @@ describe('显式 --alias 查无就建：七个入口的 400 → 建别名 → �
     expectCreatedHint(r.stderr);
     expect(aliases.some((a) => a.name === 'nova')).toBe(true);
     expect(collectionCreates.at(-1)).toEqual({ name: 'c-auto', alias: 'nova' });
-  });
-
-  it('collection add --fork --alias Nova：只有 fork/mirror 模式才建', async () => {
-    const home = await hubHome();
-    const r = await pop(home, ['collection', 'add', 'c-auto', 'alice/deploy', '--fork', '--alias', 'Nova']);
-    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    assertAutoCreateFlow('POST', '/api/v1/collections/liz/c-auto/items');
-    expectCreatedHint(r.stderr);
-    expect(itemCreates.at(-1)).toEqual({ name: 'deploy', owner: 'alice', mode: 'fork', alias: 'nova' });
   });
 
   it('set --alias Nova：PATCH 发两次，中间建一次', async () => {
@@ -851,10 +878,158 @@ describe('不触发自动建：别名已在、主名、非显式来源', () => {
 
   it('普通收藏不建：collection add --alias ghost（不带 --fork/--mirror）照常 201', async () => {
     const home = await hubHome();
+    await pop(home, ['collection', 'new', 'c-ref']);
     const r = await pop(home, ['collection', 'add', 'c-ref', 'alice/deploy', '--alias', 'ghost']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/aliases')).toHaveLength(0);
     expect(itemCreates.at(-1)).toEqual({ name: 'deploy', owner: 'alice', alias: 'ghost' });
+  });
+});
+
+// ── collection add --fork|--mirror 的落点跟随实践集所在的署名空间（2026-12-12）──
+
+describe('collection add --fork|--mirror：落点跟随实践集的署名空间', () => {
+  /** 建一个别名 bot 空间里的实践集（bot 已在假 hub 的别名表里，不触发查无就建）；
+   *  假 hub 按创建署名记 owner=bot，坐标是 bot/<name> */
+  async function collectionUnderAlias(home: string, name: string): Promise<void> {
+    const made = await pop(home, ['collection', 'new', name, '--alias', 'bot']);
+    expect(made.code, `stdout=${made.stdout} stderr=${made.stderr}`).toBe(0);
+  }
+
+  /** 建一个主名空间（liz）里的实践集 */
+  async function collectionUnderMain(home: string, name: string): Promise<void> {
+    const made = await pop(home, ['collection', 'new', name, '--alias', '']);
+    expect(made.code, `stdout=${made.stdout} stderr=${made.stderr}`).toBe(0);
+  }
+
+  it('别名空间的实践集，不带 --alias 的 fork 收藏：body.alias＝实践集的别名名', async () => {
+    const home = await hubHome();
+    await collectionUnderAlias(home, 'botlist');
+    const r = await pop(home, ['collection', 'add', 'bot/botlist', 'alice/deploy', '--fork']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(itemCreates.at(-1)).toEqual({ name: 'deploy', owner: 'alice', mode: 'fork', alias: 'bot' });
+  });
+
+  it('同上但 PRACTI_ALIAS 指到别的别名：仍落实践集的别名名（--mirror 覆盖）', async () => {
+    const home = await hubHome();
+    await collectionUnderAlias(home, 'botlist');
+    const r = await pop(home, ['collection', 'add', 'bot/botlist', 'alice/deploy', '--mirror'], {
+      env: { PRACTI_ALIAS: 'alpha' },
+    });
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(itemCreates.at(-1)).toEqual({ name: 'deploy', owner: 'alice', mode: 'mirror', alias: 'bot' });
+  });
+
+  it('同上但 alias use 了别的别名：仍落实践集的别名名', async () => {
+    const home = await hubHome();
+    await collectionUnderAlias(home, 'botlist');
+    await pop(home, ['alias', 'use', 'gamma']);
+    const r = await pop(home, ['collection', 'add', 'bot/botlist', 'alice/deploy', '--fork']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(itemCreates.at(-1)).toEqual({ name: 'deploy', owner: 'alice', mode: 'fork', alias: 'bot' });
+  });
+
+  it('显式 --alias 大小写不同但同一个别名：照常发出，body.alias 是归一后的名字', async () => {
+    const home = await hubHome();
+    await collectionUnderAlias(home, 'botlist');
+    const r = await pop(home, ['collection', 'add', 'bot/botlist', 'alice/deploy', '--fork', '--alias', 'Bot']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(itemCreates.at(-1)).toEqual({ name: 'deploy', owner: 'alice', mode: 'fork', alias: 'bot' });
+  });
+
+  it('显式 --alias 是别的别名：E_ALIAS_MISMATCH 退出 1 无 status，items 与建别名的 POST 都是零', async () => {
+    const home = await hubHome();
+    await collectionUnderAlias(home, 'botlist');
+    const r = await pop(home, ['collection', 'add', 'bot/botlist', 'alice/deploy', '--fork', '--alias', 'nova']);
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_ALIAS_MISMATCH');
+    expect(body.status).toBeUndefined();
+    expect(body.message).toContain('--alias nova: does not match the signature of the collection');
+    expect(body.message).toContain('lands under bot');
+    expect(body.message).toContain('nothing was collected');
+    expect(body.hint).toContain('drop --alias');
+    expect(body.hint).toContain('`practi fork <practice> --alias nova`');
+    expect(requests.filter((q) => q.method === 'POST' && /\/items$/.test(q.path))).toHaveLength(0);
+    expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/aliases')).toHaveLength(0);
+  });
+
+  it('别名空间的实践集 + --alias ""：同一个码，message 与 hint 里都显示 --alias ""', async () => {
+    const home = await hubHome();
+    await collectionUnderAlias(home, 'botlist');
+    const r = await pop(home, ['collection', 'add', 'bot/botlist', 'alice/deploy', '--fork', '--alias', '']);
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_ALIAS_MISMATCH');
+    expect(body.status).toBeUndefined();
+    expect(body.message).toContain('--alias "": does not match the signature of the collection');
+    expect(body.hint).toContain('--alias ""');
+    expect(requests.filter((q) => q.method === 'POST' && /\/items$/.test(q.path))).toHaveLength(0);
+    expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/aliases')).toHaveLength(0);
+  });
+
+  it('主名空间的实践集 + 显式 --alias：message 里 lands under the main account name (<账号名>)', async () => {
+    const home = await hubHome();
+    await collectionUnderMain(home, 'main-list');
+    const r = await pop(home, ['collection', 'add', 'main-list', 'alice/deploy', '--fork', '--alias', 'bot']);
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_ALIAS_MISMATCH');
+    expect(body.status).toBeUndefined();
+    expect(body.message).toContain('lands under the main account name (liz)');
+    expect(body.hint).toContain('drop --alias to land under the main account name');
+    expect(requests.filter((q) => q.method === 'POST' && /\/items$/.test(q.path))).toHaveLength(0);
+    expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/aliases')).toHaveLength(0);
+  });
+
+  it('主名空间的实践集，PRACTI_ALIAS 指到别名：body.alias 仍是空串（主名）', async () => {
+    const home = await hubHome();
+    await collectionUnderMain(home, 'main-list');
+    const r = await pop(home, ['collection', 'add', 'main-list', 'alice/deploy', '--fork'], {
+      env: { PRACTI_ALIAS: 'bot' },
+    });
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(itemCreates.at(-1)).toEqual({ name: 'deploy', owner: 'alice', mode: 'fork', alias: '' });
+  });
+
+  it('普通收藏：请求形状照旧（/api/auth/me + POST items，没有 GET 实践集）', async () => {
+    const home = await hubHome();
+    await collectionUnderMain(home, 'plain-list');
+    const before = requests.length;
+    const r = await pop(home, ['collection', 'add', 'plain-list', 'alice/deploy']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests.slice(before).map((q) => `${q.method} ${q.path}`)).toEqual([
+      'GET /api/auth/me',
+      'POST /api/v1/collections/liz/plain-list/items',
+    ]);
+    expect(itemCreates.at(-1)).toEqual({ name: 'deploy', owner: 'alice', alias: '' });
+  });
+
+  it('别人的公开实践集做 fork 收藏：hub 的 404 原样透出（E_COLLECTION_NOT_FOUND 退出 1），不是别名类的码', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'add', 'alice/notes', 'alice/deploy', '--fork']);
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_COLLECTION_NOT_FOUND');
+    expect(body.code).not.toBe('E_ALIAS_NOT_FOUND');
+    expect(body.code).not.toBe('E_ALIAS_FORBIDDEN');
+    expect(body.code).not.toBe('E_ALIAS_MISMATCH');
+    // 请求照改动前的形状原样发到 hub 恰一次：body.alias＝三级选法（这里什么都没设 → 空串）
+    const posts = requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/collections/alice/notes/items');
+    expect(posts).toHaveLength(1);
+    expect(posts[0]!.body).toEqual({ name: 'deploy', owner: 'alice', mode: 'fork', alias: '' });
+  });
+
+  it('别人的公开实践集 fork 收藏 + 显式 --alias：不做落点判定，请求照发、同样是 hub 的 E_COLLECTION_NOT_FOUND', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'add', 'alice/notes', 'alice/deploy', '--fork', '--alias', 'Bot']);
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_COLLECTION_NOT_FOUND');
+    expect(body.code).not.toBe('E_ALIAS_MISMATCH');
+    const posts = requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/collections/alice/notes/items');
+    expect(posts).toHaveLength(1);
+    expect(posts[0]!.body).toEqual({ name: 'deploy', owner: 'alice', mode: 'fork', alias: 'bot' });
   });
 });
 

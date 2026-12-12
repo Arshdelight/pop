@@ -70,9 +70,10 @@ const ALIAS_OPTION_NOTE: Record<string, string> = {
 const ALIAS_SET_OPTION_NOTE: Record<string, string> = {
   alias: 'move under an alias — a free name is created under your account on the spot ("" = back to the main account name; omit to leave the signature unchanged)',
 };
-/** collection add：只有 --fork/--mirror 会产生新内容，署名（与查无就建）也只对它们有意义 */
+/** collection add：只有 --fork/--mirror 会产生新内容；落点跟随实践集所在的署名空间
+ *  （2026-12-12），显式 --alias 只在与它一致时接受——查无就建不再适用于 add */
 const ALIAS_ADD_OPTION_NOTE: Record<string, string> = {
-  alias: 'with --fork/--mirror: sign the fork (mirror) as an alias — a free name is created under your account on the spot ("" = main account name; default: PRACTI_ALIAS or `practi alias use` record)',
+  alias: 'with --fork/--mirror the fork lands under the collection\'s signature; --alias is accepted only when it matches that signature ("" = main account name) — a mismatch is E_ALIAS_MISMATCH',
 };
 
 export const hubCommands: CommandSpec[] = [

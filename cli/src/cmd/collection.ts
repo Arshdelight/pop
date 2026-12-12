@@ -60,7 +60,8 @@ export interface CollectionOpts {
   mirror?: boolean;
   /** move：--to */
   to?: string;
-  /** new / set / add：--alias（署名；new/add=创建落点，set=改署名，""＝回主名） */
+  /** new / set / add：--alias（署名；new=创建落点，add=fork/镜像的落点须与实践集的
+   *  署名一致，set=改署名，""＝回主名） */
   alias?: string;
 }
 
@@ -85,6 +86,24 @@ function checkAliasValue(raw: string, usage: string): string {
     );
   }
   return name;
+}
+
+/** fork/镜像收藏的显式 --alias 与实践集所在的署名空间不一致：本地拦下，不发任何写请求
+ *  （E_ALIAS_MISMATCH、退出 1、无 status）。两条出路都给到：去掉 --alias 落进实践集的
+ *  空间，或先把实践 fork 到想要的空间、再按引用收藏那份 fork */
+function aliasMismatchError(given: string, address: string, spaceAlias: string, username: string): CliError {
+  const shown = given === '' ? '""' : given;
+  const spaceShown = spaceAlias === '' ? `the main account name (${username})` : spaceAlias;
+  const spaceShort = spaceAlias === '' ? 'the main account name' : spaceAlias;
+  const givenShort = given === '' ? 'the main account name' : given;
+  return new CliError(
+    'E_ALIAS_MISMATCH',
+    `--alias ${shown}: does not match the signature of the collection — a fork collected into ${address} lands under ${spaceShown}; nothing was collected`,
+    EXIT.FAILED,
+    undefined,
+    undefined,
+    `drop --alias to land under ${spaceShort}; to put a fork under ${givenShort}, fork it first (\`practi fork <practice> --alias ${shown}\`) and collect that fork by reference`,
+  );
 }
 
 /** 实践集与实践共用的地址：`<owner>/<name>`、匿名三段 `anonymous/<name>/<seq>`（序号纯数字），
@@ -482,7 +501,14 @@ export async function runCollection(opts: CollectionOpts): Promise<number> {
       if (practiceRef === null) {
         throw new UsageError('not a practice address — `practi collection add <[owner/]collection> <[owner/]practice>`', ADD_USAGE);
       }
-      const addr = await collectionAddress(dataDir, remote, colRef, ADD_USAGE);
+      // fork/镜像收藏的落点跟随实践集所在的署名空间（2026-12-12，与网页收藏一致）：先读
+      // 全视图定空间；普通收藏不产生新内容，不多发请求、请求体照旧
+      const forkOrMirror = opts.fork === true || opts.mirror === true;
+      // 显式 --alias 先过本地格式预检（与 collection set 同源；不合法 → UsageError 64 不发请求）
+      const aliasGiven =
+        forkOrMirror && opts.alias !== undefined ? checkAliasValue(opts.alias, ADD_USAGE) : undefined;
+      const loaded = forkOrMirror ? await loadCollection(dataDir, remote, colRef, ADD_USAGE) : null;
+      const addr: CollectionAddress = loaded ?? (await collectionAddress(dataDir, remote, colRef, ADD_USAGE));
       // body：只带命令里给了的字段。匿名实践只有三段 ref 一种写法——发 `ref`（hub 侧
       // ref 优先于旧的 owner/name）；实名两段沿用 owner/name（owner 省略 = 自己的实践）。
       // mode 缺省 reference（不发）
@@ -493,10 +519,25 @@ export async function runCollection(opts: CollectionOpts): Promise<number> {
       if (practiceRef.seq === undefined && practiceRef.owner !== undefined) body.owner = practiceRef.owner;
       if (opts.fork === true) body.mode = 'fork';
       if (opts.mirror === true) body.mode = 'mirror';
-      // fork/镜像收藏产生新内容时的署名落点（普通收藏不产生新内容，hub 归一）；''＝主名。
-      // 只有 fork/镜像才有落点：显式 --alias 查无就建别名也只在这两种模式做
-      const signing = resolveSigning(dataDir, opts.alias);
-      body.alias = signing.name;
+      if (loaded !== null && loaded.view.mine === true) {
+        // 自己的实践集：落点跟随它所在的署名空间（2026-12-12，与网页收藏一致）——
+        // owner.account＝当前账号名（不分大小写）→ 主名（''），否则＝别名名。
+        // PRACTI_ALIAS 与本机记录不参与落点；显式 --alias 与空间不一致 → E_ALIAS_MISMATCH
+        // 本地拦下，不发任何写请求
+        const username = await fetchMyUsername(dataDir, remote);
+        const spaceAlias = loaded.view.owner.toLowerCase() === username.toLowerCase() ? '' : loaded.view.owner;
+        if (aliasGiven !== undefined && aliasGiven !== spaceAlias.toLowerCase()) {
+          throw aliasMismatchError(aliasGiven, addr.address, spaceAlias, username);
+        }
+        body.alias = aliasGiven ?? spaceAlias;
+      } else {
+        // 普通收藏、或往别人的实践集做 fork/镜像（fork 收藏只进自己的实践集，hub 会以
+        // 404 E_COLLECTION_NOT_FOUND 拒收）：请求照改动前的形状发（body.alias＝署名三级
+        // 选法），不把读出来的别人的名字填进 alias——那会把 hub 的 404 带偏成别名类的
+        // 400/403，误导“这不是你的实践集”
+        body.alias = resolveSigning(dataDir, opts.alias).name;
+      }
+      // 实践集的署名必然已存在——add 没有“查无就建”这回事，不带 signing（留给 new/set）
       printJson(
         await writeCollection(
           dataDir,
@@ -504,8 +545,7 @@ export async function runCollection(opts: CollectionOpts): Promise<number> {
           'POST',
           `/api/v1/collections/${hubRefPath(addr.owner, addr.name, addr.seq)}/items`,
           body,
-          { practice: practiceArg, practiceRef, address: addr.address },
-          opts.fork === true || opts.mirror === true ? signing : undefined
+          { practice: practiceArg, practiceRef, address: addr.address }
         )
       );
       return 0;
