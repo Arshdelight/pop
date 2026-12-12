@@ -62,13 +62,17 @@ const APPEAL_OPTIONS = {
   json: { type: 'boolean' as const },
 } as const;
 
-/** 创建型与改署名命令共用的 --alias 选项与说明 */
+/** 创建型与改署名命令共用的 --alias 选项与说明（查无就建：2026-12-12 用户定） */
 const ALIAS_OPTION = { alias: { type: 'string' as const } } as const;
 const ALIAS_OPTION_NOTE: Record<string, string> = {
-  alias: 'sign this content as an alias ("" = main account name; default: PRACTI_ALIAS or `practi alias use` record)',
+  alias: 'sign this content as an alias — a free name is created under your account on the spot ("" = main account name; default: PRACTI_ALIAS or `practi alias use` record)',
 };
 const ALIAS_SET_OPTION_NOTE: Record<string, string> = {
-  alias: 'move under an alias ("" = back to the main account name; omit to leave the signature unchanged)',
+  alias: 'move under an alias — a free name is created under your account on the spot ("" = back to the main account name; omit to leave the signature unchanged)',
+};
+/** collection add：只有 --fork/--mirror 会产生新内容，署名（与查无就建）也只对它们有意义 */
+const ALIAS_ADD_OPTION_NOTE: Record<string, string> = {
+  alias: 'with --fork/--mirror: sign the fork (mirror) as an alias — a free name is created under your account on the spot ("" = main account name; default: PRACTI_ALIAS or `practi alias use` record)',
 };
 
 export const hubCommands: CommandSpec[] = [
@@ -244,7 +248,7 @@ export const hubCommands: CommandSpec[] = [
         usage: ['collection add <[owner/]collection> <[owner/]practice> [--fork|--mirror] [--alias <n>]'],
         summary: 'collect a practice; --fork / --mirror collect a fork (a mirror) of it into your account',
         options: COLLECTION_OPTIONS,
-        optionNotes: ALIAS_OPTION_NOTE,
+        optionNotes: ALIAS_ADD_OPTION_NOTE,
         run: collectionRun('add'),
       },
       {

@@ -43,7 +43,7 @@ export const localCommands: CommandSpec[] = [
       alias: { type: 'string' as const },
     },
     optionNotes: {
-      alias: 'sign this content as an alias ("" = main account name; default: PRACTI_ALIAS or `practi alias use` record) — only with --file',
+      alias: 'sign this content as an alias — a free name is created under your account on the spot ("" = main account name; default: PRACTI_ALIAS or `practi alias use` record) — only with --file',
     },
     run: (args) =>
       runNew({

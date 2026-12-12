@@ -1,7 +1,7 @@
 import { exportSubtree, createFromDoc, readBlob } from '@arshdelight/pop-sdk';
 import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
-import { authedFetch, collectAttachmentHashes, grantedScopes, hubRefPath, uploadBlob, blobOnHub } from '../client.js';
+import { authedFetch, authedFetchSigned, collectAttachmentHashes, grantedScopes, hubRefPath, uploadBlob, blobOnHub } from '../client.js';
 import { CliError, EXIT, hubFailure } from '../cli/errors.js';
 import { hint, printJson } from '../cli/output.js';
 import { mirrorStoppedNote } from './fork.js';
@@ -16,7 +16,7 @@ import {
   type ChainCommit,
   type Repo,
 } from '../practice.js';
-import { resolveSignature } from '../signature.js';
+import { resolveSigning, type Signing } from '../signature.js';
 
 export interface PushOpts {
   dataDir?: string;
@@ -104,13 +104,20 @@ async function ensureRemoteBlobs(
 
 /** 实例在 hub 侧不存在时创建（首次 push 诞生），回填 owner。
  *  幂等：hub 已有同名实例（换机器重推/上次创建后中断）→ owner=署名非空 ? 署名 : 登录账号
- *  （撞名按请求的目标命名空间判——首推请求带署名段，实例名归属于该命名空间）。失败一律 throw。 */
-async function ensureHubInstance(repo: Repo, dataDir: string, remote: string, signature: string): Promise<string> {
-  const res = await authedFetch(dataDir, '/api/v1/instances', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ name: repo.chain.name, visibility: 'PRIVATE', alias: signature }),
-  });
+ *  （撞名按请求的目标命名空间判——首推请求带署名段，实例名归属于该命名空间）。
+ *  署名是命令上显式 --alias 给的而 hub 查无 → 替人建别名再发一遍（authedFetchSigned）。失败一律 throw。 */
+async function ensureHubInstance(repo: Repo, dataDir: string, remote: string, signing: Signing): Promise<string> {
+  const signature = signing.name;
+  const res = await authedFetchSigned(
+    dataDir,
+    signing,
+    () =>
+      authedFetch(dataDir, '/api/v1/instances', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: repo.chain.name, visibility: 'PRIVATE', alias: signature }),
+      })
+  );
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (res.ok) {
     const owner = typeof body.owner === 'string' && body.owner !== '' ? body.owner : null;
@@ -170,7 +177,7 @@ export async function pushRepo(
   // 创建请求恒带 body.alias（''＝主名）；实例已存在时 flag 不参与请求（地址携带署名）
   let created = false;
   if (repo.chain.owner === null) {
-    const owner = await ensureHubInstance(repo, opts.dataDir, opts.remote, resolveSignature(opts.dataDir, opts.alias));
+    const owner = await ensureHubInstance(repo, opts.dataDir, opts.remote, resolveSigning(opts.dataDir, opts.alias));
     created = true;
     saveChain(repo);
     hint(`invisible to others — request publication with: practi visibility ${owner}/${repo.chain.name} public`);

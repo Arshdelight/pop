@@ -24,6 +24,11 @@ import {
  * - use：纯本地，signature.json 落盘形状直接断言；env 身份无法归键报 E_LOCAL。
  * - 署名三级选法（--alias > PRACTI_ALIAS > 本机记录）经创建型命令的 body.alias 与
  *   `me` 的 identity.signature 断言；push 首推撞名回退按署名段。
+ * - 显式 --alias 查无就建（2026-12-12，client.ts 的 authedFetchSigned）：七个入口的
+ *   「署名请求 400 → 建别名 → 重发成功」流；env/stored 查无不建；建不出来一种原因
+ *   一个码（ALIAS_FAILURES 表的理由与 hint 逐项断言）。假 hub 与真 hub 同口径校验
+ *   body.alias（保留名/别人的别名/查无）、建别名失败体用 error 键，另有 aliasCreateError
+ *   与 dropNextAliasCreate 两个一次性开关。
  * - `sub-account` 退役存根：任何子命令 → E_RETIRED、退出 64、hint 指向 practi alias。
  * 全部走 127.0.0.1，不碰真实网络。
  */
@@ -44,6 +49,14 @@ interface MockAlias {
 /** 收到的全部请求（方法、路径、体、Bearer）——断言请求形状与「零请求」用 */
 let requests: { method: string; path: string; body: Record<string, unknown>; bearer: string }[];
 let aliases: MockAlias[];
+/** 别人的别名（真 hub：建别名 409 E_ALIAS_NAME_TAKEN 拒建；带署名的写请求 403 E_ALIAS_FORBIDDEN） */
+let foreignAliases: string[];
+/** hub 保留名（真 hub：建别名与带署名的写请求都 400 E_ALIAS_PROTECTED） */
+let protectedAliases: string[];
+/** 一次性失败：下一次建别名回这个状态与体（「建不出来」逐因用例用） */
+let aliasCreateError: { status: number; body: Record<string, unknown> } | null;
+/** 一次性：下一次建别名直接销毁连接（建别名时网络断开的用例用） */
+let dropNextAliasCreate: boolean;
 /** 一次性失败：下一个请求回这个状态与体（409 撞名类用例） */
 let nextError: { status: number; body: Record<string, unknown> } | null;
 /** 创建实例时模拟「已有同名实例」（push 首推撞名回退用） */
@@ -71,6 +84,10 @@ function respond(res: http.ServerResponse, status: number, body: unknown): void 
 function resetHub(): void {
   requests = [];
   aliases = [{ name: 'bot', createdAt: '2026-12-11T00:00:00.000Z', instanceCount: 2, collectionCount: 1 }];
+  foreignAliases = ['bot9'];
+  protectedAliases = ['admin2'];
+  aliasCreateError = null;
+  dropNextAliasCreate = false;
   nextError = null;
   duplicateOnCreate = false;
   duplicateOnPatch = false;
@@ -80,6 +97,27 @@ function resetHub(): void {
   forkBodies = [];
   collectionCreates = [];
   itemCreates = [];
+}
+
+/** 真 hub 对带署名写请求 body.alias 的判定（未知别名的拒绝排在一切之前，第一遍什么都不建）：
+ *  ''＝主名不判；保留名 400 E_ALIAS_PROTECTED；本账号已有 → 通过；别人的别名 403
+ *  E_ALIAS_FORBIDDEN；查无 → 400 E_ALIAS_NOT_FOUND。应答体用 error 键（真 hub 的形状） */
+function aliasValidationError(alias: unknown): { status: number; body: Record<string, unknown> } | null {
+  if (typeof alias !== 'string' || alias === '') return null;
+  const name = alias.toLowerCase();
+  if (protectedAliases.includes(name)) {
+    return { status: 400, body: { code: 'E_ALIAS_PROTECTED', error: "This name can't be used as an alias" } };
+  }
+  if (aliases.some((a) => a.name === name)) return null;
+  if (foreignAliases.includes(name)) {
+    return { status: 403, body: { code: 'E_ALIAS_FORBIDDEN', error: 'This alias belongs to a different account' } };
+  }
+  return { status: 400, body: { code: 'E_ALIAS_NOT_FOUND', error: `Unknown alias: ${name}` } };
+}
+
+/** 建出来的实例/fork 落在哪个命名空间：带非空别名 → 别名段，否则登录账号 */
+function ownerOf(alias: unknown): string {
+  return typeof alias === 'string' && alias !== '' ? alias.toLowerCase() : ME;
 }
 
 async function readBody(req: http.IncomingMessage): Promise<string> {
@@ -118,9 +156,32 @@ beforeAll(async () => {
         return;
       }
       if (p === '/api/v1/aliases' && req.method === 'POST') {
+        // 两个一次性开关（「建不出来」逐因用例）：回给定状态与体 / 直接销毁连接
+        if (dropNextAliasCreate) {
+          dropNextAliasCreate = false;
+          req.socket.destroy();
+          return;
+        }
+        if (aliasCreateError !== null) {
+          const fail = aliasCreateError;
+          aliasCreateError = null;
+          respond(res, fail.status, fail.body);
+          return;
+        }
         const name = typeof body.name === 'string' ? body.name.toLowerCase() : '';
-        if (aliases.some((a) => a.name === name)) {
-          respond(res, 409, { code: 'E_ALIAS_NAME_TAKEN', message: `alias "${name}" is already taken` });
+        // 与真 hub 同源的名字预检（ACCOUNT_PATTERN：字母开头 1-20 位、单个连字符）
+        if (!/^[a-z](?:[a-z0-9]|-(?=[a-z0-9]))*$/.test(name) || name.length > 20) {
+          respond(res, 422, { code: 'E_SCHEMA', error: 'Alias name must start with a letter and be 1-20 letters, digits or single hyphens' });
+          return;
+        }
+        if (protectedAliases.includes(name)) {
+          respond(res, 400, { code: 'E_ALIAS_PROTECTED', error: "This name can't be used as an alias" });
+          return;
+        }
+        const taken =
+          aliases.some((a) => a.name === name) || foreignAliases.includes(name) || name === ME || name === 'alice';
+        if (taken) {
+          respond(res, 409, { code: 'E_ALIAS_NAME_TAKEN', error: 'That name is already taken' });
           return;
         }
         const row: MockAlias = { name, createdAt: '2026-12-11T01:00:00.000Z', instanceCount: 0, collectionCount: 0 };
@@ -161,6 +222,16 @@ beforeAll(async () => {
         respond(res, 200, { username: ME });
         return;
       }
+      // ── 带署名的写请求按真 hub 校验 body.alias；普通收藏（items POST 且 mode 不是
+      // fork/mirror）hub 不看 alias——CLI 只有这两种模式会建新内容 ──
+      const plainItemAdd = req.method === 'POST' && /\/items$/.test(p) && body.mode !== 'fork' && body.mode !== 'mirror';
+      if (!plainItemAdd) {
+        const fail = aliasValidationError(body.alias);
+        if (fail !== null) {
+          respond(res, fail.status, fail.body);
+          return;
+        }
+      }
       // ── 创建型端点 ──
       if (p === '/api/v1/instances' && req.method === 'POST') {
         createdInstances.push(body);
@@ -168,7 +239,7 @@ beforeAll(async () => {
           respond(res, 409, { code: 'E_DUPLICATE', message: `an instance named "${String(body.name)}" already exists` });
           return;
         }
-        respond(res, 201, { id: 'inst-1', name: String(body.name), visibility: 'PRIVATE', owner: ME });
+        respond(res, 201, { id: 'inst-1', name: String(body.name), visibility: 'PRIVATE', owner: ownerOf(body.alias) });
         return;
       }
       const forkMatch = /^\/api\/v1\/instances\/([^/]+)\/([^/]+)\/forks$/.exec(p);
@@ -178,7 +249,7 @@ beforeAll(async () => {
           id: 'fork-1',
           name: String(body.name ?? 'deploy'),
           visibility: 'PUBLIC',
-          owner: ME,
+          owner: ownerOf(body.alias),
           forked_from: { owner: forkMatch[1], name: forkMatch[2], ref: `${forkMatch[1]}/${forkMatch[2]}` },
           mirror: false,
         });
@@ -462,6 +533,10 @@ describe('practi me 的 identity.signature', () => {
 describe('署名三级选法：flag > env > stored；--alias "" 压过 env', () => {
   it('flag > env；env > stored；只有 stored 用 stored；--alias "" 压过 env', async () => {
     const home = await hubHome();
+    // 假 hub 与真 hub 同口径校验署名：三个别名先入表（这条只断言选法，不测自动建）
+    for (const n of ['alpha', 'beta', 'gamma']) {
+      aliases.push({ name: n, createdAt: '2026-12-11T02:00:00.000Z', instanceCount: 0, collectionCount: 0 });
+    }
     await pop(home, ['alias', 'use', 'gamma']);
 
     // flag > env
@@ -490,6 +565,8 @@ describe('署名三级选法：flag > env > stored；--alias "" 压过 env', () 
 describe('创建型命令的 body.alias', () => {
   it('new --file：POST /instances 的 body.alias＝署名；不带 --file 给 --alias → 64', async () => {
     const home = await hubHome();
+    // 假 hub 与真 hub 同口径校验署名：先用到的别名入表（这条只断言请求形状，不测自动建）
+    aliases.push({ name: 'alpha', createdAt: '2026-12-11T02:00:00.000Z', instanceCount: 0, collectionCount: 0 });
     await pop(home, ['alias', 'use', 'bot']);
     const parent = tempDataDir();
     const file = writeDoc(parent, 'first.json', DOC);
@@ -509,7 +586,8 @@ describe('创建型命令的 body.alias', () => {
     const ok = await runIn(repo, home, ['push']);
     expect(ok.code, `stdout=${ok.stdout} stderr=${ok.stderr}`).toBe(0);
     expect(createdInstances.at(-1)).toEqual({ name: 'p', visibility: 'PRIVATE', alias: 'bot' });
-    expect(chainOf(repo).owner).toBe('liz');
+    // 假 hub 与真 hub 同口径：别名下建出来的实例 owner＝别名段（此前桩恒回登录账号）
+    expect(chainOf(repo).owner).toBe('bot');
 
     // 撞名回退：下一个文件夹首推时 hub 回 409，owner 落到署名段
     duplicateOnCreate = true;
@@ -604,5 +682,461 @@ describe('sub-account 退役存根', () => {
     expect(body.hint).toContain('practi alias list');
     expect(body.hint).toContain('practi login');
     expect(requests).toEqual([]);
+  });
+});
+
+// ── 显式 --alias 查无就建（2026-12-12，client.ts 的 authedFetchSigned）──
+
+/** 自动建流的请求序列：署名请求先吃 400 E_ALIAS_NOT_FOUND，中间恰一次 POST /api/v1/aliases，
+ *  然后原请求原样重发（成功）。三次的先后顺序一起断言 */
+function assertAutoCreateFlow(signedMethod: string, signedPath: string): void {
+  const creates = requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/aliases');
+  expect(creates, 'POST /api/v1/aliases 恰一次').toHaveLength(1);
+  expect(creates[0]!.body).toEqual({ name: 'nova' });
+  const signed = requests.filter((q) => q.method === signedMethod && q.path === signedPath);
+  expect(signed, `带署名的 ${signedMethod} ${signedPath} 恰发两次`).toHaveLength(2);
+  expect(signed[1]!.body).toEqual(signed[0]!.body);
+  const i1 = requests.indexOf(signed[0]!);
+  const iCreate = requests.indexOf(creates[0]!);
+  const i2 = requests.indexOf(signed[1]!);
+  expect(i1).toBeLessThan(iCreate);
+  expect(iCreate).toBeLessThan(i2);
+}
+
+/** 建成那一行的 stderr 提示（stdout 仍是那条命令自己的应答，形状不变） */
+function expectCreatedHint(stderr: string): void {
+  expect(stderr).toContain("no alias 'nova' under this account yet — created it");
+  expect(stderr).toContain('`practi alias list` to see your aliases');
+}
+
+/** 「建不出来」共用收尾断言（collection new 入口）：署名请求只发失败的那一次、
+ *  建别名恰试了一次、实践集没建出来、别名没进表 */
+function expectNothingWasCreated(name: string): void {
+  expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/collections')).toHaveLength(1);
+  expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/aliases')).toHaveLength(1);
+  expect(collectionCreates).toHaveLength(0);
+  expect(aliases.some((a) => a.name === name)).toBe(false);
+}
+
+describe('显式 --alias 查无就建：七个入口的 400 → 建别名 → 重发成功流', () => {
+  it('push --alias Nova：建 nova 再发一遍，退出 0，实例落 nova 名下、stderr 有建成行', async () => {
+    const home = await hubHome();
+    const repo = await practiceWithCommit(home);
+    const r = await runIn(repo, home, ['push', '--alias', 'Nova']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    assertAutoCreateFlow('POST', '/api/v1/instances');
+    expectCreatedHint(r.stderr);
+    expect(aliases.some((a) => a.name === 'nova')).toBe(true);
+    expect(chainOf(repo).owner).toBe('nova');
+    expect(createdInstances.at(-1)).toEqual({ name: 'p', visibility: 'PRIVATE', alias: 'nova' });
+    expect(json(r.stdout).practice).toBe('nova/p');
+  });
+
+  it('new --file --alias Nova：同流，stdout 的 instance.owner＝nova', async () => {
+    const home = await hubHome();
+    const parent = tempDataDir();
+    const file = writeDoc(parent, 'hub-doc.json', DOC);
+    const r = await runIn(parent, home, ['new', 'np', '--file', file, '--alias', 'Nova']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    assertAutoCreateFlow('POST', '/api/v1/instances');
+    expectCreatedHint(r.stderr);
+    expect(aliases.some((a) => a.name === 'nova')).toBe(true);
+    expect(json(r.stdout).instance.owner).toBe('nova');
+  });
+
+  it('fork --alias Nova：同流，应答 owner＝nova', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['fork', 'alice/deploy', '--alias', 'Nova']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    assertAutoCreateFlow('POST', '/api/v1/instances/alice/deploy/forks');
+    expectCreatedHint(r.stderr);
+    expect(aliases.some((a) => a.name === 'nova')).toBe(true);
+    expect(json(r.stdout).owner).toBe('nova');
+  });
+
+  it('collection new --alias Nova：同流', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'new', 'c-auto', '--alias', 'Nova']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    assertAutoCreateFlow('POST', '/api/v1/collections');
+    expectCreatedHint(r.stderr);
+    expect(aliases.some((a) => a.name === 'nova')).toBe(true);
+    expect(collectionCreates.at(-1)).toEqual({ name: 'c-auto', alias: 'nova' });
+  });
+
+  it('collection add --fork --alias Nova：只有 fork/mirror 模式才建', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'add', 'c-auto', 'alice/deploy', '--fork', '--alias', 'Nova']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    assertAutoCreateFlow('POST', '/api/v1/collections/liz/c-auto/items');
+    expectCreatedHint(r.stderr);
+    expect(itemCreates.at(-1)).toEqual({ name: 'deploy', owner: 'alice', mode: 'fork', alias: 'nova' });
+  });
+
+  it('set --alias Nova：PATCH 发两次，中间建一次', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['set', 'liz/p', '--alias', 'Nova']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    assertAutoCreateFlow('PATCH', '/api/v1/instances/liz/p');
+    expectCreatedHint(r.stderr);
+  });
+
+  it('collection set --alias Nova：同流', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'set', 'c-auto', '--alias', 'Nova']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    assertAutoCreateFlow('PATCH', '/api/v1/collections/liz/c-auto');
+    expectCreatedHint(r.stderr);
+  });
+});
+
+describe('不触发自动建：别名已在、主名、非显式来源', () => {
+  it('push --alias Bot（别名已在表里）：零建别名请求，署名请求只发一次', async () => {
+    const home = await hubHome();
+    const repo = await practiceWithCommit(home);
+    const r = await runIn(repo, home, ['push', '--alias', 'Bot']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(r.stderr).not.toContain('created it');
+    expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/aliases')).toHaveLength(0);
+    expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/instances')).toHaveLength(1);
+    expect(createdInstances.at(-1)).toEqual({ name: 'p', visibility: 'PRIVATE', alias: 'bot' });
+  });
+
+  it('--alias ""（主名）：别名逻辑完全不参与', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'new', 'c-main', '--alias', '']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/aliases')).toHaveLength(0);
+    expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/collections')).toHaveLength(1);
+    expect(collectionCreates.at(-1)).toEqual({ name: 'c-main', alias: '' });
+  });
+
+  it('本机记录查无不建：alias use ghost 后 push → E_ALIAS_NOT_FOUND 点名来源与出路', async () => {
+    const home = await hubHome();
+    await pop(home, ['alias', 'use', 'ghost']);
+    const repo = await practiceWithCommit(home);
+    const r = await runIn(repo, home, ['push']);
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_ALIAS_NOT_FOUND');
+    expect(body.status).toBe(400);
+    expect(body.message).toContain(`no alias 'ghost' under this account`);
+    expect(body.message).toContain('the signature came from');
+    expect(body.message).toContain('practi alias use'); // 本机记录那档（撇号在别名两侧，避开不抄）
+    expect(body.message).toContain('which may be stale');
+    expect(body.message).toContain('nothing was published (hub: HTTP 400 E_ALIAS_NOT_FOUND — Unknown alias: ghost)');
+    expect(body.hint).toContain(`create 'ghost' with`);
+    expect(body.hint).toContain('`practi alias use <name>`');
+    expect(body.hint).toContain(`pass --alias 'ghost' on the command to create it on the spot`);
+    expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/aliases')).toHaveLength(0);
+    expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/instances')).toHaveLength(1);
+    expect(createdInstances).toHaveLength(0);
+  });
+
+  it('环境变量查无不建：PRACTI_ALIAS=ghost 下 collection new → 同码，来源点名环境变量', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'new', 'c-env'], { env: { PRACTI_ALIAS: 'ghost' } });
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_ALIAS_NOT_FOUND');
+    expect(body.status).toBe(400);
+    expect(body.message).toContain(`no alias 'ghost' under this account`);
+    expect(body.message).toContain('the PRACTI_ALIAS environment variable');
+    expect(body.message).toContain('which may be stale');
+    expect(body.hint).toContain('`practi alias list`');
+    expect(body.hint).toContain(`pass --alias 'ghost' on the command to create it on the spot`);
+    expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/aliases')).toHaveLength(0);
+    expect(collectionCreates).toHaveLength(0);
+  });
+
+  it('普通收藏不建：collection add --alias ghost（不带 --fork/--mirror）照常 201', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'add', 'c-ref', 'alice/deploy', '--alias', 'ghost']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/aliases')).toHaveLength(0);
+    expect(itemCreates.at(-1)).toEqual({ name: 'deploy', owner: 'alice', alias: 'ghost' });
+  });
+});
+
+describe('建不出来：一种原因一个码（--alias Nova 建别名失败）', () => {
+  it('已被占（409 E_ALIAS_NAME_TAKEN）：退出 1、message 带理由与 hub 原话，实例没建成', async () => {
+    const home = await hubHome();
+    aliasCreateError = { status: 409, body: { code: 'E_ALIAS_NAME_TAKEN', error: 'That name is already taken' } };
+    const repo = await practiceWithCommit(home);
+    const r = await runIn(repo, home, ['push', '--alias', 'Nova']);
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_ALIAS_NAME_TAKEN');
+    expect(body.status).toBe(409);
+    expect(body.message).toBe(
+      '--alias nova: no alias with that name under this account, and creating it failed — ' +
+        'this name is already taken — it is in use as an account name or as an alias — ' +
+        'nothing was published (hub: HTTP 409 E_ALIAS_NAME_TAKEN — That name is already taken)',
+    );
+    expect(body.hint).toContain('pick a different name');
+    expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/instances')).toHaveLength(1);
+    expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/aliases')).toHaveLength(1);
+    expect(createdInstances).toHaveLength(0);
+    expect(aliases.some((a) => a.name === 'nova')).toBe(false);
+  });
+
+  it('保留名（400 E_ALIAS_PROTECTED）：退出 1、理由与 hint 照表', async () => {
+    const home = await hubHome();
+    aliasCreateError = { status: 400, body: { code: 'E_ALIAS_PROTECTED', error: "This name can't be used as an alias" } };
+    const r = await pop(home, ['collection', 'new', 'c-prot', '--alias', 'Nova']);
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_ALIAS_PROTECTED');
+    expect(body.status).toBe(400);
+    expect(body.message).toContain('reserved on the hub and cannot be used as an alias');
+    expect(body.message).toContain("This name can't be used as an alias");
+    expect(body.hint).toBe('pick a different name');
+    expectNothingWasCreated('nova');
+  });
+
+  it('数量上限（403 E_ALIAS_LIMIT）：退出 3、hint 指去删一个腾位置', async () => {
+    const home = await hubHome();
+    aliasCreateError = { status: 403, body: { code: 'E_ALIAS_LIMIT', error: 'Alias limit reached' } };
+    const r = await pop(home, ['collection', 'new', 'c-limit', '--alias', 'Nova']);
+    expect(r.code).toBe(3);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_ALIAS_LIMIT');
+    expect(body.status).toBe(403);
+    expect(body.message).toContain('this account already has the maximum number of aliases');
+    expect(body.message).toContain('hub: HTTP 403 E_ALIAS_LIMIT — Alias limit reached');
+    expect(body.hint).toContain('free a name first');
+    expectNothingWasCreated('nova');
+  });
+
+  it('当日次数用完（429 aliasAttemptLimit）：退出 1、理由含次日重置', async () => {
+    const home = await hubHome();
+    aliasCreateError = {
+      status: 429,
+      body: { code: 'aliasAttemptLimit', error: 'Alias attempt limit reached for today' },
+    };
+    const r = await pop(home, ['collection', 'new', 'c-quota', '--alias', 'Nova']);
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('aliasAttemptLimit');
+    expect(body.status).toBe(429);
+    expect(body.message).toContain('has used up today');
+    expect(body.message).toContain('allowance of alias changes');
+    expect(body.message).toContain('hub: HTTP 429 aliasAttemptLimit — Alias attempt limit reached for today');
+    expect(body.hint).toContain('until it resets');
+    expectNothingWasCreated('nova');
+  });
+
+  it('一分钟内太频繁（429 rateLimited）：退出 1、hint 等一分钟', async () => {
+    const home = await hubHome();
+    aliasCreateError = {
+      status: 429,
+      body: { code: 'rateLimited', error: 'Too many requests, please try again later' },
+    };
+    const r = await pop(home, ['collection', 'new', 'c-rate', '--alias', 'Nova']);
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('rateLimited');
+    expect(body.status).toBe(429);
+    expect(body.message).toContain('too many alias changes from this account within a minute');
+    expect(body.message).toContain('Too many requests, please try again later');
+    expect(body.hint).toContain('wait about a minute');
+    expectNothingWasCreated('nova');
+  });
+
+  it('缺范围（403 E_SCOPE）：退出 3、hint 由 scopeHint 生成（含重登命令与 profile:write）', async () => {
+    const home = await hubHome();
+    aliasCreateError = { status: 403, body: { code: 'E_SCOPE', error: 'Requires scope: profile:write' } };
+    const r = await pop(home, ['collection', 'new', 'c-scope', '--alias', 'Nova']);
+    expect(r.code).toBe(3);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_SCOPE');
+    expect(body.status).toBe(403);
+    expect(body.message).toContain('which alias operations need');
+    expect(body.message).toContain('Requires scope: profile:write');
+    expect(body.hint).toContain('this credential has no profile:write');
+    expect(body.hint).toContain('practi login --scopes');
+    expect(body.hint).toContain('profile:write');
+    expectNothingWasCreated('nova');
+  });
+
+  it('hub 太旧（建别名 404）→ E_HUB_UNSUPPORTED：无 status 无 hint，message 带 v0.2.59', async () => {
+    const home = await hubHome();
+    aliasCreateError = { status: 404, body: { error: 'no route: POST /api/v1/aliases' } };
+    const r = await pop(home, ['collection', 'new', 'c-old', '--alias', 'Nova']);
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_HUB_UNSUPPORTED');
+    expect(body.status).toBeUndefined();
+    expect(body.hint).toBeUndefined();
+    expect(body.message).toContain('cannot create aliases yet');
+    expect(body.message).toContain('practihub v0.2.59 or later');
+    expect(body.message).toContain('nothing was published');
+    expectNothingWasCreated('nova');
+  });
+
+  it('hub 自己出错（500 E_ALIAS_FAILED）：退出 1、理由与 hub 原话都在 message', async () => {
+    const home = await hubHome();
+    aliasCreateError = { status: 500, body: { code: 'E_ALIAS_FAILED', error: 'Alias operation failed' } };
+    const r = await pop(home, ['collection', 'new', 'c-500', '--alias', 'Nova']);
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_ALIAS_FAILED');
+    expect(body.status).toBe(500);
+    expect(body.message).toContain('the hub ran into an error of its own');
+    expect(body.message).toContain('hub: HTTP 500 E_ALIAS_FAILED — Alias operation failed');
+    expect(body.hint).toContain('run the command again');
+    expectNothingWasCreated('nova');
+  });
+
+  it('表外码（502 E_WEIRD）：码与状态原样透传，reason 是无已知理由那句', async () => {
+    const home = await hubHome();
+    aliasCreateError = { status: 502, body: { code: 'E_WEIRD', error: 'something odd' } };
+    const r = await pop(home, ['collection', 'new', 'c-weird', '--alias', 'Nova']);
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_WEIRD');
+    expect(body.status).toBe(502);
+    expect(body.message).toContain('the hub rejected it without a known reason');
+    expect(body.message).toContain('hub: HTTP 502 E_WEIRD — something odd');
+    expect(body.hint).toBeUndefined();
+    expectNothingWasCreated('nova');
+  });
+
+  it('建别名时网络断开（连接被销毁）→ E_HUB_UNREACHABLE：无 status，message 指去重跑', async () => {
+    const home = await hubHome();
+    dropNextAliasCreate = true;
+    const r = await pop(home, ['collection', 'new', 'c-net', '--alias', 'Nova']);
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_HUB_UNREACHABLE');
+    expect(body.status).toBeUndefined();
+    expect(body.message).toContain('could not be reached');
+    expect(body.message).toContain('nothing was published');
+    expect(body.message).toContain('run the command again');
+    expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/collections')).toHaveLength(1);
+    expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/aliases')).toHaveLength(1);
+    expect(collectionCreates).toHaveLength(0);
+    expect(aliases.some((a) => a.name === 'nova')).toBe(false);
+  });
+});
+
+describe('署名请求直接被拒（不是查无）：不发建别名', () => {
+  it('别人的别名（--alias bot9）→ 403 E_ALIAS_FORBIDDEN、退出 3、hint 给下一步', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'new', 'c-f9', '--alias', 'bot9']);
+    expect(r.code).toBe(3);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_ALIAS_FORBIDDEN');
+    expect(body.status).toBe(403);
+    expect(body.message).toContain('--alias bot9');
+    expect(body.message).toContain('already another account');
+    expect(body.message).toContain('nothing was published (hub: HTTP 403 E_ALIAS_FORBIDDEN — This alias belongs to a different account)');
+    expect(body.hint).toContain('pick a different name, or sign with one of your own');
+    expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/aliases')).toHaveLength(0);
+    expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/collections')).toHaveLength(1);
+    expect(collectionCreates).toHaveLength(0);
+  });
+
+  it('保留名（--alias admin2）→ 400 E_ALIAS_PROTECTED、退出 1、不建别名', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'new', 'c-adm', '--alias', 'admin2']);
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_ALIAS_PROTECTED');
+    expect(body.status).toBe(400);
+    expect(body.message).toContain('reserved on the hub and cannot be used as an alias');
+    expect(body.message).toContain("This name can't be used as an alias");
+    expect(body.hint).toBe('pick a different name');
+    expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/aliases')).toHaveLength(0);
+    expect(collectionCreates).toHaveLength(0);
+  });
+
+  // 署名不是命令上给的：agent 不一定知道自己带着它，开头不能写“--alias <名>”（命令上没有这个参数）
+  it('别人的别名，署名来自 PRACTI_ALIAS → 同一个码，message 点名是环境变量给的', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['collection', 'new', 'c-env9'], { env: { PRACTI_ALIAS: 'bot9' } });
+    expect(r.code).toBe(3);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_ALIAS_FORBIDDEN');
+    expect(body.status).toBe(403);
+    expect(body.message).toContain("the name 'bot9' from the PRACTI_ALIAS environment variable: this name is already another account");
+    expect(body.message).not.toContain('--alias bot9');
+    expect(body.message).toContain('nothing was published (hub: HTTP 403 E_ALIAS_FORBIDDEN — This alias belongs to a different account)');
+    expect(body.hint).toContain('this name comes from the PRACTI_ALIAS environment variable — change it there, or pass --alias on the command');
+    expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/aliases')).toHaveLength(0);
+    expect(collectionCreates).toHaveLength(0);
+  });
+
+  it('保留名，署名来自本机记录 → 同一个码，message 点名是 alias use 记下的', async () => {
+    const home = await hubHome();
+    await pop(home, ['alias', 'use', 'admin2']);
+    const r = await pop(home, ['collection', 'new', 'c-adm-rec']);
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_ALIAS_PROTECTED');
+    expect(body.status).toBe(400);
+    expect(body.message).toContain('the name \'admin2\' from the `practi alias use` record on this machine: this name is reserved on the hub');
+    expect(body.message).not.toContain('--alias admin2');
+    expect(body.hint).toBe(
+      'pick a different name; this name comes from the `practi alias use` record on this machine — change it there, or pass --alias on the command'
+    );
+    expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/aliases')).toHaveLength(0);
+    expect(collectionCreates).toHaveLength(0);
+    expect(aliases.some((a) => a.name === 'admin2')).toBe(false);
+  });
+});
+
+describe('practi alias create 失败的理由与下一步', () => {
+  it('create 撞名：message＝具体理由＋hub 原话，hint 给换名一步', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['alias', 'create', 'bot']);
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_ALIAS_NAME_TAKEN');
+    expect(body.status).toBe(409);
+    expect(body.message).toContain('hub returned HTTP 409 (E_ALIAS_NAME_TAKEN)');
+    expect(body.message).toContain('it is in use as an account name or as an alias');
+    expect(body.hint).toContain('pick a different name');
+  });
+});
+
+describe('两步 set 的「镜像已关」提示', () => {
+  // 注：两步 set 的第二步只有在显式 --alias 给的非空署名上才带 alias（set.ts 只在
+  // opts.alias 显式给出时解析 signing），env/stored 来源进不了 authedFetchSigned——
+  // 所以「第二步失败」的可复现形是显式 --alias 直接被拒（查无会被自动建兜住）
+  it('--mirror off --description x --alias bot9：第一步（关镜像）已生效，原 hint 后接上 no longer mirroring', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['set', 'liz/p', '--mirror', 'off', '--description', 'x', '--alias', 'bot9']);
+    expect(r.code).toBe(3);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_ALIAS_FORBIDDEN');
+    expect(body.status).toBe(403);
+    expect(body.message).toContain('--alias bot9');
+    expect(body.hint).toContain('pick a different name, or sign with one of your own');
+    expect(body.hint).toContain('is no longer mirroring; the other changes were not applied');
+    // 拆两步：第一步（关镜像，不带 alias）成功落库，第二步（带 alias）被拒；
+    // patchBodies 只收通过署名校验的请求，被拒的第一遍要看 requests 总账
+    expect(patchBodies).toEqual([{ mirror: false }]);
+    expect(requests.filter((q) => q.method === 'PATCH' && q.path === '/api/v1/instances/liz/p')).toHaveLength(2);
+    expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/aliases')).toHaveLength(0);
+  });
+});
+
+describe('建成并重发之后，重发的请求因别的原因失败', () => {
+  it('set 重发 PATCH 回 409 E_DUPLICATE：照原流程报 E_DUPLICATE，stderr 仍有建成行', async () => {
+    const home = await hubHome();
+    duplicateOnPatch = true;
+    const r = await pop(home, ['set', 'liz/p', '--alias', 'Nova']);
+    duplicateOnPatch = false;
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_DUPLICATE');
+    expect(body.status).toBe(409);
+    expectCreatedHint(r.stderr);
+    // PATCH 发了两遍（第一遍 400 被拒，没进到处理分支，所以 patchBodies 只收重发那遍）
+    expect(requests.filter((q) => q.method === 'PATCH' && q.path === '/api/v1/instances/liz/p')).toHaveLength(2);
+    expect(patchBodies).toEqual([{ alias: 'nova' }]);
+    expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/aliases')).toHaveLength(1);
+    expect(aliases.some((a) => a.name === 'nova')).toBe(true);
   });
 });

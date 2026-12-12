@@ -3,7 +3,7 @@ import { defaultDataDir } from '../state.js';
 import { hasIdentity, NotLoggedInError } from '../cli/identity.js';
 import { hubUrl } from '../cli/hub.js';
 import { CliError, EXIT, UsageError, hubFailure } from '../cli/errors.js';
-import { HUB_HINTS } from '../cli/hub-hints.js';
+import { HUB_HINTS, ALIAS_FAILURES } from '../cli/hub-hints.js';
 import { hint, printJson } from '../cli/output.js';
 import { writeSignature } from '../signature.js';
 
@@ -59,7 +59,13 @@ async function aliasRequest(
   const resBody = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
     const code = typeof resBody.code === 'string' ? resBody.code : '';
-    throw await hubFailure(res, HUB_HINTS[code], grantedScopes(dataDir));
+    // 码在 ALIAS_FAILURES 里：message 带上具体理由、hint 给下一步（hub 的原话太短）；其余照 HUB_HINTS，
+    // E_SCOPE 的重登命令由 hubFailure 生成
+    const known = ALIAS_FAILURES[code];
+    const failure = await hubFailure(res, known?.hint ?? HUB_HINTS[code], grantedScopes(dataDir));
+    throw known === undefined
+      ? failure
+      : new CliError(failure.code, `${known.reason} (${failure.message})`, failure.exitCode, undefined, failure.status, failure.hint);
   }
   return resBody;
 }

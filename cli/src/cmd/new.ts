@@ -4,12 +4,12 @@ import { createRepo, saveChain } from '../practice.js';
 import { printQualityHints, issuesToDetails } from '../quality.js';
 import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
-import { authedFetch, fetchMyUsername, grantedScopes, hubRefPath } from '../client.js';
+import { authedFetch, authedFetchSigned, fetchMyUsername, grantedScopes, hubRefPath } from '../client.js';
 import { CliError, EXIT, UsageError, hubFailure } from '../cli/errors.js';
 import { hint, printJson } from '../cli/output.js';
 import { stageRemoteDoc } from './commit.js';
 import { subtreeFiles } from '../workspace.js';
-import { resolveSignature } from '../signature.js';
+import { resolveSigning } from '../signature.js';
 
 export interface NewOpts {
   positional: string[];
@@ -122,12 +122,18 @@ async function newOnHub(name: string, file: string, messageOpt: string | undefin
   try {
     const message = messageOpt ?? (typeof document.name === 'string' ? document.name : '');
 
-    // 诞生私有实例（首版失败时实例留着——不会重复建）
-    const mk = await authedFetch(dataDir, '/api/v1/instances', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name, visibility: 'PRIVATE', alias: resolveSignature(dataDir, aliasOpt) }),
-    });
+    // 诞生私有实例（首版失败时实例留着——不会重复建）。署名是显式 --alias 给的而 hub 查无 → 建别名再发一遍
+    const signing = resolveSigning(dataDir, aliasOpt);
+    const mk = await authedFetchSigned(
+      dataDir,
+      signing,
+      () =>
+        authedFetch(dataDir, '/api/v1/instances', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ name, visibility: 'PRIVATE', alias: signing.name }),
+        })
+    );
     const mkBody = (await mk.json().catch(() => ({}))) as Record<string, unknown>;
     if (!mk.ok) {
       if (mk.status === 409 || mkBody.code === 'E_DUPLICATE') {

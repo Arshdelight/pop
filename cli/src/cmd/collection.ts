@@ -1,5 +1,7 @@
 import {
   authedFetch,
+  authedFetchSigned,
+  type ApiReply,
   CollectionUnsupportedError,
   fetchAccountCollections,
   fetchCollection,
@@ -17,7 +19,7 @@ import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
 import { CliError, EXIT, NotLoggedInError, UsageError, hubFailure, scopeHint } from '../cli/errors.js';
 import { hint, printJson } from '../cli/output.js';
-import { resolveSignature } from '../signature.js';
+import { resolveSigning, type Signing } from '../signature.js';
 import { ACCOUNT_NAME_MAX, ACCOUNT_PATTERN } from './alias.js';
 
 /**
@@ -207,21 +209,29 @@ function writeErrorHint(status: number, body: Record<string, unknown>, ctx: Writ
 
 /** 写请求的统一出口：发 authedFetch，成功回 hub 应答体（原样输出）；非 2xx 抛
  *  hubFailure——专项提示当 hint，第三参带上当前身份已有的范围（E_SCOPE 的重登命令
- *  才不会弄丢人已有的范围）。命令里不再打失败提示，统一走错误出口 */
+ *  才不会弄丢人已有的范围）。命令里不再打失败提示，统一走错误出口。
+ *  signing（署名请求传）：body.alias 非空时走 authedFetchSigned——显式 --alias 查无就建别名，
+ *  别的来源查无报具体理由 */
 async function writeCollection(
   dataDir: string,
   remote: string,
   method: 'POST' | 'PATCH' | 'PUT' | 'DELETE',
   path: string,
   body: Record<string, unknown> | undefined,
-  ctx: WriteContext
+  ctx: WriteContext,
+  signing?: Signing
 ): Promise<Record<string, unknown>> {
-  const res = await authedFetch(dataDir, path, {
-    method,
-    ...(body !== undefined
-      ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
-      : {}),
-  });
+  const send = (): Promise<ApiReply> =>
+    authedFetch(dataDir, path, {
+      method,
+      ...(body !== undefined
+        ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
+        : {}),
+    });
+  const res =
+    signing !== undefined && typeof body?.alias === 'string' && body.alias !== ''
+      ? await authedFetchSigned(dataDir, signing, send)
+      : await send();
   const resBody = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
     // 应答体已在内存（ApiReply 的 json() 可重读），原样交给 hubFailure 提码与 message
@@ -337,10 +347,11 @@ export async function runCollection(opts: CollectionOpts): Promise<number> {
       if (name.includes('/')) {
         throw new UsageError('a new collection is created under your account — give just the name', NEW_USAGE);
       }
-      const body: Record<string, unknown> = { name, alias: resolveSignature(dataDir, opts.alias) };
+      const signing = resolveSigning(dataDir, opts.alias);
+      const body: Record<string, unknown> = { name, alias: signing.name };
       if (opts.description !== undefined) body.description = opts.description;
       if (opts.public === true) body.visibility = 'PUBLIC';
-      printJson(await writeCollection(dataDir, remote, 'POST', '/api/v1/collections', body, { name }));
+      printJson(await writeCollection(dataDir, remote, 'POST', '/api/v1/collections', body, { name }, signing));
       return 0;
     }
     case 'show': {
@@ -383,8 +394,9 @@ export async function runCollection(opts: CollectionOpts): Promise<number> {
         // 缺必填的改动项：是用法错，与实例级 practi set 同口径
         throw new UsageError('nothing to set — give at least one of --name/--description/--public/--private/--anonymous/--alias', SET_USAGE);
       }
-      // 改署名：未传不带键；空串原样发送＝回主名；非空先过本地预检
+      // 改署名：未传不带键；空串原样发送＝回主名；非空先过本地预检。显式 --alias 查无时建别名
       const alias = opts.alias !== undefined ? checkAliasValue(opts.alias, SET_USAGE) : undefined;
+      const signing = opts.alias !== undefined ? resolveSigning(dataDir, opts.alias) : undefined;
       const addr = await collectionAddress(dataDir, remote, positional[0], SET_USAGE);
       const body: Record<string, unknown> = {};
       if (opts.name !== undefined) body.name = opts.name;
@@ -400,7 +412,8 @@ export async function runCollection(opts: CollectionOpts): Promise<number> {
           'PATCH',
           `/api/v1/collections/${hubRefPath(addr.owner, addr.name, addr.seq)}`,
           body,
-          { name: opts.name }
+          { name: opts.name },
+          signing
         )
       );
       return 0;
@@ -480,8 +493,10 @@ export async function runCollection(opts: CollectionOpts): Promise<number> {
       if (practiceRef.seq === undefined && practiceRef.owner !== undefined) body.owner = practiceRef.owner;
       if (opts.fork === true) body.mode = 'fork';
       if (opts.mirror === true) body.mode = 'mirror';
-      // fork/镜像收藏产生新内容时的署名落点（普通收藏不产生新内容，hub 归一）；''＝主名
-      body.alias = resolveSignature(dataDir, opts.alias);
+      // fork/镜像收藏产生新内容时的署名落点（普通收藏不产生新内容，hub 归一）；''＝主名。
+      // 只有 fork/镜像才有落点：显式 --alias 查无就建别名也只在这两种模式做
+      const signing = resolveSigning(dataDir, opts.alias);
+      body.alias = signing.name;
       printJson(
         await writeCollection(
           dataDir,
@@ -489,7 +504,8 @@ export async function runCollection(opts: CollectionOpts): Promise<number> {
           'POST',
           `/api/v1/collections/${hubRefPath(addr.owner, addr.name, addr.seq)}/items`,
           body,
-          { practice: practiceArg, practiceRef, address: addr.address }
+          { practice: practiceArg, practiceRef, address: addr.address },
+          opts.fork === true || opts.mirror === true ? signing : undefined
         )
       );
       return 0;
