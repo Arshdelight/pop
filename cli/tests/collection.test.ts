@@ -4,6 +4,9 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl } from './helpers.js';
 import { parseHubRef } from '../src/cmd/collection.js';
+// mock 的实践集名校验与真 hub 同源：@arshdelight/pop-sdk/names（2026-12-14 命名放开，
+// 1-40 码点、任何语言的文字与数字＋组合符号，中段 -_）
+import { INSTANCE_NAME_MAX, validateNameInput } from '@arshdelight/pop-sdk/names';
 
 /**
  * collection 命令组（mock hub 集成，2026-11-29；2026-12-07 起输出契约化）：
@@ -20,7 +23,8 @@ import { parseHubRef } from '../src/cmd/collection.js';
 
 const ME = 'tester';
 const TS = '2026-11-29T00:00:00.000Z';
-const NAME_RE = /^[\p{Script=Han}a-z0-9](?:[\p{Script=Han}a-z0-9-]{0,38}[\p{Script=Han}a-z0-9])?$/u;
+/** mock 的实践集名判定（与真 hub 同源）：@arshdelight/pop-sdk/names，1-40 码点 */
+const nameOk = (name: string): boolean => validateNameInput(name, { maxLength: INSTANCE_NAME_MAX }).ok;
 const H1 = `sha256:${'a'.repeat(64)}`;
 const H2 = `sha256:${'b'.repeat(64)}`;
 const H3 = `sha256:${'c'.repeat(64)}`;
@@ -267,7 +271,7 @@ beforeAll(async () => {
     }
     if (p === '/api/v1/collections' && req.method === 'POST') {
       const name = typeof body.name === 'string' ? body.name : '';
-      if (!NAME_RE.test(name)) {
+      if (!nameOk(name)) {
         respond(res, 422, { error: 'invalid collection name', code: 'E_COLLECTION_NAME' });
         return;
       }
@@ -321,7 +325,7 @@ beforeAll(async () => {
         }
         const newName = typeof body.name === 'string' ? body.name : null;
         if (newName !== null) {
-          if (!NAME_RE.test(newName)) {
+          if (!nameOk(newName)) {
             respond(res, 422, { error: 'invalid collection name', code: 'E_COLLECTION_NAME' });
             return;
           }
@@ -681,12 +685,12 @@ describe('practi collection new', () => {
     expect(quotaBody.error.code).toBe('E_COLLECTION_QUOTA');
     expect(quotaBody.error.hint).toBe('collection limit reached — an account can have at most 50');
 
-    const badName = await pop(home, ['collection', 'new', 'Bad_Name']);
+    const badName = await pop(home, ['collection', 'new', 'has space']);
     expect(badName.code).toBe(1);
     const badNameBody = json(badName.stdout);
     expect(badNameBody.error.code).toBe('E_COLLECTION_NAME');
     expect(badNameBody.error.hint).toBe(
-      '"Bad_Name" is not a valid collection name — 1-40 characters of Chinese, lowercase letters, digits or hyphens, not starting or ending with a hyphen'
+      '"has space" is not a valid collection name — 1-40 characters of any language\'s letters or digits, combining marks, hyphens or underscores (none of -_ at the ends)'
     );
 
     const rejected = await pop(home, ['collection', 'new', 'bad-thing']);

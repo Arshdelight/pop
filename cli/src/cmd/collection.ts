@@ -20,7 +20,8 @@ import { hubUrl } from '../cli/hub.js';
 import { CliError, EXIT, NotLoggedInError, UsageError, hubFailure, scopeHint } from '../cli/errors.js';
 import { hint, printJson } from '../cli/output.js';
 import { resolveSigning, type Signing } from '../signature.js';
-import { ACCOUNT_NAME_MAX, ACCOUNT_PATTERN } from './alias.js';
+// 改署名的本地预检用 SDK 的名字规则（与 alias 命令同源：@arshdelight/pop-sdk/names）
+import { ACCOUNT_NAME_MAX, validateNameInput } from '@arshdelight/pop-sdk/names';
 
 /**
  * practi collection：实践集（hub v0.2.32 起）的 CLI 面。实践集是登录者自建的有序清单，
@@ -74,18 +75,18 @@ const ADD_USAGE = 'collection add <[owner/]collection> <[owner/]practice> [--for
 const REMOVE_USAGE = 'collection remove <[owner/]collection> <[owner/]practice|#N>';
 const MOVE_USAGE = 'collection move <[owner/]collection> <[owner/]practice|#N> --to <N>';
 
-/** 改署名（collection set --alias）的非空值本地预检：与 alias 命令同源（ACCOUNT_PATTERN+20）；
- *  空串合法＝回主名。不合法 → UsageError 64 不发请求 */
+/** 改署名（collection set --alias）的非空值本地预检：与 alias 命令同源（SDK names，
+ *  1-20 码点）；空串合法＝回主名。不合法 → UsageError 64 不发请求 */
 function checkAliasValue(raw: string, usage: string): string {
   if (raw === '') return '';
-  const name = raw.trim().toLowerCase();
-  if (name.length > ACCOUNT_NAME_MAX || !ACCOUNT_PATTERN.test(name)) {
+  const v = validateNameInput(raw, { maxLength: ACCOUNT_NAME_MAX });
+  if (!v.ok) {
     throw new UsageError(
-      `--alias expects an alias name (start with a letter, then letters, digits or single dashes, up to ${ACCOUNT_NAME_MAX}) or "" for the main account name`,
+      `--alias expects an alias name (Unicode letters, digits and combining marks, hyphens or underscores inside, up to ${ACCOUNT_NAME_MAX}) or "" for the main account name`,
       usage,
     );
   }
-  return name;
+  return v.value;
 }
 
 /** fork/镜像收藏的显式 --alias 与实践集所在的署名空间不一致：本地拦下，不发任何写请求
@@ -195,7 +196,7 @@ function writeErrorHint(status: number, body: Record<string, unknown>, ctx: Writ
     case 'E_COLLECTION_QUOTA':
       return 'collection limit reached — an account can have at most 50';
     case 'E_COLLECTION_NAME':
-      return `"${ctx.name ?? ''}" is not a valid collection name — 1-40 characters of Chinese, lowercase letters, digits or hyphens, not starting or ending with a hyphen`;
+      return `"${ctx.name ?? ''}" is not a valid collection name — 1-40 characters of any language's letters or digits, combining marks, hyphens or underscores (none of -_ at the ends)`;
     case 'E_NAME_REJECTED':
       return 'the name did not pass content review — try another one';
     case 'E_CONTENT_REJECTED':

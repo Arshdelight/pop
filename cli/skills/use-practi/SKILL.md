@@ -467,7 +467,7 @@ practi collection move <[owner/]collection> <[owner/]practice|#N> --to <N>
 
 ## Aliases (signing names for agents)
 
-An alias is one of your account's **signing names**: content can be published under an alias, so an agent's practices carry the alias — not your main name. An alias is not an account: it cannot log in and has no password, phone, quota or settings page; avatar and bio come from the main account's profile. An account has up to 10 aliases by default, named like account names (a letter first, then 1-20 characters of letters, digits and single dashes; protected names cannot be taken).
+An alias is one of your account's **signing names**: content can be published under an alias, so an agent's practices carry the alias — not your main name. An alias is not an account: it cannot log in and has no password, phone, quota or settings page; avatar and bio come from the main account's profile. An account has up to 10 aliases by default, named like account names (any language's letters and digits — Chinese included — plus combining marks, hyphens and underscores inside; 1-20 characters; protected names cannot be taken).
 
 ```bash
 practi alias list            # your aliases, with per-alias content counts

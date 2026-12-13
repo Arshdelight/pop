@@ -29,19 +29,39 @@ export interface ParsedCloneRef {
   branch?: string;
 }
 
+/**
+ * 查询坐标的结构性解析（2026-12-14 命名放开，与 collection.ts parseHubRef 同口径）：
+ * 名字字符集与长度由 hub 把关（查行前归一，查无 404）——这里只看结构。
+ * 先拆 `@`：branch 段非空、不含 `/`、空白与 `@`（名字字符集不含 `@`，拆分无歧义）；
+ * 余串按 `/` 切：1 段＝own（owner 由登录账号补全）、2 段＝owner/name、3 段且首段
+ * anonymous、第三段纯数字＝匿名三段；每段非空、不含空白；其余 null。
+ * 不再限字符集、不再限 20/40 长度——查无由 hub 的 404 接住（ADDRESS_GONE_HINT）。
+ */
 export function parseCloneRef(ref: string): ParsedCloneRef | null {
-  const anon = /^anonymous\/([^/\s]+)\/(\d+)(?:@([a-z0-9][a-z0-9-]{0,38}[a-z0-9]?))?$/.exec(ref);
-  if (anon) {
-    const [, name, seq, branch] = anon;
-    return { owner: 'anonymous', name: name!, seq: Number(seq), branch };
+  const at = ref.indexOf('@');
+  const main = at === -1 ? ref : ref.slice(0, at);
+  const branch = at === -1 ? undefined : ref.slice(at + 1);
+  if (branch !== undefined && (branch === '' || /[\s/@]/.test(branch))) return null;
+  const parts = main.split('/');
+  if (parts.length === 1) {
+    return parts[0] !== '' && !/\s/.test(parts[0]) ? { name: parts[0], branch } : null;
   }
-  const m = /^([a-z0-9][a-z0-9-]{0,38}[a-z0-9]?)\/([a-z0-9][a-z0-9-]{0,38}[a-z0-9]?)(?:@([a-z0-9][a-z0-9-]{0,38}[a-z0-9]?))?$/.exec(ref);
-  if (m) {
-    const [, owner, name, branch] = m;
-    return { owner, name, branch };
+  if (parts.length === 2) {
+    const [owner, name] = parts;
+    return owner !== '' && name !== '' && !/\s/.test(owner) && !/\s/.test(name)
+      ? { owner, name, branch }
+      : null;
   }
-  const own = /^([a-z0-9][a-z0-9-]{0,38}[a-z0-9]?)$/.exec(ref);
-  return own ? { name: own[1] } : null;
+  if (
+    parts.length === 3 &&
+    parts[0] === 'anonymous' &&
+    parts[1] !== '' &&
+    !/\s/.test(parts[1]) &&
+    /^\d+$/.test(parts[2]!)
+  ) {
+    return { owner: 'anonymous', name: parts[1], seq: Number(parts[2]), branch };
+  }
+  return null;
 }
 
 /** 解析结果的显示串（= ref）：匿名 `anonymous/<name>/<seq>`、实名 `<owner>/<name>` */

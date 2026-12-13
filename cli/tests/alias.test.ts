@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { parseDocument } from '@arshdelight/pop-sdk';
+import { ACCOUNT_NAME_MAX, validateNameInput } from '@arshdelight/pop-sdk/names';
 import {
   chainOf,
   freePort,
@@ -20,7 +21,8 @@ import {
  * practi alias（2026-12-11 别名署名，替代退役的 sub-account）：
  * - list/create/rename/delete：本地假 hub 打桩 /api/v1/aliases 四方法，记下每个请求的
  *   方法、路径、体与 Bearer；create/rename 的新名本地预检（超长/坏字符 64 不发请求），
- *   发送前小写归一；delete 在应答对象上追加 warnings（文案含主名与 no longer resolve）。
+ *   发送前经 @arshdelight/pop-sdk/names 的 normalizeName 归一（2026-12-14 命名放开：
+ *   任何语言的文字与数字＋组合符号，中段 -_）；delete 在应答对象上追加 warnings。
  * - use：纯本地，signature.json 落盘形状直接断言；env 身份无法归键报 E_LOCAL。
  * - 署名三级选法（--alias > PRACTI_ALIAS > 本机记录）经创建型命令的 body.alias 与
  *   `me` 的 identity.signature 断言；push 首推撞名回退按署名段。
@@ -177,9 +179,10 @@ beforeAll(async () => {
           return;
         }
         const name = typeof body.name === 'string' ? body.name.toLowerCase() : '';
-        // 与真 hub 同源的名字预检（ACCOUNT_PATTERN：字母开头 1-20 位、单个连字符）
-        if (!/^[a-z](?:[a-z0-9]|-(?=[a-z0-9]))*$/.test(name) || name.length > 20) {
-          respond(res, 422, { code: 'E_SCHEMA', error: 'Alias name must start with a letter and be 1-20 letters, digits or single hyphens' });
+        // 与真 hub 同源的名字预检（@arshdelight/pop-sdk/names 的 validateNameInput：
+        // 1-20 码点，任何语言的文字与数字＋组合符号，中段可有 -_）
+        if (!validateNameInput(name, { maxLength: ACCOUNT_NAME_MAX }).ok) {
+          respond(res, 422, { code: 'E_SCHEMA', error: 'Alias name can use text and digits in any language plus hyphens and underscores (1-20 characters)' });
           return;
         }
         if (protectedAliases.includes(name)) {
@@ -434,7 +437,8 @@ describe('practi alias list / create / rename / delete', () => {
   it('create：本地预检（超长/坏字符 → 64 不发请求）；合法 → POST body 小写、201 应答原样', async () => {
     const home = await hubHome();
     const before = requests.length;
-    for (const bad of ['a'.repeat(21), 'has_underscore', '-lead', 'trail-', '9start']) {
+    // 2026-12-14 命名放开后：has_underscore、9start 这类旧规则拒绝的名字已合法（不再入坏名单）
+    for (const bad of ['a'.repeat(21), '-lead', 'trail-', 'trail_', 'has space', 'has.dot', 'has@at']) {
       const r = await pop(home, ['alias', 'create', bad]);
       expect(r.code, bad).toBe(64);
       expect(json(r.stdout).error.code).toBe('E_USAGE');
@@ -446,6 +450,15 @@ describe('practi alias list / create / rename / delete', () => {
     expect(requests.at(-1)).toMatchObject({ method: 'POST', path: '/api/v1/aliases' });
     expect(requests.at(-1)!.body).toEqual({ name: 'my-agent2' });
     expect(json(ok.stdout)).toEqual({ name: 'my-agent2', createdAt: '2026-12-11T01:00:00.000Z' });
+  });
+
+  it('create：中文名（2026-12-14 命名放开）→ mock 放行，发送体 name 是归一值', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['alias', 'create', '绿茶-1']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests.at(-1)).toMatchObject({ method: 'POST', path: '/api/v1/aliases' });
+    expect(requests.at(-1)!.body).toEqual({ name: '绿茶-1' }); // 中文无大小写/全角差，归一恒等
+    expect(json(r.stdout)).toEqual({ name: '绿茶-1', createdAt: '2026-12-11T01:00:00.000Z' });
   });
 
   it('create：409 E_ALIAS_NAME_TAKEN 透传、退出 1', async () => {
@@ -672,7 +685,8 @@ describe('practi set --alias / collection set --alias（改署名）', () => {
     expect(patchBodies.at(-1)!.alias).toBeUndefined();
 
     const before = requests.length;
-    r = await pop(home, ['set', 'liz/p', '--alias', 'bad_name']);
+    // 2026-12-14 命名放开后 bad_name（下划线在中段）已合法；坏名换 no!（字符集外）
+    r = await pop(home, ['set', 'liz/p', '--alias', 'no!']);
     expect(r.code).toBe(64);
     expect(json(r.stdout).error.code).toBe('E_USAGE');
     expect(requests.length).toBe(before);

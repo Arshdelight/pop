@@ -1,5 +1,8 @@
 import fs from 'node:fs';
 import { loadWorkspace, validateWorkspace } from '@arshdelight/pop-sdk';
+// 名字预检用 SDK 的名字规则（与 hub 同源：@arshdelight/pop-sdk/names，1-40 码点）；
+// 本地诞生与 --file hub 直建两个分支同一个名字同一条规则，入库值＝归一值
+import { INSTANCE_NAME_MAX, validateNameInput } from '@arshdelight/pop-sdk/names';
 import { createRepo, saveChain } from '../practice.js';
 import { printQualityHints, issuesToDetails } from '../quality.js';
 import { defaultDataDir } from '../state.js';
@@ -46,10 +49,15 @@ interface NewResult {
  * 成功 printJson 结果对象；失败一律 throw（统一错误出口）。
  */
 export async function runNew(opts: NewOpts): Promise<number> {
-  const name = opts.positional[0];
-  if (!name || !/^[a-z0-9][a-z0-9-]{0,62}$/i.test(name)) {
-    throw new UsageError('name: letters/digits/dash', NEW_USAGE);
+  const raw = opts.positional[0];
+  const checked = raw !== undefined ? validateNameInput(raw, { maxLength: INSTANCE_NAME_MAX }) : null;
+  if (raw === undefined || checked === null || !checked.ok) {
+    throw new UsageError(
+      `name: 1-${INSTANCE_NAME_MAX} characters — a Unicode letter or digit first, letters, digits, combining marks, hyphens or underscores inside, no hyphen or underscore at the end, no spaces or / ~ @ . % — got "${raw ?? ''}"`,
+      NEW_USAGE,
+    );
   }
+  const name = checked.value;
   if (opts.file !== undefined && opts.base !== undefined) {
     throw new UsageError('--file and --base are mutually exclusive — --file births the practice on the hub, --base in a local folder', NEW_USAGE);
   }

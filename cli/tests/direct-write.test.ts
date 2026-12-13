@@ -745,12 +745,14 @@ describe('blob add 直传 hub', () => {
     expect(blobWrites.size).toBe(0);
   });
 
-  it('地址 owner 段不合法 → 用法错（64），零请求', async () => {
+  it('地址结构不合法 → 用法错（64），零请求', async () => {
     const home = await hubHome();
     const dir = tempDataDir();
     const file = path.join(dir, 'fig.png');
     fs.writeFileSync(file, BLOB_BYTES);
-    const out = await pop(home, ['blob', 'add', 'Tester/direct-p', file]); // 大写不合法
+    // 2026-12-14 命名放开后 parseCloneRef 只看结构（大写/中文照常解析，字符集由 hub 把关）：
+    // 名字段含空白是仍然本地立拒的结构错
+    const out = await pop(home, ['blob', 'add', 'liz/direct p', file]);
     expect(out.code).toBe(64);
     expect(json(out.stdout).error.message).toMatch(/needs its owner/);
     expect(requestLog).toEqual([]);

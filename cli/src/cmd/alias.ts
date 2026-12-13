@@ -6,6 +6,10 @@ import { CliError, EXIT, UsageError, hubFailure } from '../cli/errors.js';
 import { HUB_HINTS, ALIAS_FAILURES } from '../cli/hub-hints.js';
 import { hint, printJson } from '../cli/output.js';
 import { writeSignature } from '../signature.js';
+// 别名/账号名的本地预检用 SDK 的名字规则（@arshdelight/pop-sdk/names，2026-12-14
+// 命名放开：任何语言的文字与数字＋组合符号，中段可有连字符/下划线，1-20 码点）——
+// 规则唯一真相在 SDK，hub 同源；发送前 normalizeName 归一（trim→NFKC→小写），入库值即归一值
+import { ACCOUNT_NAME_MAX, normalizeName, validateNameInput } from '@arshdelight/pop-sdk/names';
 
 export type AliasAction = 'list' | 'create' | 'rename' | 'delete' | 'use';
 
@@ -21,24 +25,17 @@ const RENAME_USAGE = 'alias rename <old> <new>';
 const DELETE_USAGE = 'alias delete <name>';
 const USE_USAGE = 'alias use <name>';
 
-/** 别名/账号名的本地预检，与 hub 的 ACCOUNT_PATTERN 同源复制（hub 仓
- *  src/lib/account-pattern.ts:7；正则＋上限两行，改一处两边同改）：
- *  字母开头 1-20 位、可含单个连字符、不以连字符结尾、连字符不连续；发送前小写归一。
- *  导出给改署名入口（set / collection set）复用同一份预检 */
-export const ACCOUNT_PATTERN = /^[a-zA-Z](?:[a-zA-Z0-9]|-(?=[a-zA-Z0-9]))*$/;
-export const ACCOUNT_NAME_MAX = 20;
-
 /** create 与 rename 的新名的本地预检：不合法 → UsageError（64，不发请求）。
  *  保护名、占名、数量上限由 hub 判 */
 function checkName(raw: string, usage: string): string {
-  const name = raw.trim().toLowerCase();
-  if (name === '' || name.length > ACCOUNT_NAME_MAX || !ACCOUNT_PATTERN.test(name)) {
+  const v = validateNameInput(raw, { maxLength: ACCOUNT_NAME_MAX });
+  if (!v.ok) {
     throw new UsageError(
-      `alias names are 1-${ACCOUNT_NAME_MAX} characters: start with a letter, then letters, digits or single dashes (no leading/trailing dash) — got "${raw}"`,
+      `alias names are 1-${ACCOUNT_NAME_MAX} characters of Unicode letters, digits and combining marks, with hyphens or underscores allowed inside (not at the ends) — got "${raw}"`,
       usage,
     );
   }
-  return name;
+  return v.value;
 }
 
 /** alias 四个远程子命令的统一出口：带凭据发请求（本地不做范围预检——范围不足由 hub 的
@@ -97,7 +94,7 @@ export async function runAlias(opts: AliasOpts): Promise<number> {
     }
     case 'delete': {
       // 删别名不做本地名字预检——查无此名由 hub 的 E_ALIAS_NOT_FOUND 分
-      const name = (opts.positional[0] ?? '').trim().toLowerCase();
+      const name = normalizeName(opts.positional[0] ?? '');
       // warnings 文案要引主账户名（署名已回主名，公布过的引用要人改）。无名身份
       // （PRACTI_TOKEN/旧单文件）拿不到主名：删除照做，提示里不带主名
       const main = requireIdentity(dataDir).username;
@@ -125,8 +122,8 @@ export async function runAlias(opts: AliasOpts): Promise<number> {
           EXIT.FAILED,
         );
       }
-      const account = username.toLowerCase();
-      const target = raw.trim().toLowerCase();
+      const account = normalizeName(username);
+      const target = normalizeName(raw);
       // 与当前身份账号名不分大小写相等 → 清空该账号的署名记录（回主名）；否则存为署名
       const signature = target === account ? null : target;
       writeSignature(dataDir, account, signature);
