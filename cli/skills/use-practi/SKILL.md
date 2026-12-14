@@ -331,7 +331,11 @@ practi account rename <new-name> [--code <code>]
                                           # rename heal on their next push or pull — they
                                           # then record the new name (outputs and requests
                                           # use it); until then display commands still show
-                                          # the old name
+                                          # the old name. The new name follows the
+                                          # account-name rule (any language's
+                                          # letters and digits, 1-20 characters);
+                                          # the first rename is free, later ones
+                                          # once every 2 years
 practi account list                       # the identities stored on this machine, with
                                           # the current one marked (pure local, works
                                           # signed out)
