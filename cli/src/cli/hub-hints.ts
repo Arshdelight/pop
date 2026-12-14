@@ -11,7 +11,7 @@ export const HUB_HINTS: Record<string, string> = {
     'this account has a deletion scheduled (cooling-off period) — renaming is paused until the scheduled deletion is cancelled',
   accountNameTaken: 'the new name is already taken by another account — pick a different name',
   accountNameChangeLimit:
-    'the yearly account-name change is used up — try again when the 365-day window allows',
+    'the account-name change limit is reached — the first change is free, later ones once every 2 years; try again when the window allows',
   E_ALIAS_NOT_FOUND:
     'no alias with that name under this account — run `practi alias list` to see the current names',
   E_ALIAS_COLLISION:

@@ -14,6 +14,7 @@
 8. **错误对象自带提示**：`{ error: { code, status?, message, hint?, usage?, details? } }`。`hint` 是“下一步执行什么”（比如完整的重登命令），给 agent 读，所以放在对象里而不是 stderr。失败时 stderr 不打印错误的文本。
 9. **四个例外**（stdout 不是 JSON，保持现状）：`--help`／`help`、`spec`、`web` 启动后的那几行、`export` 不带 `-o`（它输出的文档本身就是一个 JSON 值，所以其实也合规）。
 10. **一种原因一个码**（2026-12-12 用户定：“只要建不出来，给到agent的报错码一定要把理由写具体，不然agent不知道是具体为什么”）：同一类操作的不同失败原因不能共用一个笼统的码；hub 的原话太短时（“That name is already taken”“Alias limit reached”），CLI 在 `message` 里写清是哪条规则挡的、这次命令有没有留下东西，`hint` 给能照着做的下一步。先按这个口径落实的是别名（理由与提示的表是 `cli/src/cli/hub-hints.ts` 的 `ALIAS_FAILURES`，`--alias` 查无就建与 `practi alias create|rename` 共用）。
+11. **名字规则一份**（2026-12-14 起；唯一真相是 SDK 子路径 `@arshdelight/pop-sdk/names`，hub 同源）：账号名与别名名 1–20 个字符、实践名与实践集名 1–40 个字符，都按码点计；可用任何语言的文字与数字，连字符 `-` 与下划线 `_` 只能放在中间，首尾须是文字或数字，组合符号每个名字最多 8 个；发送前归一（去首尾空白→NFKC→小写）——`Alice`、全角与 NFD 变体是同一个名字。CLI 本地预检的位置：`new <名>`、各命令的 `--alias <名>`、`alias create|rename`；不合法 → `E_USAGE`、退出 64、不发请求，`message` 写明是哪一条规则。实践集名、`set --name`、`fork --name`、`account rename` 的新名不做本地预检；保护名、占名、内容审核一律由 hub 判。
 
 ## 二、退出码
 
@@ -101,7 +102,7 @@ this credential has no practice:delete — sign in again with:
 
 | 命令 | 成功时的输出 |
 |---|---|
-| `new` | `{ "practice": "<name>", "path": "<实践文件夹>"（只在本地诞生时带：`--file` 分支不建文件夹，就没有这个键）, "revision": { "seq", "root_hash", "message" } \| null }`。`--base` 建了首版就有 `revision`，否则 `null`。带 `--file` 时多一个 `"instance": <POST /api/v1/instances 的应答原样>`；`--file` 分支的 `--alias <n>`：创建请求恒带 body `alias`（三级选法的结果，`""`＝主名），显式给的名字还不是你的别名时自动建（见“`--alias` 查无就建”）。不带 `--file` 却给了 `--alias` → `E_USAGE`、退出 64（本地 new 不连 hub，署名无处生效） |
+| `new` | `{ "practice": "<name>", "path": "<实践文件夹>"（只在本地诞生时带：`--file` 分支不建文件夹，就没有这个键）, "revision": { "seq", "root_hash", "message" } \| null }`。`--base` 建了首版就有 `revision`，否则 `null`。`<name>` 先过本地预检（总则第 11 条，1-40 个字符、按码点计；不合法 → `E_USAGE`、退出 64），`practice` 与本地诞生的文件夹名都是归一后的名字。带 `--file` 时多一个 `"instance": <POST /api/v1/instances 的应答原样>`；`--file` 分支的 `--alias <n>`：创建请求恒带 body `alias`（三级选法的结果，`""`＝主名），显式给的名字还不是你的别名时自动建（见“`--alias` 查无就建”）。不带 `--file` 却给了 `--alias` → `E_USAGE`、退出 64（本地 new 不连 hub，署名无处生效） |
 | `commit` | `{ "practice", "branch", "action": "commit" \| "amend" \| "none", "seq"?, "root_hash", "message"?, "dropped"?, "warnings"? }`。`action: "none"` 是没有可提交的改动：`root_hash` 是当前头、`message` 是“nothing to commit — …”，不带 `seq`。带地址提交且 `--force` 时 `dropped` 是 hub 丢弃的不可达修订数 |
 | `export` | 不带 `-o`：文档 JSON。带 `-o`：`{ "hash": "<全哈希>", "file": "<文件路径>" }` |
 | `branch`（列表） | `{ "practice", "current": "<当前支>", "branches": [{ "name", "head": "<全哈希>" \| null }] }`，顺序照支表登记顺序 |
@@ -153,7 +154,7 @@ this credential has no practice:delete — sign in again with:
 |---|---|
 | `api [方法] <路径> [-f 键=值] [-H 头:值] [--input <文件\|->]` | 2xx 的应答体**字节原样**（是 JSON 就原样是 JSON，不是就原样不是；空体什么都不输出），退出 0。方法省略是 `GET`；`-f` 在 `GET`／`HEAD` 进查询串、其余方法进 JSON 体；值像数字、`true`／`false`／`null`、`{…}`／`[…]`／`"…"` 的按字面量解析（**超出安全整数的不转、加引号强制成字符串**：`-f phone="13800000000"`）；完整网址、覆盖 `authorization`／`host`、`-f` 与 `--input` 同用 → `E_USAGE`。非 2xx 走统一错误出口 |
 | `alias list` | hub 应答原样（`{ aliases: [{ name, createdAt, instanceCount, collectionCount }] }`） |
-| `alias create <名字>` | 201 应答原样（`{ name, createdAt }`）。名字本地预检（1-20 位、字母开头、单个连字符、发送前小写归一；超长/坏字符 → `E_USAGE`、退出 64 不发请求）；保护名、占名、上限由 hub 判（`E_ALIAS_PROTECTED`、`E_ALIAS_NAME_TAKEN`、`E_ALIAS_LIMIT`，退出码照 HTTP 映射）。失败时 `message` 是 `<具体理由> (hub returned HTTP <status> (<code>) — <detail>)`，`hint` 给下一步（`alias create|rename` 与 `--alias` 查无就建共用 `ALIAS_FAILURES` 表） |
+| `alias create <名字>` | 201 应答原样（`{ name, createdAt }`）。名字本地预检（总则第 11 条的名字规则，1-20 个字符；不合法 → `E_USAGE`、退出 64 不发请求），发送前归一；保护名、占名、上限由 hub 判（`E_ALIAS_PROTECTED`、`E_ALIAS_NAME_TAKEN`、`E_ALIAS_LIMIT`，退出码照 HTTP 映射）。失败时 `message` 是 `<具体理由> (hub returned HTTP <status> (<code>) — <detail>)`，`hint` 给下一步（`alias create|rename` 与 `--alias` 查无就建共用 `ALIAS_FAILURES` 表） |
 | `alias rename <old> <new>` | 200 应答原样（`{ name, previousName }`）。两个位置参数都本地预检；同名 → hub 的 `E_ALIAS_NAME_SAME` 透传（退出 1）；改名保地址（旧别名地址 307 到现用别名），无 warnings |
 | `alias delete <名字>` | 200 应答原样（`{ name, deleted: true, reverted: { instances, collections } }`）＋**同一个对象上追加** `warnings` 数组一条：`content under '<名>/…' now lives in the main account namespace — update published references from '<名>/<practice>' to '<主名>/<practice>'; old /u/<名>/… addresses no longer resolve`（`<主名>`＝当前身份的账号名；无名身份——`PRACTI_TOKEN` 或旧单文件——拿不到主名，这句缩短成不带主名的 `content under '<名>/…' now lives in the main account namespace; old /u/<名>/… addresses no longer resolve`）。撞名 → hub 409 `E_ALIAS_COLLISION`、退出 1，`hint` 指 `practi set`／`practi collection set` 先改一边的名字 |
 | `alias use <名字>` | `{ "account": "<当前身份账号名>", "signature": "<别名名 \| null>" }`，stderr 一行 `run \`practi me\` to confirm`。纯本地（写署名存储 `accounts/signature.json`，不连 hub）；名字与当前身份账号名不分大小写相等＝清空该账号的署名记录（`signature` 为 `null`，回主名），否则小写归一后存；不做存在性校验：记录下的名字不是你的别名时，下次带署名的请求报 `E_ALIAS_NOT_FOUND`——**本机记录不自动建**（见“`--alias` 查无就建”），`message` 点名是这条记录给的，`hint` 给出路。完全无身份 → `E_NOT_LOGGED_IN`（2）；`PRACTI_TOKEN` 等无名身份无法归键 → `E_LOCAL`（1） |

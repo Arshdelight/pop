@@ -238,7 +238,7 @@ describe('practi account rename', () => {
     expect(badBody.hint).toBe('wrong or expired code — run without --code first to send a new one');
   });
 
-  it('冷静期与年度门也透传：E_DELETION_SCHEDULED（409→1）、accountNameChangeLimit（429→1），各带专项 hint', async () => {
+  it('冷静期与两年门也透传：E_DELETION_SCHEDULED（409→1）、accountNameChangeLimit（429→1），各带专项 hint', async () => {
     const home = await namedHome();
     nextError = { status: 409, body: { code: 'E_DELETION_SCHEDULED', message: 'deletion scheduled' } };
     const sched = await pop(home, ['account', 'rename', 'liz2', '--code', '123456']);
@@ -248,13 +248,13 @@ describe('practi account rename', () => {
     expect(schedBody.status).toBe(409);
     expect(schedBody.hint).toContain('deletion scheduled (cooling-off period)');
 
-    nextError = { status: 429, body: { code: 'accountNameChangeLimit', message: 'yearly limit', params: { time: '2027-12-07T00:00:00.000Z' } } };
+    nextError = { status: 429, body: { code: 'accountNameChangeLimit', message: 'change limit', params: { time: '2028-12-07T00:00:00.000Z' } } };
     const limit = await pop(home, ['account', 'rename', 'liz2', '--code', '123456']);
     expect(limit.code).toBe(1);
     const limitBody = json(limit.stdout).error;
     expect(limitBody.code).toBe('accountNameChangeLimit');
     expect(limitBody.status).toBe(429);
-    expect(limitBody.hint).toContain('365-day window');
+    expect(limitBody.hint).toContain('once every 2 years');
   });
 
   it('缺 profile:write（403 E_SCOPE）→ 3，hint 是补上该项的完整重登命令（原有范围保留）', async () => {
