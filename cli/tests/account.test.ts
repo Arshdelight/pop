@@ -129,10 +129,9 @@ beforeAll(async () => {
         respond(res, fail.status, fail.body);
         return;
       }
-      // 改资料：回 { profileUsername, bio, role }（bio 原样回显）
+      // 改资料：回 { bio, role }（bio 原样回显；昵称已退役，hub 不再回 profileUsername）
       if (req.method === 'PATCH' && p === '/api/auth/profile') {
         respond(res, 200, {
-          profileUsername: 'Liz',
           bio: typeof body.bio === 'string' ? body.bio : 'old bio',
           role: 'user',
         });
@@ -235,7 +234,7 @@ describe('practi account use', () => {
 });
 
 describe('practi account set', () => {
-  it('只带 --bio：PATCH 体只有 bio；stdout 带 hub 回的 profileUsername 与 bio', async () => {
+  it('只带 --bio：PATCH 体只有 bio；stdout 是账号名与 hub 回的 bio', async () => {
     const dir = await home([oauthIdentity('liz')], 'liz');
     const r = await pop(dir, ['account', 'set', '--bio', 'tea, mostly']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
@@ -247,40 +246,25 @@ describe('practi account set', () => {
       bearer: 'liz-access',
     });
     expect(requests[0]!.contentType).toBe('application/json');
-    expect(json(r.stdout)).toEqual({ username: 'liz', display_name: 'Liz', bio: 'tea, mostly' });
+    expect(json(r.stdout)).toEqual({ username: 'liz', bio: 'tea, mostly' });
   });
 
-  it('两个都带：体两键齐全（显示名发 hub 的 username 键）', async () => {
+  it('空串＝清空：bio 发空串（与网页端一致）', async () => {
     const dir = await home([oauthIdentity('liz')], 'liz');
-    const r = await pop(dir, ['account', 'set', '--bio', 'b', '--display-name', '茶叶']);
-    expect(r.code).toBe(0);
-    expect(requests.at(-1)!.body).toEqual({ bio: 'b', username: '茶叶' });
-    expect(json(r.stdout)).toEqual({ username: 'liz', display_name: 'Liz', bio: 'b' });
-  });
-
-  it('空串＝清空：bio 发空串、显示名发 null（与网页端一致——读显示名处用 ?? 回落账号名，空串会显示成空名字）', async () => {
-    const dir = await home([oauthIdentity('liz')], 'liz');
-    const r = await pop(dir, ['account', 'set', '--bio', '', '--display-name', '']);
+    const r = await pop(dir, ['account', 'set', '--bio', '']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    expect(requests.at(-1)!.body).toEqual({ bio: '', username: null });
+    expect(requests.at(-1)!.body).toEqual({ bio: '' });
     expect(json(r.stdout).bio).toBe('');
   });
 
-  it('超长与非法字符在本地被拦：64、E_USAGE，请求都不发', async () => {
+  it('超长在本地被拦：64、E_USAGE，请求都不发', async () => {
     const dir = await home([oauthIdentity('liz')], 'liz');
     const before = requests.length;
-    for (const args of [
-      ['account', 'set', '--bio', 'a'.repeat(101)],
-      ['account', 'set', '--display-name', 'n'.repeat(31)],
-      ['account', 'set', '--display-name', 'liz!bad'], // 字符集外（连字符）
-      ['account', 'set', '--display-name', '空格 不行'],
-    ]) {
-      const r = await pop(dir, args);
-      expect(r.code, args.join(' ')).toBe(64);
-      const body = json(r.stdout).error;
-      expect(body.code).toBe('E_USAGE');
-      expect(body.usage).toBe('practi account set [--bio <text>] [--display-name <name>]');
-    }
+    const r = await pop(dir, ['account', 'set', '--bio', 'a'.repeat(101)]);
+    expect(r.code).toBe(64);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_USAGE');
+    expect(body.usage).toBe('practi account set [--bio <text>]');
     expect(requests.length).toBe(before);
   });
 
@@ -391,7 +375,7 @@ describe('practi account 帮助', () => {
     expect(general.code).toBe(0);
     for (const usage of [
       'practi account rename <new-name> [--code <code>]',
-      'practi account set [--bio <text>] [--display-name <name>]',
+      'practi account set [--bio <text>]',
       'practi account avatar <file>',
       'practi account list',
       'practi account use <name>',

@@ -118,26 +118,22 @@ export const accountCommands: CommandSpec[] = [
       },
       {
         name: 'set',
-        usage: ['account set [--bio <text>] [--display-name <name>]'],
-        summary: "edit the signed-in account's profile — bio and display name (the hub's profileUsername, not the login name)",
+        usage: ['account set [--bio <text>]'],
+        summary: "edit the signed-in account's profile bio (the account name is the only name attribute — nicknames are retired)",
         notes: [
-          'give at least one of --bio / --display-name; an empty string clears the field.',
-          "limits are the hub web app's: bio up to 100 characters; display name up to 30 — Chinese characters, letters, digits and \"_\".",
+          'an empty --bio string clears the field; limits are the hub web app\'s: bio up to 100 characters.',
           'needs the profile:write scope (an access key carries all scopes).',
         ],
         options: {
           bio: { type: 'string' as const },
-          'display-name': { type: 'string' as const },
         },
         optionNotes: {
           bio: 'the profile bio, up to 100 characters; "" clears it',
-          'display-name': 'the display name, up to 30 characters; "" clears it',
         },
         run: (args) =>
           runAccountSet({
             dataDir: str(args.values['data-dir']),
             bio: args.values.bio as string | undefined,
-            displayName: args.values['display-name'] as string | undefined,
           }),
       },
       {

@@ -109,54 +109,36 @@ export interface AccountSetOpts {
   dataDir?: string;
   /** --bio：简介（空串＝清空） */
   bio?: string;
-  /** --display-name：显示名（hub 的 profileUsername，不是登录名；空串＝清空） */
-  displayName?: string;
 }
 
-const SET_USAGE = 'account set [--bio <text>] [--display-name <name>]';
+const SET_USAGE = 'account set [--bio <text>]';
 
-/** hub 网页端同款上限与字符集（2026-12-08 issue #6）：bio ≤100 字符；显示名 ≤30 字符、
- *  只收中文／字母／数字／下划线（空串允许＝清空）。长度按 JS 字符串 length（与 hub 的
- *  zod .max() 同口径），不按字素簇数 */
+/** hub 网页端同款上限（2026-12-08 issue #6）：bio ≤100 字符。长度按 JS 字符串 length
+ *  （与 hub 的 zod .max() 同口径），不按字素簇数。--display-name 已退役（2026-12-14 hub 把
+ *  用户名与昵称统一成账号名一个属性，PATCH /api/auth/profile 带 username 键回 400
+ *  nicknameRetired；见 hub 仓 docs/discussion/2026-12-14-merge-username-nickname.md）。 */
 const BIO_MAX = 100;
-const DISPLAY_NAME_MAX = 30;
-const DISPLAY_NAME_PATTERN = /^[\u4e00-\u9fa5a-zA-Z0-9_]+$/;
 
 /**
- * practi account set [--bio …] [--display-name …]（2026-12-08 issue #6）：改**当前身份**
- * 的账号资料——PATCH /api/auth/profile，请求体只带给出的键。两个选项至少给一个；超长与
- * 非法字符本地就拦（与 hub 网页端同上限），请求都不发。需 profile:write（AK 与
- * PRACTI_TOKEN 不分范围，本地不预检，由 hub 的 403 来分）。
+ * practi account set [--bio …]（2026-12-08 issue #6）：改**当前身份**的账号签名——
+ * PATCH /api/auth/profile，请求体只带给出的键。超长本地就拦（与 hub 网页端同上限），请求都不发。
+ * 需 profile:write（AK 与 PRACTI_TOKEN 不分范围，本地不预检，由 hub 的 403 来分）。
  */
 export async function runAccountSet(opts: AccountSetOpts): Promise<number> {
   const dataDir = opts.dataDir ?? defaultDataDir();
-  // 请求体只带给出的键。清空的线上形态跟网页端一致：bio 发空串；显示名发 null——
-  // 个人主页、阅读器等处读显示名用的是 `?? 账号名`，存成空串会显示成空名字
+  // 请求体只带给出的键。清空的线上形态跟网页端一致：bio 发空串
   const body: Record<string, unknown> = {};
   if (opts.bio !== undefined) body.bio = opts.bio;
-  if (opts.displayName !== undefined) body.username = opts.displayName === '' ? null : opts.displayName;
   if (Object.keys(body).length === 0) {
-    throw new UsageError('give at least one of --bio / --display-name (an empty string clears the field)', SET_USAGE);
+    throw new UsageError('give --bio (an empty string clears the field)', SET_USAGE);
   }
   if (opts.bio !== undefined && opts.bio.length > BIO_MAX) {
     throw new UsageError(`--bio is ${opts.bio.length} characters — the hub allows up to ${BIO_MAX}`, SET_USAGE);
-  }
-  if (opts.displayName !== undefined) {
-    if (opts.displayName.length > DISPLAY_NAME_MAX) {
-      throw new UsageError(
-        `--display-name is ${opts.displayName.length} characters — the hub allows up to ${DISPLAY_NAME_MAX}`,
-        SET_USAGE,
-      );
-    }
-    if (opts.displayName !== '' && !DISPLAY_NAME_PATTERN.test(opts.displayName)) {
-      throw new UsageError('--display-name accepts Chinese characters, letters, digits and "_" only', SET_USAGE);
-    }
   }
   const current = requireIdentity(dataDir);
   const updated = await accountRequest(dataDir, 'PATCH', '/api/auth/profile', body);
   printJson({
     username: current.username,
-    display_name: typeof updated.profileUsername === 'string' ? updated.profileUsername : null,
     bio: typeof updated.bio === 'string' ? updated.bio : null,
   });
   return 0;
