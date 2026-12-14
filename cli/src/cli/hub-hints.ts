@@ -11,7 +11,7 @@ export const HUB_HINTS: Record<string, string> = {
     'this account has a deletion scheduled (cooling-off period) — renaming is paused until the scheduled deletion is cancelled',
   accountNameTaken: 'the new name is already taken by another account — pick a different name',
   accountNameChangeLimit:
-    'the yearly account-name change is used up — try again when the 365-day window allows',
+    'the account-name change limit is reached — the first change is free, later ones once every 2 years; try again when the window allows',
   E_ALIAS_NOT_FOUND:
     'no alias with that name under this account — run `practi alias list` to see the current names',
   E_ALIAS_COLLISION:
@@ -28,7 +28,7 @@ export const HUB_HINTS: Record<string, string> = {
  */
 export const ALIAS_FAILURES: Record<string, { reason: string; hint?: string }> = {
   E_SCHEMA: {
-    reason: 'this is not a valid alias name — a letter first, then 1-20 characters of letters, digits or single dashes',
+    reason: 'this is not a valid alias name — 1-20 characters of Unicode letters, digits and combining marks, hyphens or underscores inside',
     hint: 'pick a valid name and run again',
   },
   E_ALIAS_PROTECTED: {

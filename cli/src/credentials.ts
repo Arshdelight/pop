@@ -1,5 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+// 身份文件名/指针名用 SDK 的名字归一（trim→NFKC→小写，与 hub 入库值同源）：
+// 存量身份文件名是旧规则产物（ASCII），归一恒等，零迁移
+import { normalizeName } from '@arshdelight/pop-sdk/names';
 
 /**
  * 凭据分账（2026-12-06 定案）：身份按账号名一个文件存（<dataDir>/accounts/<账号名>.json），
@@ -65,7 +68,7 @@ const WINDOWS_RESERVED = new Set([
 ]);
 
 export function identityFilePath(dataDir: string, username: string): string {
-  const name = username.toLowerCase();
+  const name = normalizeName(username);
   const stem = WINDOWS_RESERVED.has(name) ? `_${name}` : name;
   return path.join(accountsDir(dataDir), `${stem}.json`);
 }
@@ -154,7 +157,7 @@ export function setCurrentIdentity(dataDir: string, username: string | null): vo
     if (fs.existsSync(file)) fs.unlinkSync(file);
     return;
   }
-  atomicWrite(file, `${JSON.stringify({ username: username.toLowerCase() }, null, 2)}\n`);
+  atomicWrite(file, `${JSON.stringify({ username: normalizeName(username) }, null, 2)}\n`);
 }
 
 export function loadIdentity(dataDir: string, username: string): Identity | null {
@@ -178,7 +181,7 @@ export function deleteIdentity(dataDir: string, username: string): void {
   // 指针先读原值再删文件——删完后 currentIdentityName 会因文件不在而返回 null，比对就失灵了
   const pointer = rawCurrentName(dataDir);
   fs.unlinkSync(file);
-  if (pointer === username.toLowerCase()) {
+  if (pointer === normalizeName(username)) {
     const rest = listIdentityNames(dataDir);
     setCurrentIdentity(dataDir, rest.length === 1 ? rest[0]! : null);
   }
@@ -187,22 +190,22 @@ export function deleteIdentity(dataDir: string, username: string): void {
 /**
  * 账号改名后的本地身份迁移（2026-12-07 账号名可改，hub 改名成功之后才调）：
  *  - 盘上没有旧名的身份文件（PRACTI_TOKEN、旧单文件凭据）→ 返回 false，什么也不动
- *  - 有：把记录里的 username 改成新名（小写），原子写写到新名的文件，删旧文件（不留副本）
+ *  - 有：把记录里的 username 改成新名（归一值），原子写写到新名的文件，删旧文件（不留副本）
  *  - 当前身份指针指向旧名时改成新名，否则不动
  * 返回是否迁移了。磁盘错误原样往上抛——调用方负责把它报成「hub 已改名、本地没挪成」。
  */
 export function renameIdentity(dataDir: string, oldName: string, newName: string): boolean {
-  const oldLower = oldName.toLowerCase();
-  const newLower = newName.toLowerCase();
-  if (oldLower === newLower) return true; // 同名没有可迁的（hub 对同名回 400，这层到不了）
-  const rec = loadIdentity(dataDir, oldLower);
+  const oldNorm = normalizeName(oldName);
+  const newNorm = normalizeName(newName);
+  if (oldNorm === newNorm) return true; // 同名没有可迁的（hub 对同名回 400，这层到不了）
+  const rec = loadIdentity(dataDir, oldNorm);
   if (rec === null) return false;
   // 指针先读原值再动文件——动完后按名字比对就失灵了（同 deleteIdentity）
   const pointer = rawCurrentName(dataDir);
-  const updated = { ...rec, username: newLower } as Identity;
-  atomicWrite(identityFilePath(dataDir, newLower), `${JSON.stringify(updated, null, 2)}\n`);
-  fs.unlinkSync(identityFilePath(dataDir, oldLower));
-  if (pointer === oldLower) setCurrentIdentity(dataDir, newLower);
+  const updated = { ...rec, username: newNorm } as Identity;
+  atomicWrite(identityFilePath(dataDir, newNorm), `${JSON.stringify(updated, null, 2)}\n`);
+  fs.unlinkSync(identityFilePath(dataDir, oldNorm));
+  if (pointer === oldNorm) setCurrentIdentity(dataDir, newNorm);
   return true;
 }
 

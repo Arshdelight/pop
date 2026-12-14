@@ -1,6 +1,6 @@
 {
   "name": "@arshdelight/pop-sdk",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Official SDK for POP (Protocol of Practice): the spec-verified implementation of parsing, hashing, validation and aggregation.",
   "type": "module",
   "main": "dist/index.js",
@@ -9,6 +9,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./names": {
+      "types": "./dist/names.d.ts",
+      "import": "./dist/names.js"
     }
   },
   "files": [

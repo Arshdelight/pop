@@ -1,6 +1,6 @@
 {
   "name": "@arshdelight/practi",
-  "version": "0.44.0",
+  "version": "0.45.0",
   "description": "CLI for POP (Protocol of Practice): write, version and sync practice documents with PractiHub. Built for agents: JSON output and the use-practi skill included.",
   "type": "module",
   "bin": {
@@ -43,7 +43,7 @@
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
-    "@arshdelight/pop-sdk": "^2.3.0"
+    "@arshdelight/pop-sdk": "^2.4.0"
   },
   "devDependencies": {
     "@types/node": "^24.3.0",

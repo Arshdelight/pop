@@ -9,7 +9,8 @@ import { parseCloneRef } from '../src/cmd/clone.js';
 /**
  * 匿名三段地址与出处（2026-12-01）：
  * - parseCloneRef 的三段形 `anonymous/<名>/<序号>[@branch]`（序号纯数字；带连字符的名字 OK；
- *   非法序号/缺段 → null）
+ *   非法序号/缺段 → null）；2026-12-14 命名放开后只做结构性解析（字符集与长度由 hub
+ *   把关）：中文名、NFD 字节、中文 @branch 照常解析，段含 @/空白 → null
  * - 匿名地址的请求路径走三段（GET /api/v1/instances/anonymous/<名>/<seq> 与 …/revisions/<hash>），
  *   show 带 `?source=1`、clone/pull 不带；source.ref ≠ 实例自己的 ref 时正文前打 `source:` 行、
  *   等于时不打；--json 并进输出对象（没有就 null）
@@ -136,6 +137,33 @@ describe('parseCloneRef：匿名三段地址', () => {
     expect(parseCloneRef('anonymous/make-tea/5x')).toBeNull();
     expect(parseCloneRef('anonymous//5')).toBeNull();
     expect(parseCloneRef('anonymous/make-tea')).not.toBeNull(); // 两段形仍按 owner=anonymous 解析（hub 404 把关）
+  });
+});
+
+describe('parseCloneRef：结构性解析（2026-12-14 命名放开）', () => {
+  it('中文名照常解析（字符集与长度由 hub 把关，查询保原字面）', () => {
+    expect(parseCloneRef('liz/绿茶')).toEqual({ owner: 'liz', name: '绿茶', branch: undefined });
+    expect(parseCloneRef('anonymous/绿茶/3')).toEqual({ owner: 'anonymous', name: '绿茶', seq: 3, branch: undefined });
+  });
+
+  it('NFD 字节原样透传（归一在 hub 查行前做，这里不动字面）', () => {
+    expect(parseCloneRef('liz/cafe\u0301')).toEqual({ owner: 'liz', name: 'cafe\u0301', branch: undefined });
+  });
+
+  it('中文 @branch 段', () => {
+    expect(parseCloneRef('liz/绿茶@主支')).toEqual({ owner: 'liz', name: '绿茶', branch: '主支' });
+  });
+
+  it('branch 段含 @（第二个 @）→ null（@ 是支段分隔，名字字符集不含 @，拆分无歧义）', () => {
+    expect(parseCloneRef('liz/tea@dev@x')).toBeNull();
+  });
+
+  it('段含空白 → null（名字或支段里都不收空白）', () => {
+    expect(parseCloneRef('liz/te a')).toBeNull();
+    expect(parseCloneRef('liz /tea')).toBeNull();
+    expect(parseCloneRef('liz/tea ')).toBeNull();
+    expect(parseCloneRef('liz/tea@dev x')).toBeNull();
+    expect(parseCloneRef('liz/tea@')).toBeNull(); // 支段非空
   });
 });
 

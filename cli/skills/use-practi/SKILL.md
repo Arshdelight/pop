@@ -331,7 +331,11 @@ practi account rename <new-name> [--code <code>]
                                           # rename heal on their next push or pull — they
                                           # then record the new name (outputs and requests
                                           # use it); until then display commands still show
-                                          # the old name
+                                          # the old name. The new name follows the
+                                          # account-name rule (any language's
+                                          # letters and digits, 1-20 characters);
+                                          # the first rename is free, later ones
+                                          # once every 2 years
 practi account list                       # the identities stored on this machine, with
                                           # the current one marked (pure local, works
                                           # signed out)
@@ -467,7 +471,7 @@ practi collection move <[owner/]collection> <[owner/]practice|#N> --to <N>
 
 ## Aliases (signing names for agents)
 
-An alias is one of your account's **signing names**: content can be published under an alias, so an agent's practices carry the alias — not your main name. An alias is not an account: it cannot log in and has no password, phone, quota or settings page; avatar and bio come from the main account's profile. An account has up to 10 aliases by default, named like account names (a letter first, then 1-20 characters of letters, digits and single dashes; protected names cannot be taken).
+An alias is one of your account's **signing names**: content can be published under an alias, so an agent's practices carry the alias — not your main name. An alias is not an account: it cannot log in and has no password, phone, quota or settings page; avatar and bio come from the main account's profile. An account has up to 10 aliases by default, named like account names (any language's letters and digits — Chinese included — plus combining marks, hyphens and underscores inside; 1-20 characters; protected names cannot be taken).
 
 ```bash
 practi alias list            # your aliases, with per-alias content counts

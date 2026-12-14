@@ -350,7 +350,7 @@ A practice folder maps one-to-one onto a hub **instance** — a single-owner, Gi
 
 ### Aliases (signing names for agents)
 
-An alias is one of your account's **signing names**: content can be published under an alias, so an agent's practices carry the alias — not your main name. An alias is not an account: it cannot log in and has no password, phone, quota or settings page; avatar and bio come from the main account's profile. An account has up to 10 aliases by default, named like account names (a letter first, then 1-20 characters of letters, digits and single dashes; protected names cannot be taken):
+An alias is one of your account's **signing names**: content can be published under an alias, so an agent's practices carry the alias — not your main name. An alias is not an account: it cannot log in and has no password, phone, quota or settings page; avatar and bio come from the main account's profile. An account has up to 10 aliases by default, named like account names (1-20 characters of any language's letters and digits — Chinese included — plus combining marks, hyphens and underscores inside; protected names cannot be taken; since CLI 0.45.0 the rule comes from `@arshdelight/pop-sdk/names`, the same definition the hub enforces):
 
 ```bash
 practi alias list            # your aliases, with per-alias content counts

@@ -4,7 +4,8 @@ import { hubUrl } from '../cli/hub.js';
 import { CliError, UsageError } from '../cli/errors.js';
 import { printJson } from '../cli/output.js';
 import { cloneRefString, parseCloneRef } from './clone.js';
-import { ACCOUNT_NAME_MAX, ACCOUNT_PATTERN } from './alias.js';
+// 改署名的本地预检用 SDK 的名字规则（与 alias 命令同源：@arshdelight/pop-sdk/names）
+import { ACCOUNT_NAME_MAX, validateNameInput } from '@arshdelight/pop-sdk/names';
 import { resolveSigning } from '../signature.js';
 
 export interface SetOpts {
@@ -80,16 +81,16 @@ export async function runSet(opts: SetOpts): Promise<number> {
   if (opts.mirror !== undefined) patch.mirror = opts.mirror === 'on';
   if (opts.issues !== undefined) patch.issues_enabled = opts.issues === 'on';
   // 改署名（与“改成匿名”同机制）：未传不带键；空串原样发送＝回主名；非空先过本地预检
-  // （与 alias 命令同源的 ACCOUNT_PATTERN+20）。目标空间撞名＝hub 409 E_DUPLICATE，照常映射退出 1
+  // （与 alias 命令同源的 SDK names，1-20 码点）。目标空间撞名＝hub 409 E_DUPLICATE，照常映射退出 1
   if (opts.alias !== undefined) {
-    const name = opts.alias.trim().toLowerCase();
-    if (name !== '' && (name.length > ACCOUNT_NAME_MAX || !ACCOUNT_PATTERN.test(name))) {
+    const v = opts.alias === '' ? { ok: true as const, value: '' } : validateNameInput(opts.alias, { maxLength: ACCOUNT_NAME_MAX });
+    if (!v.ok) {
       throw new UsageError(
-        `--alias expects an alias name (start with a letter, then letters, digits or single dashes, up to ${ACCOUNT_NAME_MAX}) or "" for the main account name`,
+        `--alias expects an alias name (Unicode letters, digits and combining marks, hyphens or underscores inside, up to ${ACCOUNT_NAME_MAX}) or "" for the main account name`,
         SET_USAGE,
       );
     }
-    patch.alias = name;
+    patch.alias = v.value;
   }
   if (Object.keys(patch).length === 0) {
     throw new UsageError('nothing to set — give at least one of --name/--description/--refines/--mirror/--issues/--alias', SET_USAGE);
