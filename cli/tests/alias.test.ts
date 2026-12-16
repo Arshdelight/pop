@@ -19,10 +19,11 @@ import {
 
 /**
  * practi alias（2026-12-11 别名署名，替代退役的 sub-account）：
- * - list/create/rename/delete：本地假 hub 打桩 /api/v1/aliases 四方法，记下每个请求的
+ * - list/create/rename/set/delete：本地假 hub 打桩 /api/v1/aliases 各方法，记下每个请求的
  *   方法、路径、体与 Bearer；create/rename 的新名本地预检（超长/坏字符 64 不发请求），
  *   发送前经 @arshdelight/pop-sdk/names 的 normalizeName 归一（2026-12-14 命名放开：
- *   任何语言的文字与数字＋组合符号，中段 -_）；delete 在应答对象上追加 warnings。
+ *   任何语言的文字与数字＋组合符号，中段 -_）；delete 在应答对象上追加 warnings；
+ *   set 改发布权限（2026-12-16，body { permissions } 整组替换）。
  * - use：纯本地，signature.json 落盘形状直接断言；env 身份无法归键报 E_LOCAL。
  * - 署名三级选法（--alias > PRACTI_ALIAS > 本机记录）经创建型命令的 body.alias 与
  *   `me` 的 identity.signature 断言；push 首推撞名回退按署名段。
@@ -206,6 +207,11 @@ beforeAll(async () => {
         const row = aliases.find((a) => a.name === old);
         if (row === undefined) {
           respond(res, 404, { code: 'E_ALIAS_NOT_FOUND', message: `no alias named "${old}"` });
+          return;
+        }
+        // alias set（2026-12-16 发布权限）：body 带 permissions——整组替换，回显现名与两布尔
+        if (body.permissions !== undefined) {
+          respond(res, 200, { name: old, permissions: body.permissions });
           return;
         }
         const newName = typeof body.name === 'string' ? body.name.toLowerCase() : '';
@@ -520,6 +526,65 @@ describe('practi alias list / create / rename / delete', () => {
     expect(body.warnings).toHaveLength(1);
     expect(body.warnings[0]).toContain('no longer resolve');
     expect(body.warnings[0]).not.toContain('<practice>');
+  });
+});
+
+describe('practi alias set（发布权限，2026-12-16）', () => {
+  it('成功：PATCH body 恰为 { permissions }；stdout 应答原样；stderr hint 列出允许的类', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['alias', 'set', 'bot', '--permissions', ' Public , ANONYMOUS ']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests.at(-1)).toMatchObject({ method: 'PATCH', path: '/api/v1/aliases/bot', bearer: 'mock-access' });
+    expect(requests.at(-1)!.body).toEqual({ permissions: { public: true, anonymous: true } });
+    expect(json(r.stdout)).toEqual({ name: 'bot', permissions: { public: true, anonymous: true } });
+    expect(r.stderr).toContain('this alias now publishes: public, anonymous');
+  });
+
+  it('none：两位全关发送（不分大小写）；hint 说只留私密', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['alias', 'set', 'bot', '--permissions', 'NONE']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests.at(-1)!.body).toEqual({ permissions: { public: false, anonymous: false } });
+    expect(r.stderr).toContain('this alias now publishes nothing — its content stays private');
+  });
+
+  it('取值校验：缺 --permissions、private（已废）、别的词、空串 → 64 E_USAGE，零请求', async () => {
+    const home = await hubHome();
+    const before = requests.length;
+    const missing = await pop(home, ['alias', 'set', 'bot']);
+    expect(missing.code).toBe(64);
+    expect(json(missing.stdout).error.code).toBe('E_USAGE');
+    expect(json(missing.stdout).error.message).toContain('give --permissions <comma-list|none>');
+
+    for (const bad of ['private', 'hidden', '']) {
+      const r = await pop(home, ['alias', 'set', 'bot', '--permissions', bad]);
+      expect(r.code, bad).toBe(64);
+      expect(json(r.stdout).error.code).toBe('E_USAGE');
+      expect(json(r.stdout).error.message).toContain('--permissions expects');
+    }
+    expect(requests.length).toBe(before);
+  });
+
+  it('查无此名 → hub 404 E_ALIAS_NOT_FOUND 透传（hint 指 alias list）', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['alias', 'set', 'ghost', '--permissions', 'public']);
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_ALIAS_NOT_FOUND');
+    expect(body.status).toBe(404);
+    expect(body.hint).toContain('practi alias list');
+  });
+
+  it('限流（429 rateLimited）→ 退出 1，hint 照 ALIAS_FAILURES 旧表（等一分钟）', async () => {
+    const home = await hubHome();
+    nextError = { status: 429, body: { code: 'rateLimited', error: 'Too many requests, please try again later' } };
+    const r = await pop(home, ['alias', 'set', 'bot', '--permissions', 'public']);
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('rateLimited');
+    expect(body.status).toBe(429);
+    expect(body.message).toContain('too many alias changes from this account within a minute');
+    expect(body.hint).toContain('wait about a minute');
   });
 });
 
@@ -1206,6 +1271,54 @@ describe('建不出来：一种原因一个码（--alias Nova 建别名失败）
     expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/aliases')).toHaveLength(1);
     expect(collectionCreates).toHaveLength(0);
     expect(aliases.some((a) => a.name === 'nova')).toBe(false);
+  });
+});
+
+describe('发布闸的动态 hint（E_PUBLISH_NOT_ALLOWED，2026-12-16 发布权限）', () => {
+  // 走 HubApiError 的两条写路径（patchInstanceMetadata / forkInstanceOnHub）：构造时把
+  // publishPermissionHint(body) 带上，这里断言 set 与 fork 撞 403 时 hint 都出得来
+  it('set --alias 撞 403 missing anonymous：hint 点名别名并给两条出路', async () => {
+    const home = await hubHome();
+    nextError = {
+      status: 403,
+      body: { code: 'E_PUBLISH_NOT_ALLOWED', error: 'publishing not allowed', subject: { kind: 'alias', name: 'bot' }, missing: 'anonymous' },
+    };
+    const r = await pop(home, ['set', 'liz/p', '--alias', 'bot']);
+    expect(r.code).toBe(3);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_PUBLISH_NOT_ALLOWED');
+    expect(body.status).toBe(403);
+    expect(body.hint).toContain("'bot'");
+    expect(body.hint).toContain('publish the content as private or public instead');
+    expect(body.hint).toContain('turn on the anonymous publish permission');
+    nextError = null;
+  });
+
+  it('fork --org 撞 403 missing public：同一 hint 从 fork 的出口带出（点名的主体是组织）', async () => {
+    const home = await hubHome();
+    nextError = {
+      status: 403,
+      body: { code: 'E_PUBLISH_NOT_ALLOWED', error: 'publishing not allowed', subject: { kind: 'org', name: 'acme' }, missing: 'public' },
+    };
+    const r = await pop(home, ['fork', 'alice/deploy', '--org', 'acme']);
+    expect(r.code).toBe(3);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_PUBLISH_NOT_ALLOWED');
+    expect(body.status).toBe(403);
+    expect(body.hint).toContain("'acme' (an organization)");
+    expect(body.hint).toContain('publish the content as private or anonymous instead');
+    expect(body.hint).toContain('turn on the public publish permission');
+    nextError = null;
+  });
+
+  it('别的 403 码不吃这条 hint（E_FORBIDDEN 无 hint，照旧口径）', async () => {
+    const home = await hubHome();
+    nextError = { status: 403, body: { code: 'E_FORBIDDEN', error: 'no' } };
+    const r = await pop(home, ['set', 'liz/p', '--alias', 'bot']);
+    expect(r.code).toBe(3);
+    expect(json(r.stdout).error.code).toBe('E_FORBIDDEN');
+    expect(json(r.stdout).error.hint).toBeUndefined();
+    nextError = null;
   });
 });
 

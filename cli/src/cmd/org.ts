@@ -3,6 +3,7 @@ import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
 import { CliError, EXIT, UsageError, hubFailure } from '../cli/errors.js';
 import { membershipHint } from '../cli/hub-hints.js';
+import { parsePublishPermissions, publishKindsOf } from '../cli/permissions.js';
 import { hint, printJson } from '../cli/output.js';
 // 组织名／账号名的本地预检用 SDK 的名字规则（与 alias 命令同源：@arshdelight/pop-sdk/names）
 import { ACCOUNT_NAME_MAX, validateNameInput } from '@arshdelight/pop-sdk/names';
@@ -12,7 +13,7 @@ import { ACCOUNT_NAME_MAX, validateNameInput } from '@arshdelight/pop-sdk/names'
  * 组织治理里只有所有权转让与解散在 hub 只开网页会话（Bearer 一律 403
  * E_ORG_GOVERNANCE_COOKIE_ONLY）：transfer/dissolve 两个子命令**不调 hub**，本地直接报
  * E_WEB_ONLY，message/hint 与 details.web_url 带上组织的网页设置页地址；改名与改资料/
- * 可见性走 PATCH /api/v1/orgs/<org>（Bearer 带 org:manage 就能调，默认登录集里有）。
+ * 发布权限走 PATCH /api/v1/orgs/<org>（Bearer 带 org:manage 就能调，默认登录集里有）。
  * 读走 GET、写走统一出口 orgRequest（非 2xx 按 membershipHint 配专项 hint 抛 hubFailure）。
  * 输出契约（docs/output-contract.md）：hub 应答原样（hub 给数组的 members/list 类包成
  * { results }）；`--yes` 缺失是 E_USAGE（64，不发请求），文案说清后果并给重跑命令；
@@ -30,8 +31,8 @@ export interface OrgOpts {
   positional: string[];
   /** create：--bio */
   bio?: string;
-  /** set：--visibility（public｜private，发请求前映射成大写） */
-  visibility?: string;
+  /** set：--permissions（public/anonymous 的逗号列表或 none，见 parsePublishPermissions） */
+  permissions?: string;
   /** invite：--role（member｜admin，缺省 member） */
   role?: string;
   /** withdraw/remove/leave：--yes */
@@ -55,7 +56,7 @@ const USAGES: Record<OrgAction, string> = {
   transfer: 'org transfer <org>',
   dissolve: 'org dissolve <org>',
   rename: 'org rename <org> <new-name>',
-  set: 'org set <org> [--bio <text>] [--visibility public|private]',
+  set: 'org set <org> [--bio <text>] [--permissions public,anonymous|none]',
 };
 
 /** 治理两个子命令（只在网页做）的一句话；transfer 的所有权变动同一页 */
@@ -307,24 +308,27 @@ export async function runOrg(opts: OrgOpts): Promise<number> {
       return 0;
     }
     case 'set': {
-      // 改资料/可见性走 PATCH（org:manage）：两个选项至少给一个，--visibility 只认 public/private
+      // 改资料/发布权限走 PATCH（org:manage）：两个选项至少给一个；--permissions 的取值
+      // 校验在 parsePublishPermissions（非法 E_USAGE 64 不发请求），归一成两布尔整组替换
+      // （只有组织所有者能改——非所有者由 hub 的 403 E_ORG_OWNER_ONLY 分，hint 在表里）
       const org = takeOrg(opts.positional, usage);
-      if (opts.bio === undefined && opts.visibility === undefined) {
-        throw new UsageError('give at least one of --bio <text> or --visibility public|private — nothing to change', usage);
+      if (opts.bio === undefined && opts.permissions === undefined) {
+        throw new UsageError(
+          'give at least one of --bio <text> or --permissions public,anonymous|none — nothing to change',
+          usage,
+        );
       }
       const body: Record<string, unknown> = {};
       if (opts.bio !== undefined) body.bio = opts.bio; // "" 原样发送＝清空简介
-      if (opts.visibility !== undefined) {
-        if (opts.visibility !== 'public' && opts.visibility !== 'private') {
-          throw new UsageError('--visibility expects public or private', usage);
-        }
-        body.visibility = opts.visibility.toUpperCase();
-      }
+      if (opts.permissions !== undefined) body.permissions = parsePublishPermissions(opts.permissions, usage);
       printJson(await orgRequest(dataDir, 'PATCH', `/api/v1/orgs/${encodeURIComponent(org)}`, body));
-      if (body.visibility === 'PRIVATE') {
-        hint('the organization is now private — only members can see its page');
-      } else if (body.visibility === 'PUBLIC') {
-        hint('the organization is now public — anyone can see its page');
+      if (body.permissions !== undefined) {
+        const kinds = publishKindsOf(body.permissions as { public: boolean; anonymous: boolean });
+        hint(
+          kinds !== ''
+            ? `this organization now publishes: ${kinds}`
+            : 'this organization now publishes nothing — its content stays private',
+        );
       }
       return 0;
     }

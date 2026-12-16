@@ -81,7 +81,9 @@ export async function runFork(opts: ForkOpts): Promise<number> {
     if (e instanceof HubApiError) {
       const createdName = opts.name ?? parsed.name;
       const forkHint = forkHintOf(e, createdName, src) ?? orgLandingHint(e.code, org !== undefined);
-      if (forkHint !== null) {
+      // 两张表都没接的码（如发布闸的 E_PUBLISH_NOT_ALLOWED）：原样抛出，HubApiError 构造时
+      // 带上的动态 hint（体里的 subject/missing）不能在这里被换成一个空 hint 弄丢
+      if (forkHint !== null && forkHint !== undefined) {
         throw new CliError(e.code, e.message, e.exitCode, undefined, e.status, forkHint);
       }
       // 其余（含 404 E_INSTANCE_NOT_FOUND）原样抛出——hub 的口径是不透露「不存在」

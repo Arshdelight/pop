@@ -2,6 +2,7 @@ import { PracticeError } from '@arshdelight/pop-sdk';
 import { EXIT } from './exit.js';
 import { printJson } from './output.js';
 import { DEFAULT_LOGIN_SCOPES, KNOWN_SCOPES } from './scopes.js';
+import { publishPermissionHint } from './hub-hints.js';
 
 // 退出码表跟着错误体系走（各命令统一从这里拿）
 export { EXIT };
@@ -89,7 +90,8 @@ export function scopeHint(currentScope: string | null, missing: string[]): strin
  *  403 且 code 是 E_SCOPE、调用处没给 hint 时，按契约第三节用 scopeHint 生成（缺的范围从
  *  message 的 "Requires scope: X" 或 "Requires scope: X or Y" 里取）。调用处拿得到当前身份
  *  范围的（client.ts 的 grantedScopes(dataDir)）要传 currentScope——hint 里的重登命令才不会
- *  把人已有的范围弄丢。 */
+ *  把人已有的范围弄丢。发布闸（E_PUBLISH_NOT_ALLOWED，2026-12-16 发布权限）的动态 hint
+ *  也在这里统一带出（visibility / org / alias / collection / transfer 的失败都经此出口）。 */
 export async function hubFailure(
   reply: { status: number; json(): Promise<Record<string, unknown>> },
   hint?: string,
@@ -101,6 +103,7 @@ export async function hubFailure(
   const exit = reply.status === 401 ? EXIT.NOT_LOGGED_IN : reply.status === 403 ? EXIT.FORBIDDEN : EXIT.FAILED;
   const finalHint =
     hint ??
+    publishPermissionHint(body) ??
     (reply.status === 403 && code === 'E_SCOPE'
       ? scopeHint(currentScope ?? null, missingScopesOf(message))
       : undefined);

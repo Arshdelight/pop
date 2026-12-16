@@ -187,7 +187,7 @@ beforeAll(async () => {
       const changes: Row = {};
       if (typeof body.name === 'string') changes.name = { from: org, to: body.name };
       if ('bio' in body) changes.bio = true;
-      if (typeof body.visibility === 'string') changes.visibility = { from: 'PUBLIC', to: body.visibility };
+      if (body.permissions !== null && typeof body.permissions === 'object') changes.permissions = true;
       respond(res, 200, { ok: true, name: typeof body.name === 'string' ? body.name : org, changes });
       return;
     }
@@ -971,25 +971,48 @@ describe('org rename / set：PATCH 的请求体、本地预检与失败 hint（�
     expect(json(r.stdout)).toEqual({ ok: true, name: ORG, changes: { bio: true } });
   });
 
-  it('set --visibility private：映射成大写发送；stderr hint 写明只有成员可见', async () => {
+  it('set --permissions：大小写不敏感、去空白，归一成两布尔整组发送；stderr hint 列出允许的类', async () => {
     const home = await hubHome();
-    const r = await pop(home, ['org', 'set', ORG, '--visibility', 'private']);
+    const r = await pop(home, ['org', 'set', ORG, '--permissions', ' Public , ANONYMOUS ']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    expect(mock.orgPatches).toEqual([{ org: ORG, body: { visibility: 'PRIVATE' } }]);
-    expect(r.stderr).toContain('only members can see');
+    expect(mock.orgPatches).toEqual([{ org: ORG, body: { permissions: { public: true, anonymous: true } } }]);
+    expect(json(r.stdout)).toEqual({ ok: true, name: ORG, changes: { permissions: true } });
+    expect(r.stderr).toContain('this organization now publishes: public, anonymous');
   });
 
-  it('set 一个选项都不给 → 64 E_USAGE；--visibility 值不认 → 64——两笔都零请求', async () => {
+  it('set --permissions none：两位全关发送；hint 说只留私密', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['org', 'set', ORG, '--permissions', 'none']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(mock.orgPatches).toEqual([{ org: ORG, body: { permissions: { public: false, anonymous: false } } }]);
+    expect(r.stderr).toContain('this organization now publishes nothing — its content stays private');
+  });
+
+  it('set 一个选项都不给 → 64 E_USAGE；--permissions 值不认（private 已废/别的词/空串）→ 64——都零请求', async () => {
     const home = await hubHome();
     const none = await pop(home, ['org', 'set', ORG]);
     expect(none.code).toBe(64);
     expect(json(none.stdout).error.code).toBe('E_USAGE');
     expect(json(none.stdout).error.message).toContain('at least one of --bio');
 
-    const bad = await pop(home, ['org', 'set', ORG, '--visibility', 'hidden']);
-    expect(bad.code).toBe(64);
-    expect(json(bad.stdout).error.message).toContain('--visibility expects public or private');
+    for (const bad of ['private', 'hidden', '']) {
+      const r = await pop(home, ['org', 'set', ORG, '--permissions', bad]);
+      expect(r.code, bad).toBe(64);
+      expect(json(r.stdout).error.code).toBe('E_USAGE');
+      expect(json(r.stdout).error.message).toContain('--permissions expects');
+    }
     expect(mock.requests).toEqual([]);
+  });
+
+  it('非所有者改发布权限（hub 403 E_ORG_OWNER_ONLY）→ 退出 3，hint 指去找所有者或网页设置页', async () => {
+    const home = await hubHome();
+    mock.patchReply = { status: 403, body: { error: 'Forbidden', code: 'E_ORG_OWNER_ONLY' } };
+    const r = await pop(home, ['org', 'set', ORG, '--permissions', 'public']);
+    expect(r.code, `stdout=${r.stdout}`).toBe(3);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_ORG_OWNER_ONLY');
+    expect(body.hint).toContain("only the organization's owner");
+    expect(body.hint).toContain('?tab=settings');
   });
 
   it('rename：请求体 { name }；stdout 应答原样；stderr hint 带旧地址与新地址', async () => {

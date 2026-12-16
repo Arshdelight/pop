@@ -73,7 +73,7 @@ const ALIAS_OPTION = { alias: { type: 'string' as const } } as const;
 /** org 的选项袋：各子命令共用（分发器对整组并集解析） */
 const ORG_OPTIONS = {
   bio: { type: 'string' as const },
-  visibility: { type: 'string' as const },
+  permissions: { type: 'string' as const },
   role: { type: 'string' as const },
   yes: { type: 'boolean' as const },
 } as const;
@@ -92,7 +92,7 @@ function orgRun(action: Parameters<typeof runOrg>[0]['action']) {
       action,
       positional: args.positionals,
       bio: args.values.bio as string | undefined,
-      visibility: args.values.visibility as string | undefined,
+      permissions: args.values.permissions as string | undefined,
       role: args.values.role as string | undefined,
       yes: args.values.yes === true,
     });
@@ -399,7 +399,7 @@ export const hubCommands: CommandSpec[] = [
       '(`org invitations` → `org accept <id>`). Only transfer and dissolution',
       'are web-only: those two subcommands answer E_WEB_ONLY with the',
       "organization's page (<hub>/o/<org>?tab=settings); an API token cannot do",
-      'them. Rename and settings (profile, visibility) work from the CLI —',
+      'them. Rename and settings (profile, publish permissions) work from the CLI —',
       'PATCH /api/v1/orgs/<org> with the org:manage scope',
     ],
     subcommands: [
@@ -519,12 +519,13 @@ export const hubCommands: CommandSpec[] = [
       },
       {
         name: 'set',
-        usage: ['org set <org> [--bio <text>] [--visibility public|private]'],
-        summary: 'edit the profile / visibility (at least one of --bio / --visibility)',
+        usage: ['org set <org> [--bio <text>] [--permissions public,anonymous|none]'],
+        summary: 'edit the profile / publish permissions (at least one of --bio / --permissions)',
         options: ORG_OPTIONS,
         optionNotes: {
           bio: 'a short description shown on the organization page (up to 200 characters; "" clears it)',
-          visibility: 'public or private — private hides the organization from non-members',
+          permissions:
+            'what the organization may publish: a comma list of public (real-name), anonymous — or none for private content only; the whole set is replaced (owner only)',
         },
         run: orgRun('set'),
       },

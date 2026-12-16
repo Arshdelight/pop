@@ -13,6 +13,7 @@ function aliasRun(action: AliasAction) {
       dataDir: str(args.values['data-dir']),
       action,
       positional: args.positionals,
+      permissions: args.values.permissions as string | undefined,
     });
 }
 
@@ -168,13 +169,13 @@ export const accountCommands: CommandSpec[] = [
   },
   {
     name: 'alias',
-    usage: ['alias <list|create|rename|delete|use>'],
+    usage: ['alias <list|create|rename|set|delete|use>'],
     summary: 'manage the signing names (aliases) your account publishes content under',
     subcommands: [
       {
         name: 'list',
         usage: ['alias list'],
-        summary: 'your aliases, with per-alias content counts',
+        summary: 'your aliases, with publish permissions and per-alias content counts',
         run: aliasRun('list'),
       },
       {
@@ -190,6 +191,18 @@ export const accountCommands: CommandSpec[] = [
         summary: 'rename an alias; old addresses keep resolving (they redirect to the new name)',
         positionals: { min: 2, max: 2 },
         run: aliasRun('rename'),
+      },
+      {
+        name: 'set',
+        usage: ['alias set <name> --permissions <comma-list|none>'],
+        summary: 'change what the alias may publish — its content keeps its current state either way',
+        options: { permissions: { type: 'string' as const } },
+        optionNotes: {
+          permissions:
+            'what the alias may publish: a comma list of public (real-name), anonymous — or none for private content only; the whole set is replaced',
+        },
+        positionals: { min: 1, max: 1 },
+        run: aliasRun('set'),
       },
       {
         name: 'delete',

@@ -231,8 +231,9 @@ function writeErrorHint(status: number, body: Record<string, unknown>, ctx: Writ
     }
     default:
       // 带 --org 的创建请求：组织语境的失败码给专项 hint（E_ORG_NOT_FOUND / E_FORBIDDEN /
-      // E_ORG_ALIAS_UNSUPPORTED / E_ORG_ANONYMOUS_UNSUPPORTED；E_SCHEMA＝老 hub 拒收 org 键，
-      // 按“不支持组织”提示）。不带 org 维持原状（null，交给 hubFailure 的通用口径）
+      // E_ORG_ALIAS_UNSUPPORTED；E_SCHEMA＝老 hub 拒收 org 键，按“不支持组织”提示）。
+      // 不带 org 维持原状（null，交给 hubFailure 的通用口径——发布闸 E_PUBLISH_NOT_ALLOWED
+      // 的动态 hint 由 hubFailure 统一带出）
       return ctx.org !== undefined ? orgLandingHint(code || null, true) ?? null : null;
   }
 }

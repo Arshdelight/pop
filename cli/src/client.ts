@@ -11,7 +11,7 @@ import { refreshAccessToken } from './oauth.js';
 import { fetchUrl, type FetchUrlResult } from './net.js';
 import { NotLoggedInError, resolveIdentity, type ResolvedIdentity } from './cli/identity.js';
 import { CliError, hubErrorMessage, hubFailure, missingScopesOf, scopeHint } from './cli/errors.js';
-import { ALIAS_FAILURES } from './cli/hub-hints.js';
+import { ALIAS_FAILURES, publishPermissionHint } from './cli/hub-hints.js';
 import { hint } from './cli/output.js';
 import { EXIT } from './cli/exit.js';
 import type { Signing } from './signature.js';
@@ -834,6 +834,9 @@ export class HubApiError extends CliError {
     code: string | null,
     message: string,
     currentScope?: string | null,
+    // 写路径在抛出点手里有应答体时，把发布闸的动态 hint（publishPermissionHint）传进来——
+    // 体里的 subject/missing 不进 message，构造器自己生成不了
+    hint?: string,
   ) {
     // code 归一后交给基类（继承的 .code 即生效码：应答没给 → E_HUB_ERROR）
     super(
@@ -842,7 +845,8 @@ export class HubApiError extends CliError {
       status === 401 ? EXIT.NOT_LOGGED_IN : status === 403 ? EXIT.FORBIDDEN : EXIT.FAILED,
       undefined,
       status,
-      status === 403 && code === 'E_SCOPE' ? scopeHint(currentScope ?? null, missingScopesOf(message)) : undefined,
+      hint ??
+        (status === 403 && code === 'E_SCOPE' ? scopeHint(currentScope ?? null, missingScopesOf(message)) : undefined),
     );
   }
 }
@@ -967,7 +971,14 @@ export async function patchInstanceMetadata(
       ? await authedFetchSigned(dataDir, signing, send)
       : await send();
   const body = (await res.json().catch(() => ({})) as Record<string, unknown>);
-  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body), grantedScopes(dataDir));
+  if (!res.ok)
+    throw new HubApiError(
+      res.status,
+      text(body.code),
+      hubErrorMessage(res.status, body),
+      grantedScopes(dataDir),
+      publishPermissionHint(body), // 改署名等写请求撞发布闸（E_PUBLISH_NOT_ALLOWED）时带上 subject/missing 的 hint
+    );
   return body;
 }
 
@@ -1013,7 +1024,14 @@ export async function forkInstanceOnHub(
       ? await authedFetchSigned(dataDir, signing, send)
       : await send();
   const resBody = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) throw new HubApiError(res.status, text(resBody.code), hubErrorMessage(res.status, resBody), grantedScopes(dataDir));
+  if (!res.ok)
+    throw new HubApiError(
+      res.status,
+      text(resBody.code),
+      hubErrorMessage(res.status, resBody),
+      grantedScopes(dataDir),
+      publishPermissionHint(resBody), // fork 落点撞发布闸（E_PUBLISH_NOT_ALLOWED）时带上 subject/missing 的 hint
+    );
   return resBody as unknown as ForkResult;
 }
 

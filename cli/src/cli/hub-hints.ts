@@ -25,12 +25,11 @@ export const HUB_HINTS: Record<string, string> = {
  * 不进通用表）。
  */
 const ORG_HINTS: Record<string, string> = {
+  // 组织没有私密态了（2026-12-16 发布权限）：不存在就是名字不对，不再有“私密组织的非成员”这一支
   E_ORG_NOT_FOUND:
-    'the organization does not exist, or it is private and you are not a member — check the name, or ask an owner or admin of the organization to add you',
+    'the organization does not exist — check the name, or ask an owner or admin of the organization to add you',
   E_ORG_ALIAS_UNSUPPORTED:
     'content in an organization carries no alias signature — drop the alias (or clear PRACTI_ALIAS / the `practi alias use` record) and retry',
-  E_ORG_ANONYMOUS_UNSUPPORTED:
-    'content in an organization cannot go anonymous — make it private or public instead',
 };
 
 /** 建到组织的 403（公开组织的非成员）：只有组织成员能往里建内容。常量单独导出——
@@ -92,6 +91,8 @@ const MEMBERSHIP_HINTS: Record<string, string> = {
   E_ORG_RENAME_CONFLICT:
     'The organization was renamed by someone else at the same moment — run `practi org show <org>` and retry with the current name.',
   E_CONTENT_REJECTED: 'The text did not pass content review — rephrase and retry.',
+  E_ORG_OWNER_ONLY:
+    'only the organization\'s owner can change its publish permissions — ask the owner to make the change, or use the organization\'s settings page on the hub (/o/<org>?tab=settings)',
 };
 
 /** org／collaborator／transfer 的失败码 → hint；⑦a 的落点表（E_ORG_NOT_FOUND 等）一并取到。
@@ -161,3 +162,33 @@ export const ALIAS_FAILURES: Record<string, { reason: string; hint?: string }> =
     hint: 'run the command again; if it keeps failing, the hub is having trouble',
   },
 };
+
+/**
+ * 发布闸的动态 hint（2026-12-16 发布权限）：主体（别名／组织）缺对应的发布权限时，hub 对
+ * 公开／匿名的发布回 403 E_PUBLISH_NOT_ALLOWED，响应体顶层带 subject（{ kind, name }）与
+ * missing（"public" | "anonymous"）。按 missing 分两支给下一步（换目标状态，或让主体的
+ * 所有者把那一位权限打开），点名 subject.name；别的码（或体里缺这两样）返回 undefined，
+ * 交给调用处既有的口径。
+ * 挂在两处统一出口，不按命令各写一份：hubFailure（cli/errors.ts，visibility / org /
+ * alias / collection / transfer 都经它）与 client.ts 的 patchInstanceMetadata、
+ * forkInstanceOnHub（set、fork 直接抛 HubApiError，构造时带上）。
+ */
+export function publishPermissionHint(body: Record<string, unknown>): string | undefined {
+  if (body.code !== 'E_PUBLISH_NOT_ALLOWED') return undefined;
+  const subject =
+    typeof body.subject === 'object' && body.subject !== null
+      ? (body.subject as Record<string, unknown>)
+      : undefined;
+  const name = typeof subject?.name === 'string' && subject.name !== '' ? subject.name : null;
+  const what =
+    name !== null
+      ? `'${name}'${subject?.kind === 'org' ? ' (an organization)' : ''}`
+      : 'that subject';
+  if (body.missing === 'public') {
+    return `${what} is not allowed to publish publicly — publish the content as private or anonymous instead, or ask the owner of ${what} to turn on the public publish permission`;
+  }
+  if (body.missing === 'anonymous') {
+    return `${what} is not allowed to publish anonymously — publish the content as private or public instead, or ask the owner of ${what} to turn on the anonymous publish permission`;
+  }
+  return undefined;
+}
