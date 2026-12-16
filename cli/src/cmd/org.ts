@@ -9,9 +9,10 @@ import { ACCOUNT_NAME_MAX, validateNameInput } from '@arshdelight/pop-sdk/names'
 
 /**
  * practi org：组织（2026-12-16 组织席位）的命令行面——成员名册、邀请与组织的实践。
- * 组织治理（转让所有权、改名、改资料、解散）在 hub 只开网页会话（Bearer 一律 403
- * E_ORG_GOVERNANCE_COOKIE_ONLY）：transfer/dissolve/rename/set 四个子命令**不调 hub**，
- * 本地直接报 E_WEB_ONLY，message/hint 与 details.web_url 带上组织的网页设置页地址。
+ * 组织治理里只有所有权转让与解散在 hub 只开网页会话（Bearer 一律 403
+ * E_ORG_GOVERNANCE_COOKIE_ONLY）：transfer/dissolve 两个子命令**不调 hub**，本地直接报
+ * E_WEB_ONLY，message/hint 与 details.web_url 带上组织的网页设置页地址；改名与改资料/
+ * 可见性走 PATCH /api/v1/orgs/<org>（Bearer 带 org:manage 就能调，默认登录集里有）。
  * 读走 GET、写走统一出口 orgRequest（非 2xx 按 membershipHint 配专项 hint 抛 hubFailure）。
  * 输出契约（docs/output-contract.md）：hub 应答原样（hub 给数组的 members/list 类包成
  * { results }）；`--yes` 缺失是 E_USAGE（64，不发请求），文案说清后果并给重跑命令；
@@ -29,6 +30,8 @@ export interface OrgOpts {
   positional: string[];
   /** create：--bio */
   bio?: string;
+  /** set：--visibility（public｜private，发请求前映射成大写） */
+  visibility?: string;
   /** invite：--role（member｜admin，缺省 member） */
   role?: string;
   /** withdraw/remove/leave：--yes */
@@ -51,16 +54,14 @@ const USAGES: Record<OrgAction, string> = {
   reject: 'org reject <id>',
   transfer: 'org transfer <org>',
   dissolve: 'org dissolve <org>',
-  rename: 'org rename <org> [<new-name>]',
-  set: 'org set <org>',
+  rename: 'org rename <org> <new-name>',
+  set: 'org set <org> [--bio <text>] [--visibility public|private]',
 };
 
-/** 治理四个子命令（只在网页做）的一句话；transfer/rename 的所有权变动同一页 */
+/** 治理两个子命令（只在网页做）的一句话；transfer 的所有权变动同一页 */
 const WEB_ONLY_PHRASES: Partial<Record<OrgAction, string>> = {
   transfer: 'organization transfer is web-only',
   dissolve: 'organization dissolution is web-only',
-  rename: 'organization rename is web-only',
-  set: 'organization settings (profile, visibility) are web-only',
 };
 
 /** 组织名／账号名发请求前的本地预检（SDK names，1-20 码点）：不合规 → E_USAGE 64 不发请求；
@@ -121,8 +122,8 @@ async function orgRequest(
   return resBody;
 }
 
-/** 治理四子命令的统一出口：不调 hub，直接报 E_WEB_ONLY——message/hint 带组织的网页设置页
- *  （hub 的 API 与网页同源），details 给 { web_url } 让 agent 能直接打开 */
+/** 治理两子命令（transfer/dissolve）的统一出口：不调 hub，直接报 E_WEB_ONLY——message/hint
+ *  带组织的网页设置页（hub 的 API 与网页同源），details 给 { web_url } 让 agent 能直接打开 */
 function webOnlyError(phrase: string, org: string): CliError {
   const webUrl = `${hubUrl()}/o/${encodeURIComponent(org)}?tab=settings`;
   const message = `${phrase} — open ${webUrl} in a browser (an API token cannot do it)`;
@@ -145,7 +146,7 @@ export async function runOrg(opts: OrgOpts): Promise<number> {
   const action = opts.action;
   const usage = USAGES[action];
 
-  // 治理四个子命令：不调 hub（连 hub 也是 403 E_ORG_GOVERNANCE_COOKIE_ONLY），本地直接指网页
+  // 治理两个子命令：不调 hub（连 hub 也是 403 E_ORG_GOVERNANCE_COOKIE_ONLY），本地直接指网页
   const webOnlyPhrase = WEB_ONLY_PHRASES[action];
   if (webOnlyPhrase !== undefined) {
     const org = opts.positional[0];
@@ -291,8 +292,44 @@ export async function runOrg(opts: OrgOpts): Promise<number> {
       printJson(await orgRequest(dataDir, 'POST', `/api/v1/orgs/invitations/${encodeURIComponent(id)}/${action}`));
       return 0;
     }
+    case 'rename': {
+      // 改名走 PATCH（org:manage）：新名先过本地预检，与旧名归一后相同就不发请求
+      if (opts.positional.length < 2 || opts.positional[1] === '') {
+        throw new UsageError('rename takes the organization and the new name', usage);
+      }
+      const org = takeOrg(opts.positional, usage);
+      const name = checkName(opts.positional[1]!, 'organization', usage);
+      if (name === org) {
+        throw new UsageError(`"${name}" is already the organization's name — nothing to rename`, usage);
+      }
+      printJson(await orgRequest(dataDir, 'PATCH', `/api/v1/orgs/${encodeURIComponent(org)}`, { name }));
+      hint(`the old address /o/${org} now redirects to /o/${name}`);
+      return 0;
+    }
+    case 'set': {
+      // 改资料/可见性走 PATCH（org:manage）：两个选项至少给一个，--visibility 只认 public/private
+      const org = takeOrg(opts.positional, usage);
+      if (opts.bio === undefined && opts.visibility === undefined) {
+        throw new UsageError('give at least one of --bio <text> or --visibility public|private — nothing to change', usage);
+      }
+      const body: Record<string, unknown> = {};
+      if (opts.bio !== undefined) body.bio = opts.bio; // "" 原样发送＝清空简介
+      if (opts.visibility !== undefined) {
+        if (opts.visibility !== 'public' && opts.visibility !== 'private') {
+          throw new UsageError('--visibility expects public or private', usage);
+        }
+        body.visibility = opts.visibility.toUpperCase();
+      }
+      printJson(await orgRequest(dataDir, 'PATCH', `/api/v1/orgs/${encodeURIComponent(org)}`, body));
+      if (body.visibility === 'PRIVATE') {
+        hint('the organization is now private — only members can see its page');
+      } else if (body.visibility === 'PUBLIC') {
+        hint('the organization is now public — anyone can see its page');
+      }
+      return 0;
+    }
     default: {
-      // 治理四个子命令（transfer/dissolve/rename/set）在进 switch 之前已拦下；类型收口的兜底
+      // 治理两个子命令（transfer/dissolve）在进 switch 之前已拦下；类型收口的兜底
       throw new CliError('E_INTERNAL', `org ${action} is not implemented`, EXIT.FAILED);
     }
   }

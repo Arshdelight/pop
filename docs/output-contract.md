@@ -53,7 +53,7 @@
 | SDK 的 code | 1 | SDK 抛的 `PracticeError`（`E_NOT_FOUND`、`E_PARSE`、`E_SCHEMA`、`E_JSON`、`E_MISSING` …），`code` 原样，`hint` 取它的 `hint` |
 | `E_CLONE_INCOMPLETE` | 1 | `clone` 有修订拉不下来；`details` 逐条列拉不下来的哈希与原因 |
 | `E_LOCAL` | 1 | 本地状态不满足、又没有更具体的码（比如“已经在那个位置”） |
-| `E_WEB_ONLY` | 1 | 只开网页会话的动作（`org transfer`／`dissolve`／`rename`／`set`）：**不调 hub**，本地直接报——`message`/`hint` 带组织设置页地址（`<hub>/o/<org>?tab=settings`），`details` 是 `[{ code, message, web_url }]` |
+| `E_WEB_ONLY` | 1 | 只开网页会话的动作（`org transfer`／`dissolve`）：**不调 hub**，本地直接报——`message`/`hint` 带组织设置页地址（`<hub>/o/<org>?tab=settings`），`details` 是 `[{ code, message, web_url }]` |
 | `E_INTERNAL` | 1 | 其它没预料到的异常（堆栈打到 stderr） |
 | `E_LOGIN_ME_FAILED`、`E_IDENTITY_HUB_MISMATCH` | 1、2 | 登录后读不到账号名；身份文件签发的 hub 与这次要连的不一致 |
 
@@ -82,7 +82,7 @@ this credential has no practice:delete — sign in again with:
 
 ### 组织与协作命令的失败码 hint（2026-12-16 ⑦b）
 
-`org`／`collaborator`／`transfer` 被 hub 拒绝时的失败码各配专项 hint（一种原因一个码、理由写具体；表在 `cli/src/cli/hub-hints.ts` 的 `MEMBERSHIP_HINTS`，经 `membershipHint` 取用——⑦a 落点表的 `E_ORG_NOT_FOUND` 等一并取到，不重复）：`E_ACCOUNT_NOT_FOUND`、`E_ORG_MEMBER_EXISTS`、`E_ORG_MEMBER_NOT_FOUND`、`E_ORG_MEMBER_QUOTA`、`E_ORG_JOIN_QUOTA`、`E_ORG_CREATE_QUOTA`、`E_LAST_OWNER`、`E_INVITATION_NOT_FOUND`、`E_INVITATION_STATE`、`E_COLLABORATOR_REDUNDANT`、`E_COLLABORATOR_QUOTA`、`E_COLLABORATOR_ANONYMOUS_UNSUPPORTED`、`E_COLLABORATOR_NOT_FOUND`、`E_CONFIRM_MISMATCH`、`E_INSTANCE_ALREADY_IN_ORG`、`E_ORG_GOVERNANCE_COOKIE_ONLY`、`E_FORBIDDEN`、`E_DUPLICATE`、`E_NAME_REJECTED`、`E_ORG_PROTECTED`。`E_SCOPE` 不进表——重登命令由 hubFailure 的既有口径按凭据现有的范围自动生成。
+`org`／`collaborator`／`transfer` 被 hub 拒绝时的失败码各配专项 hint（一种原因一个码、理由写具体；表在 `cli/src/cli/hub-hints.ts` 的 `MEMBERSHIP_HINTS`，经 `membershipHint` 取用——⑦a 落点表的 `E_ORG_NOT_FOUND` 等一并取到，不重复）：`E_ACCOUNT_NOT_FOUND`、`E_ORG_MEMBER_EXISTS`、`E_ORG_MEMBER_NOT_FOUND`、`E_ORG_MEMBER_QUOTA`、`E_ORG_JOIN_QUOTA`、`E_ORG_CREATE_QUOTA`、`E_LAST_OWNER`、`E_INVITATION_NOT_FOUND`、`E_INVITATION_STATE`、`E_COLLABORATOR_REDUNDANT`、`E_COLLABORATOR_QUOTA`、`E_COLLABORATOR_ANONYMOUS_UNSUPPORTED`、`E_COLLABORATOR_NOT_FOUND`、`E_CONFIRM_MISMATCH`、`E_INSTANCE_ALREADY_IN_ORG`、`E_ORG_GOVERNANCE_COOKIE_ONLY`、`E_FORBIDDEN`、`E_DUPLICATE`、`E_NAME_REJECTED`、`E_ORG_PROTECTED`、`E_ORG_NAME_SAME`、`E_ORG_RENAME_LIMIT`、`E_ORG_RENAME_CONFLICT`、`E_CONTENT_REJECTED`（2026-12-16 ⑦c 补：`org rename`／`org set` 真调 hub 后的四个码）。`E_SCOPE` 不进表——重登命令由 hubFailure 的既有口径按凭据现有的范围自动生成。
 
 ### `--alias` 查无就建（2026-12-12）
 
@@ -172,7 +172,9 @@ this credential has no practice:delete — sign in again with:
 | `org withdraw <org> <id> --yes` / `org role <org> <account> <member\|admin>` / `org remove <org> <account> --yes` / `org leave <org> --yes` | hub 应答原样。`--yes` 缺失、role 取值不合法、账号名不合规 → `E_USAGE`、退出 64、不发请求（`--yes` 的 message 说清后果、usage 给重跑命令）；组织名与账号名发请求前先过本地名字预检。路径的 `<org>`／`<account>`／`<id>` 段逐段 encodeURIComponent |
 | `org invitations [<org>]` | hub 应答原样（`{ results: [...] }`）。不带参数＝发给本人的待处理邀请（GET /api/v1/orgs/invitations）；带 `<org>`＝本组织发出的待接受邀请（owner/admin 可读） |
 | `org accept <id>` / `org reject <id>` | hub 应答原样（POST /api/v1/orgs/invitations/`<id>`/accept\|reject） |
-| `org transfer <org>` / `org dissolve <org>` / `org rename <org> [<new-name>]` / `org set <org>` | **不调 hub**（连 hub 也是 403 `E_ORG_GOVERNANCE_COOKIE_ONLY`），本地 `E_WEB_ONLY`、退出 1：`message`/`hint` 是 `organization transfer is web-only — open <hub>/o/<org>?tab=settings in a browser (an API token cannot do it)`（四个子命令各按动作措辞），`details` 是 `[{ code: "E_WEB_ONLY", message, web_url: "<hub>/o/<org>?tab=settings" }]` |
+| `org transfer <org>` / `org dissolve <org>` | **不调 hub**（连 hub 也是 403 `E_ORG_GOVERNANCE_COOKIE_ONLY`），本地 `E_WEB_ONLY`、退出 1：`message`/`hint` 是 `organization transfer is web-only — open <hub>/o/<org>?tab=settings in a browser (an API token cannot do it)`（两个子命令各按动作措辞），`details` 是 `[{ code: "E_WEB_ONLY", message, web_url: "<hub>/o/<org>?tab=settings" }]` |
+| `org rename <org> <new-name>` | hub 应答原样（200：`{ ok: true, name: "<现用名>", changes: { name: { from, to } } }`）；stderr 一行 `the old address /o/<旧名> now redirects to /o/<新名>`。请求 `PATCH /api/v1/orgs/<org>`（org:manage），体 `{ name }`。新名先过本地名字预检（不合规 → `E_USAGE`、退出 64、不发请求）；与旧名归一后相同 → `E_USAGE`、退出 64、不发请求（名字没变）。经旧名调用也可以（hub 解析旧名，应答的 `name` 是现名）。失败原码透传带专项 hint：撞名 409 `E_DUPLICATE`、机审没过 `E_NAME_REJECTED`、保留名 `E_ORG_PROTECTED`、当日次数用完 429 `E_ORG_RENAME_LIMIT`、并发改名 409 `E_ORG_RENAME_CONFLICT`、新旧同名 400 `E_ORG_NAME_SAME` |
+| `org set <org> [--bio <text>] [--visibility public\|private]` | hub 应答原样（200：`{ ok: true, name, changes }`，改了哪个键 `changes` 里就有：`bio: true`／`visibility: { from, to }`）。请求 `PATCH /api/v1/orgs/<org>`（org:manage），体只带给了的字段；`--visibility` 映射成 `"PUBLIC"`/`"PRIVATE"` 发送，`--bio ""` 原样发送＝清空简介（≤200 字）。两个选项至少给一个（都不给 → `E_USAGE`、退出 64、不发请求）；`--visibility` 不是 public/private → `E_USAGE`、退出 64、不发请求。改了可见性时 stderr 一行写明新状态：`the organization is now private — only members can see its page`（public 同款措辞）。失败原码透传带专项 hint：简介机审没过 400 `E_CONTENT_REJECTED`、member 对公开组织改资料 403 `E_FORBIDDEN`（私密组织的非成员一律 404 `E_ORG_NOT_FOUND`） |
 | `collaborator list <owner>/<name>` | `{ results: [...] }`——hub 给的协作者数组包一层 |
 | `collaborator invite <owner>/<name> <account> [--role viewer\|editor]` | hub 应答原样；stderr 一行提示“对方需自行接受”——`practi collaborator invitations` → `practi collaborator accept <id>`。缺省 viewer；`--role` 不是 viewer/editor、账号名不合规 → `E_USAGE`、退出 64、不发请求 |
 | `collaborator role <owner>/<name> <account> <viewer\|editor>` / `collaborator remove <owner>/<name> <account> --yes` | hub 应答原样。role 取值不合法、账号名不合规、remove 缺 `--yes` → `E_USAGE`、退出 64、不发请求 |

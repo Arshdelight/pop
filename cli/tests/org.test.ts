@@ -51,6 +51,10 @@ interface MockState {
   orgCreates: Row[];
   /** POST /api/v1/orgs/<org>/invitations（org invite）的请求体（按序） */
   orgInvites: Row[];
+  /** PATCH /api/v1/orgs/<org>（org rename/set）的路径与请求体（按序） */
+  orgPatches: { org: string; body: Row }[];
+  /** PATCH org 的姿态：null＝默认 200 { ok, name, changes }；否则回指定的状态码与应答体 */
+  patchReply: { status: number; body: Row } | null;
 }
 
 let server: http.Server;
@@ -86,6 +90,8 @@ function resetHub(): void {
     memberships: null,
     orgCreates: [],
     orgInvites: [],
+    orgPatches: [],
+    patchReply: null,
   };
 }
 
@@ -168,6 +174,21 @@ beforeAll(async () => {
     const orgInfo = /^\/api\/v1\/orgs\/(?!invitations$)([^/]+)$/.exec(p);
     if (orgInfo && req.method === 'GET') {
       respond(res, 200, { name: decodeURIComponent(orgInfo[1]!), bio: null, visibility: 'PRIVATE', my_role: 'owner', transfer_pending: false, transfer_invites_me: false, created_at: '2026-12-16T00:00:00.000Z', updated_at: '2026-12-16T00:00:00.000Z' });
+      return;
+    }
+    if (orgInfo && req.method === 'PATCH') {
+      // org rename / set（⑦c）：记下请求体；默认回 200 与一份合理的应答，patchReply 可指定别的姿态
+      const org = decodeURIComponent(orgInfo[1]!);
+      mock.orgPatches.push({ org, body });
+      if (mock.patchReply !== null) {
+        respond(res, mock.patchReply.status, mock.patchReply.body);
+        return;
+      }
+      const changes: Row = {};
+      if (typeof body.name === 'string') changes.name = { from: org, to: body.name };
+      if ('bio' in body) changes.bio = true;
+      if (typeof body.visibility === 'string') changes.visibility = { from: 'PUBLIC', to: body.visibility };
+      respond(res, 200, { ok: true, name: typeof body.name === 'string' ? body.name : org, changes });
       return;
     }
     if (p === '/api/v1/orgs' && req.method === 'POST') {
@@ -914,13 +935,11 @@ describe('org 命令组', () => {
     ]);
   });
 
-  it('治理四个子命令 → E_WEB_ONLY：message/details 带组织设置页地址，零请求', async () => {
+  it('治理两个子命令（transfer/dissolve）→ E_WEB_ONLY：message/details 带组织设置页地址，零请求', async () => {
     const home = await hubHome();
     for (const args of [
       ['org', 'transfer', ORG],
       ['org', 'dissolve', ORG],
-      ['org', 'rename', ORG, 'acme-2'],
-      ['org', 'set', ORG],
     ]) {
       const r = await pop(home, args);
       expect(r.code, `${args.join(' ')}: stdout=${r.stdout}`).toBe(1);
@@ -931,5 +950,90 @@ describe('org 命令组', () => {
       expect(body.details).toEqual([{ code: 'E_WEB_ONLY', message: body.message, web_url: `${baseUrl}/o/${ORG}?tab=settings` }]);
     }
     expect(mock.requests).toEqual([]);
+  });
+
+  it('rename / set：PATCH /api/v1/orgs/<org>（org:manage），不再回 E_WEB_ONLY', async () => {
+    const home = await hubHome();
+    const renamed = await pop(home, ['org', 'rename', ORG, 'acme-2']);
+    expect(renamed.code, `stdout=${renamed.stdout} stderr=${renamed.stderr}`).toBe(0);
+    const patched = await pop(home, ['org', 'set', ORG, '--bio', 'x']);
+    expect(patched.code, `stdout=${patched.stdout} stderr=${patched.stderr}`).toBe(0);
+    expect(mock.orgPatches.map((q) => `${q.org}: ${JSON.stringify(q.body)}`)).toEqual([`${ORG}: {"name":"acme-2"}`, `${ORG}: {"bio":"x"}`]);
+  });
+});
+
+describe('org rename / set：PATCH 的请求体、本地预检与失败 hint（⑦c）', () => {
+  it('set --bio：请求体恰为 { bio }；stdout 应答原样', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['org', 'set', ORG, '--bio', '一起做茶的']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(mock.orgPatches).toEqual([{ org: ORG, body: { bio: '一起做茶的' } }]);
+    expect(json(r.stdout)).toEqual({ ok: true, name: ORG, changes: { bio: true } });
+  });
+
+  it('set --visibility private：映射成大写发送；stderr hint 写明只有成员可见', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['org', 'set', ORG, '--visibility', 'private']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(mock.orgPatches).toEqual([{ org: ORG, body: { visibility: 'PRIVATE' } }]);
+    expect(r.stderr).toContain('only members can see');
+  });
+
+  it('set 一个选项都不给 → 64 E_USAGE；--visibility 值不认 → 64——两笔都零请求', async () => {
+    const home = await hubHome();
+    const none = await pop(home, ['org', 'set', ORG]);
+    expect(none.code).toBe(64);
+    expect(json(none.stdout).error.code).toBe('E_USAGE');
+    expect(json(none.stdout).error.message).toContain('at least one of --bio');
+
+    const bad = await pop(home, ['org', 'set', ORG, '--visibility', 'hidden']);
+    expect(bad.code).toBe(64);
+    expect(json(bad.stdout).error.message).toContain('--visibility expects public or private');
+    expect(mock.requests).toEqual([]);
+  });
+
+  it('rename：请求体 { name }；stdout 应答原样；stderr hint 带旧地址与新地址', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['org', 'rename', ORG, 'tea-lab']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(mock.orgPatches).toEqual([{ org: ORG, body: { name: 'tea-lab' } }]);
+    expect(json(r.stdout)).toEqual({ ok: true, name: 'tea-lab', changes: { name: { from: ORG, to: 'tea-lab' } } });
+    expect(r.stderr).toContain(`the old address /o/${ORG} now redirects to /o/tea-lab`);
+  });
+
+  it('rename 新旧同名（归一后）→ 64，零请求', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['org', 'rename', ORG, ORG]);
+    expect(r.code).toBe(64);
+    expect(json(r.stdout).error.message).toContain("already the organization's name");
+    expect(mock.requests).toEqual([]);
+  });
+
+  it('rename 新名本地预检不过 → 64，零请求', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['org', 'rename', ORG, 'bad name!']);
+    expect(r.code).toBe(64);
+    expect(json(r.stdout).error.message).toContain('is not a valid organization name');
+    expect(mock.requests).toEqual([]);
+  });
+
+  it('改名撞名（hub 409 E_DUPLICATE）→ 退出 1，hint 含 already taken', async () => {
+    const home = await hubHome();
+    mock.patchReply = { status: 409, body: { error: 'Duplicate', code: 'E_DUPLICATE' } };
+    const r = await pop(home, ['org', 'rename', ORG, 'tea-lab']);
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_DUPLICATE');
+    expect(body.hint).toContain('already taken');
+  });
+
+  it('member 改资料被拒（hub 403 E_FORBIDDEN）→ 退出 3，hint 提到 owner 与 admin', async () => {
+    const home = await hubHome();
+    mock.patchReply = { status: 403, body: { error: 'Forbidden', code: 'E_FORBIDDEN' } };
+    const r = await pop(home, ['org', 'set', ORG, '--bio', 'nope']);
+    expect(r.code, `stdout=${r.stdout}`).toBe(3); // 403 → FORBIDDEN（退出码表既有口径，非 1）
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_FORBIDDEN');
+    expect(body.hint).toContain('owners and admins');
   });
 });

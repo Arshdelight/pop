@@ -73,6 +73,7 @@ const ALIAS_OPTION = { alias: { type: 'string' as const } } as const;
 /** org 的选项袋：各子命令共用（分发器对整组并集解析） */
 const ORG_OPTIONS = {
   bio: { type: 'string' as const },
+  visibility: { type: 'string' as const },
   role: { type: 'string' as const },
   yes: { type: 'boolean' as const },
 } as const;
@@ -91,6 +92,7 @@ function orgRun(action: Parameters<typeof runOrg>[0]['action']) {
       action,
       positional: args.positionals,
       bio: args.values.bio as string | undefined,
+      visibility: args.values.visibility as string | undefined,
       role: args.values.role as string | undefined,
       yes: args.values.yes === true,
     });
@@ -394,10 +396,11 @@ export const hubCommands: CommandSpec[] = [
     summary: 'organizations: membership, invites and their practices',
     notes: [
       'members are owner / admin / member; invites are accepted by the invitee',
-      '(`org invitations` → `org accept <id>`). Organization governance —',
-      'transfer, dissolution, rename, settings (profile, visibility) — is',
-      'web-only: those four subcommands answer E_WEB_ONLY with the organization',
-      'page (<hub>/o/<org>?tab=settings); an API token cannot do them',
+      '(`org invitations` → `org accept <id>`). Only transfer and dissolution',
+      'are web-only: those two subcommands answer E_WEB_ONLY with the',
+      "organization's page (<hub>/o/<org>?tab=settings); an API token cannot do",
+      'them. Rename and settings (profile, visibility) work from the CLI —',
+      'PATCH /api/v1/orgs/<org> with the org:manage scope',
     ],
     subcommands: [
       {
@@ -509,16 +512,20 @@ export const hubCommands: CommandSpec[] = [
       },
       {
         name: 'rename',
-        usage: ['org rename <org> [<new-name>]'],
-        summary: 'WEB-ONLY — rename the organization',
+        usage: ['org rename <org> <new-name>'],
+        summary: 'rename the organization — the old /o/<name> address 307-redirects to the new one',
         options: ORG_OPTIONS,
         run: orgRun('rename'),
       },
       {
         name: 'set',
-        usage: ['org set <org>'],
-        summary: 'WEB-ONLY — edit the profile / visibility',
+        usage: ['org set <org> [--bio <text>] [--visibility public|private]'],
+        summary: 'edit the profile / visibility (at least one of --bio / --visibility)',
         options: ORG_OPTIONS,
+        optionNotes: {
+          bio: 'a short description shown on the organization page (up to 200 characters; "" clears it)',
+          visibility: 'public or private — private hides the organization from non-members',
+        },
         run: orgRun('set'),
       },
     ],

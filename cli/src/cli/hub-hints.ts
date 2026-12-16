@@ -87,6 +87,11 @@ const MEMBERSHIP_HINTS: Record<string, string> = {
     'the name did not pass content review — try another one',
   E_ORG_PROTECTED:
     'that name is reserved on the hub and cannot be used for an organization — pick a different one',
+  E_ORG_NAME_SAME: 'That is already the organization\'s name — nothing to rename.',
+  E_ORG_RENAME_LIMIT: 'The daily rename limit for this organization is reached — try again tomorrow.',
+  E_ORG_RENAME_CONFLICT:
+    'The organization was renamed by someone else at the same moment — run `practi org show <org>` and retry with the current name.',
+  E_CONTENT_REJECTED: 'The text did not pass content review — rephrase and retry.',
 };
 
 /** org／collaborator／transfer 的失败码 → hint；⑦a 的落点表（E_ORG_NOT_FOUND 等）一并取到。

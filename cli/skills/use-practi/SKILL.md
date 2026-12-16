@@ -353,7 +353,7 @@ practi account avatar <file>              # upload this identity's profile pictu
 
 Credentials are stored **per account**: `accounts/<name>.json` in the config home, `accounts/current.json` marks the current one. `practi --as <account> <command>` uses another stored identity for one command (`PRACTI_TOKEN` overrides everything; retired access keys (prak_…) and stored AK identities are rejected at use with exit 2 — sign in again with `practi login`). When several identities exist and none is current, the error object lists the stored accounts and `hint` says `practi --as <account> <command>`.
 
-Eight scopes exist: `practice:read`, `practice:write`, `practice:delete` (**dangerous** — deleting instances), `notification:read`, `ticket:read`, `ticket:write`, `profile:write`, `org:manage` (manage the member roster of organizations you administer — invites and roles; transfers and dissolutions stay web-only). The dangerous one (`practice:delete`) is never granted by default; ask for it explicitly:
+Eight scopes exist: `practice:read`, `practice:write`, `practice:delete` (**dangerous** — deleting instances), `notification:read`, `ticket:read`, `ticket:write`, `profile:write`, `org:manage` (manage the organizations you administer — invites, roles, rename, profile, visibility; transfers and dissolutions stay web-only). The dangerous one (`practice:delete`) is never granted by default; ask for it explicitly:
 
 ```bash
 practi login --scopes "practice:read practice:write practice:delete notification:read ticket:read ticket:write profile:write"
@@ -522,7 +522,15 @@ practi transfer [<owner>/<name>] --to <org> --yes
                                            # copy follows (local_owner_updated says so)
 ```
 
-Organization governance — **transfer of the organization itself, dissolution, rename, profile and visibility — is web-only**: `practi org transfer|dissolve|rename|set` answer `E_WEB_ONLY` with the organization's settings page (`<hub>/o/<org>?tab=settings`) in `details.web_url`, because an API token cannot do them. The `org:manage` scope (in the default login set) covers member management only.
+Only two governance actions are **web-only: the transfer of the organization itself and its dissolution** — `practi org transfer` / `practi org dissolve` answer `E_WEB_ONLY` with the organization's settings page (`<hub>/o/<org>?tab=settings`) in `details.web_url`, because an API token cannot do them. Renaming and the settings (profile, visibility) run from the command line — a token with the `org:manage` scope (in the default login set) does them via the hub's API:
+
+```bash
+practi org rename <org> <new-name>         # rename it — the old /o/<org> address
+                                           # 307-redirects to the new name
+practi org set <org> [--bio <text>] [--visibility public|private]
+                                           # edit the profile (bio ≤200 chars, ""
+                                           # clears) and the visibility
+```
 
 ## Aliases (signing names for agents)
 
