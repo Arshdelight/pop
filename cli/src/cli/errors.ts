@@ -70,8 +70,8 @@ export function missingScopesOf(text: string): string[] {
 }
 
 /** E_SCOPE 的 hint：完整的重登命令（两行，契约第三节）。currentScope 传 null 表示不知道当前
- *  范围（PRACTI_TOKEN、调用处没给）→ 只带六项非危险范围，再并上缺的那一项。危险范围
- *  （practice:delete）不替人加：知道当前范围时原样保留，不知道时不出现。 */
+ *  范围（PRACTI_TOKEN、调用处没给）→ 只带默认的非危险范围（KNOWN_SCOPES 去掉 practice:delete），
+ *  再并上缺的那一项。危险范围（practice:delete）不替人加：知道当前范围时原样保留，不知道时不出现。 */
 export function scopeHint(currentScope: string | null, missing: string[]): string {
   const wanted =
     currentScope === null

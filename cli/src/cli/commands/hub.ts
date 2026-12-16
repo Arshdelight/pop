@@ -32,6 +32,7 @@ const COLLECTION_OPTIONS = {
   mirror: { type: 'boolean' as const },
   to: { type: 'string' as const },
   alias: { type: 'string' as const },
+  org: { type: 'string' as const },
 } as const;
 
 /** collection 子命令共用：把解析出的 values 原样转给 runCollection */
@@ -52,6 +53,7 @@ function collectionRun(action: 'ls' | 'new' | 'show' | 'set' | 'delete' | 'add' 
       mirror: args.values.mirror === true,
       to: args.values.to as string | undefined,
       alias: args.values.alias as string | undefined,
+      org: args.values.org as string | undefined,
     });
 }
 
@@ -67,6 +69,12 @@ const ALIAS_OPTION = { alias: { type: 'string' as const } } as const;
 const ALIAS_OPTION_NOTE: Record<string, string> = {
   alias: 'sign this content as an alias — a free name is created under your account on the spot ("" = main account name; default: PRACTI_ALIAS or `practi alias use` record)',
 };
+/** 组织落点（2026-12-16 组织席位）：四个创建入口共用的 --org 选项与说明。
+ *  组织里的内容没有别名署名——与别名署名同给是 E_USAGE（本地拦截，不发请求） */
+const ORG_OPTION = { org: { type: 'string' as const } } as const;
+const ORG_OPTION_NOTE: Record<string, string> = {
+  org: 'create this content under an organization (`/o/<org>`) — members only; conflicts with an alias signature (drop --alias / PRACTI_ALIAS)',
+};
 const ALIAS_SET_OPTION_NOTE: Record<string, string> = {
   alias: 'move under an alias — a free name is created under your account on the spot ("" = back to the main account name; omit to leave the signature unchanged)',
 };
@@ -79,20 +87,22 @@ const ALIAS_ADD_OPTION_NOTE: Record<string, string> = {
 export const hubCommands: CommandSpec[] = [
   {
     name: 'push',
-    usage: ['push [--force] [--alias <name>]'],
+    usage: ['push [--force] [--alias <name>] [--org <org>]'],
     summary: 'sync the practice to the hub',
-    notes: ['first push creates it; divergence errors, --force overwrites and the hub drops unreachable objects'],
+    notes: ['first push creates it; divergence errors, --force overwrites and the hub drops unreachable objects; --org lands the first push under an organization (first push only)'],
     options: {
       force: { type: 'boolean' as const },
       dir: { type: 'string' as const },
       ...ALIAS_OPTION,
+      ...ORG_OPTION,
     },
-    optionNotes: ALIAS_OPTION_NOTE,
+    optionNotes: { ...ALIAS_OPTION_NOTE, ...ORG_OPTION_NOTE },
     run: (args) =>
       runPush({
         dir: args.values.dir as string | undefined,
         force: args.values.force === true,
         alias: args.values.alias as string | undefined,
+        org: args.values.org as string | undefined,
       }),
   },
   {
@@ -143,12 +153,13 @@ export const hubCommands: CommandSpec[] = [
   },
   {
     name: 'fork',
-    usage: ['fork <owner>/<name> [--name <n>] [--private] [--mirror] [--alias <n>] [--clone [--dir <path>]]'],
+    usage: ['fork <owner>/<name> [--name <n>] [--private] [--mirror] [--alias <n>] [--org <org>] [--clone [--dir <path>]]'],
     summary: 'fork a public practice into your account',
     notes: [
       'a copy of its public versions you can edit; --private keeps the copy',
       "private, --mirror makes it follow the upstream's public versions instead,",
-      '--clone also brings it down as a local folder',
+      '--clone also brings it down as a local folder; --org puts the copy',
+      'under an organization (members only)',
     ],
     options: {
       name: { type: 'string' as const },
@@ -157,8 +168,9 @@ export const hubCommands: CommandSpec[] = [
       clone: { type: 'boolean' as const },
       dir: { type: 'string' as const },
       ...ALIAS_OPTION,
+      ...ORG_OPTION,
     },
-    optionNotes: ALIAS_OPTION_NOTE,
+    optionNotes: { ...ALIAS_OPTION_NOTE, ...ORG_OPTION_NOTE },
     positionals: { min: 1, max: 1 },
     run: (args) =>
       runFork({
@@ -168,6 +180,7 @@ export const hubCommands: CommandSpec[] = [
         makePrivate: args.values.private === true,
         mirror: args.values.mirror === true,
         alias: args.values.alias as string | undefined,
+        org: args.values.org as string | undefined,
         clone: args.values.clone === true,
         dir: args.values.dir as string | undefined,
       }),
@@ -183,21 +196,25 @@ export const hubCommands: CommandSpec[] = [
   },
   {
     name: 'ls',
-    usage: ['ls [--remote [<owner>]] [--json]'],
+    usage: ['ls [--remote [<owner>]] [--shared] [--json]'],
     summary: 'cross-practice overview from the practices home',
     notes: [
       '(branch / head / revisions / unpushed per practice); --remote lists your',
       'practices on the hub instead, marking forks and mirrors; --remote <owner>',
-      "lists another account's public practices",
+      "lists another account's public practices, or an organization's when the",
+      'name is no account (login required); --shared lists the instances you',
+      'collaborate on',
     ],
     options: {
       json: { type: 'boolean' as const },
       remote: { type: 'boolean' as const },
+      shared: { type: 'boolean' as const },
     },
     run: (args) =>
       runLs({
         dataDir: str(args.values['data-dir']),
         remote: args.values.remote === true,
+        shared: args.values.shared === true,
         positional: args.positionals,
       }),
   },
@@ -215,10 +232,10 @@ export const hubCommands: CommandSpec[] = [
       },
       {
         name: 'new',
-        usage: ['collection new <name> [--description <text>] [--public] [--alias <n>]'],
+        usage: ['collection new <name> [--description <text>] [--public] [--alias <n>] [--org <org>]'],
         summary: 'create a collection (private unless --public; names may be Chinese)',
         options: COLLECTION_OPTIONS,
-        optionNotes: ALIAS_OPTION_NOTE,
+        optionNotes: { ...ALIAS_OPTION_NOTE, ...ORG_OPTION_NOTE },
         run: collectionRun('new'),
       },
       {

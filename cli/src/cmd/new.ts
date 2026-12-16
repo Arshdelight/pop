@@ -9,10 +9,12 @@ import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
 import { authedFetch, authedFetchSigned, fetchMyUsername, grantedScopes, hubRefPath } from '../client.js';
 import { CliError, EXIT, UsageError, hubFailure } from '../cli/errors.js';
+import { orgLandingHint } from '../cli/hub-hints.js';
 import { hint, printJson } from '../cli/output.js';
 import { stageRemoteDoc } from './commit.js';
 import { subtreeFiles } from '../workspace.js';
 import { resolveSigning } from '../signature.js';
+import { resolveOrgLanding } from '../org.js';
 
 export interface NewOpts {
   positional: string[];
@@ -23,20 +25,25 @@ export interface NewOpts {
   message?: string;
   /** --alias <n>：署名（三级选法的显式档，""=主名）；仅 --file 分支有意义 */
   alias?: string;
+  /** --org <组织名>：实例建到组织名下（2026-12-16 组织席位）；仅 --file 分支有意义，
+   *  与别名署名互斥——带 org 时创建请求不带 alias 键 */
+  org?: string;
   /** 配置家（远程模式读凭据与 remote）；本地模式不用 */
   dataDir?: string;
 }
 
 /** usage 进错误对象（reportFatal 补 "practi " 前缀后与旧的 stderr 用法行同形） */
-const NEW_USAGE = 'new <name> [--base <file.json>] [-m <msg>]   (birth a practice folder in cwd)   |   practi new <name> --file <path|-> [-m <msg>] [--alias <n>]   (create it on the hub — no local folder)';
+const NEW_USAGE = 'new <name> [--base <file.json>] [-m <msg>]   (birth a practice folder in cwd)   |   practi new <name> --file <path|-> [-m <msg>] [--alias <n>] [--org <org>]   (create it on the hub — no local folder)';
 
 /** 结果对象（契约第四节）：revision 是首版（--base/--file 建了才有，否则 null）；
- *  path 只在本地诞生时给（--file 不建任何文件夹）；instance 是 hub 应答原样（仅 --file）。 */
+ *  path 只在本地诞生时给（--file 不建任何文件夹）；instance 是 hub 应答原样（仅 --file）；
+ *  owner_kind 是落点种类（"profile" | "org"），创建应答带了才带（仅 --file）。 */
 interface NewResult {
   practice: string;
   path?: string;
   revision: { seq: number; root_hash: string; message: string } | null;
   instance?: Record<string, unknown>;
+  owner_kind?: string;
 }
 
 /**
@@ -61,12 +68,17 @@ export async function runNew(opts: NewOpts): Promise<number> {
   if (opts.file !== undefined && opts.base !== undefined) {
     throw new UsageError('--file and --base are mutually exclusive — --file births the practice on the hub, --base in a local folder', NEW_USAGE);
   }
-  // 本地 new 不连 hub，署名开关无处生效——静默忽略是坏的，本地就拦
+  // 本地 new 不连 hub，署名与组织落点都无处生效——静默忽略是坏的，本地就拦
   if (opts.alias !== undefined && opts.file === undefined) {
     throw new UsageError('--alias only applies with --file', NEW_USAGE);
   }
+  if (opts.org !== undefined && opts.file === undefined) {
+    throw new UsageError('--org only applies with --file — a local folder lands under your account until its first push (then `practi push --org`)', NEW_USAGE);
+  }
+  // 组织落点的互斥预检（--org 与别名署名同给是 E_USAGE，本地拦下不发请求）
+  const org = resolveOrgLanding(opts.dataDir ?? defaultDataDir(), opts.org, opts.alias, NEW_USAGE);
   if (opts.file !== undefined) {
-    printJson(await newOnHub(name, opts.file, opts.message, opts.alias, opts.dataDir));
+    printJson(await newOnHub(name, opts.file, opts.message, opts.alias, org, opts.dataDir));
     return 0;
   }
   let baseDoc: Record<string, unknown> | undefined;
@@ -120,8 +132,9 @@ export async function runNew(opts: NewOpts): Promise<number> {
 /** practi new <name> --file：hub 上诞生私有实例并落第一版（不建任何本地文件夹）。
  *  上传前校验与 commit --file 同一套（stageRemoteDoc，临时 workspace，E_BLOB_MISSING
  *  交给 hub）；W 提示在成功后打（临时目录随 finally 删，提示趁目录还在打）。
- *  aliasOpt：--alias 显式署名；创建请求恒带 body.alias＝三级选法的结果（''＝主名，hub 归一）。 */
-async function newOnHub(name: string, file: string, messageOpt: string | undefined, aliasOpt: string | undefined, dataDirOpt?: string): Promise<NewResult> {
+ *  aliasOpt：--alias 显式署名；创建请求恒带 body.alias＝三级选法的结果（''＝主名，hub 归一），
+ *  org 给了则改带 body.org、不带 alias（组织里的内容没有别名署名）。 */
+async function newOnHub(name: string, file: string, messageOpt: string | undefined, aliasOpt: string | undefined, org: string | undefined, dataDirOpt?: string): Promise<NewResult> {
   const dataDir = dataDirOpt ?? defaultDataDir();
   const remote = hubUrl();
 
@@ -139,7 +152,11 @@ async function newOnHub(name: string, file: string, messageOpt: string | undefin
         authedFetch(dataDir, '/api/v1/instances', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ name, visibility: 'PRIVATE', alias: signing.name }),
+          body: JSON.stringify({
+            name,
+            visibility: 'PRIVATE',
+            ...(org !== undefined ? { org } : { alias: signing.name }),
+          }),
         })
     );
     const mkBody = (await mk.json().catch(() => ({}))) as Record<string, unknown>;
@@ -155,7 +172,8 @@ async function newOnHub(name: string, file: string, messageOpt: string | undefin
           `add to it with \`practi commit ${me}/${name} --file <path|->\``,
         );
       }
-      throw await hubFailure(mk, undefined, grantedScopes(dataDir));
+      const code = typeof mkBody.code === 'string' && mkBody.code !== '' ? mkBody.code : null;
+      throw await hubFailure(mk, orgLandingHint(code, org !== undefined), grantedScopes(dataDir));
     }
     if (typeof mkBody.owner !== 'string' || mkBody.owner === '') {
       throw new CliError('E_HUB_ERROR', 'the hub accepted the instance but did not name its owner (hub version too old for the two-software model?)', EXIT.FAILED);
@@ -186,6 +204,7 @@ async function newOnHub(name: string, file: string, messageOpt: string | undefin
       practice: name,
       revision: { seq, root_hash: root, message },
       instance: mkBody,
+      ...(typeof mkBody.owner_kind === 'string' && mkBody.owner_kind !== '' ? { owner_kind: mkBody.owner_kind } : {}),
     };
   } finally {
     dispose();

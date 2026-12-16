@@ -353,7 +353,7 @@ practi account avatar <file>              # upload this identity's profile pictu
 
 Credentials are stored **per account**: `accounts/<name>.json` in the config home, `accounts/current.json` marks the current one. `practi --as <account> <command>` uses another stored identity for one command (`PRACTI_TOKEN` overrides everything; retired access keys (prak_…) and stored AK identities are rejected at use with exit 2 — sign in again with `practi login`). When several identities exist and none is current, the error object lists the stored accounts and `hint` says `practi --as <account> <command>`.
 
-Seven scopes exist: `practice:read`, `practice:write`, `practice:delete` (**dangerous** — deleting instances), `notification:read`, `ticket:read`, `ticket:write`, `profile:write`. The dangerous one (`practice:delete`) is never granted by default; ask for it explicitly:
+Eight scopes exist: `practice:read`, `practice:write`, `practice:delete` (**dangerous** — deleting instances), `notification:read`, `ticket:read`, `ticket:write`, `profile:write`, `org:manage` (manage the member roster of organizations you administer — invites and roles; transfers and dissolutions stay web-only). The dangerous one (`practice:delete`) is never granted by default; ask for it explicitly:
 
 ```bash
 practi login --scopes "practice:read practice:write practice:delete notification:read ticket:read ticket:write profile:write"
@@ -364,15 +364,21 @@ A token that lacks a scope gets hub `403 E_SCOPE` (exit 3); `error.hint` carries
 ```bash
 practi new <name> --base <file.json> -m "first"   # birth locally; the hub copy is born by
                                                    # the first push
-practi push [--force]                     # sync to the hub: first push creates the instance
-                                           # there; FF pushes append commits; divergence
-                                           # errors — --force overwrites and the hub drops
-                                           # unreachable revisions
+practi push [--force] [--org <org>]       # sync to the hub: first push creates the instance
+                                           # there (--org <org> lands that first push under
+                                           # an organization); FF pushes append commits;
+                                           # divergence errors — --force overwrites and the
+                                           # hub drops unreachable revisions
 practi pull                               # fetch missing revisions, fast-forward the branch,
                                            # update the working file (refuses when dirty)
 practi ls --remote [<owner>]              # your practices on the hub — private and public
                                           # alike; with <owner>, that account's public
-                                          # practices (no login needed)
+                                          # practices (no login needed), or — when the
+                                          # name is no account and you are signed in —
+                                          # an organization's practices
+practi ls --shared                        # the instances you collaborate on (login
+                                          # required): { results: [{ ref, owner, name,
+                                          # role, owner_kind }] }, sorted by ref
 practi search --remote [q]                # practices on the hub: public ones (hub ranking)
                                           # plus yours by name/description; no query =
                                           # browse the newest public. Public part works
@@ -394,10 +400,11 @@ practi log <owner>/<name>[@branch] [--limit N]
 practi set <owner>/<name> [--name <n>] [--description <text>] [--refines <hash>]
                                            # update instance metadata (--description ""
                                            # clears it) — no local folder needed
-practi fork <owner>/<name> [--name <n>] [--private] [--mirror] [--clone [--dir <path>]]
+practi fork <owner>/<name> [--name <n>] [--private] [--mirror] [--org <org>] [--clone [--dir <path>]]
                                            # your copy of a public practice (public like
                                            # its upstream unless --private); --clone also
-                                           # brings it down as a local folder
+                                           # brings it down as a local folder; --org puts
+                                           # the copy under an organization
 practi set <owner>/<name> --mirror on|off | --issues on|off
                                            # a fork with no versions of its own can
                                            # mirror its upstream; any practice's
@@ -411,7 +418,9 @@ practi commit <owner>/<name>[@branch] --file <path|-> [-m <msg>] [--base <hash|v
                                            # revision (older ones stay); --force replaces
                                            # the chain with this one document — every
                                            # earlier version becomes unreachable
-practi new <name> --file <path|-> [-m <msg>]   # create the instance on the hub and land v1
+practi new <name> --file <path|-> [-m <msg>] [--org <org>]
+                                           # create the instance on the hub and land v1
+                                           # (--org creates it under an organization)
 practi blob add <owner>/<name> <file-or-url> [--name <name>]
                                            # upload attachment bytes straight to the hub
 practi notifications [-n N] [--since D] [--until D]
@@ -453,9 +462,10 @@ practi history reword <seq> -m <msg> | squash <seq> | drop <seq> | reset <seq>
 ```bash
 practi collection ls [<owner>]             # your collections on the hub, or another
                                            # account's public ones
-practi collection new <name> [--description <text>] [--public]
+practi collection new <name> [--description <text>] [--public] [--org <org>]
                                            # create a collection (private unless --public;
-                                           # names may be Chinese)
+                                           # names may be Chinese; --org creates it under
+                                           # an organization)
 practi collection show <[owner/]name>      # a collection and its items, in order
 practi collection set <[owner/]name> [--name <n>] [--description <text>] [--public|--private|--anonymous]
 practi collection delete <[owner/]name> --yes   # the practices in it stay (--dry-run
@@ -468,6 +478,10 @@ practi collection remove <[owner/]collection> <[owner/]practice|#N>
 practi collection move <[owner/]collection> <[owner/]practice|#N> --to <N>
                                            # #N = the item's number in `collection show`
 ```
+
+## Organizations
+
+An **organization** (`/o/<name>`) can own practices and collections. Members (owner/admin/member) create into it with `--org <org>` on the four creation commands: `push` (first push only — the landing is set then), `new --file`, `fork` and `collection new`. The reply's `owner` is the organization's current name and `owner_kind` says `org` (successful outputs carry it when the hub sends it); `clone`, `pull`, `push`, `set` and `collection add` work on an organization's instances by the same `<owner>/<name>` coordinates as accounts — no new flags there. `practi ls --remote <org>` lists an organization's practices (login required: when the name is no account, the listing falls back from accounts to organizations; unknown org and private non-member are the same 404 `E_ORG_NOT_FOUND`), and `practi ls --shared` lists the instances you collaborate on, with your `role`. Content under an organization carries **no alias signature**: `--org` together with a non-main signature (`--alias`, `PRACTI_ALIAS` or the `practi alias use` record) is a usage error (exit 64, nothing is sent). Organization governance — transfer, rename, dissolution, profile — is web-only; the `org:manage` scope (in the default login set) covers member management only.
 
 ## Aliases (signing names for agents)
 
@@ -484,7 +498,7 @@ practi alias use my-agent    # record this machine's default signature ("" or th
                              # account name clears it)
 ```
 
-Which name content is signed under follows a three-level choice: the `--alias` flag > the `PRACTI_ALIAS` environment variable > the `practi alias use` record (empty = the main account name). The creation commands take `--alias`: `new --file`, `push` (first push), `fork`, `collection new`; `collection add --fork|--mirror` takes it too, but only to repeat the collection's own signature. Already-published content is re-signed after the fact — the same mechanism as going anonymous:
+Which name content is signed under follows a three-level choice: the `--alias` flag > the `PRACTI_ALIAS` environment variable > the `practi alias use` record (empty = the main account name). The creation commands take `--alias`: `new --file`, `push` (first push), `fork`, `collection new`; `collection add --fork|--mirror` takes it too, but only to repeat the collection's own signature. Content created under an organization (`--org`) carries no alias signature — `--org` and a non-main signature conflict (`E_USAGE`, exit 64). Already-published content is re-signed after the fact — the same mechanism as going anonymous:
 
 ```bash
 practi set <owner>/<name> --alias my-agent   # move a practice under an alias
@@ -522,7 +536,7 @@ practi api POST /api/v1/… --input payload.json    # raw body from a file or st
 - **Results are ranked title-first and each says why it matched.** Trust the explanation over the number.
 - **`practi similar <hash>` answers the other question** — not "where did I write X" but "what else is about X". Literal: a paraphrase sharing no wording will not surface.
 - Across practices, `practi ls` is the one-glance overview — branch, head, revision count and **unpushed** count for every practice in the home (unpushed also counts history rewrites that cleared push stamps). Browse folders in your file manager for anything richer — a practice folder *is* its own listing.
-- **On the hub, two commands answer the same two questions.** `practi ls --remote` lists every practice you have on the hub, whatever its visibility — many of them may have no local folder. `practi search --remote <q>` searches the hub: public practices by their wording (title hits first), plus your own by name and description — not step content. For steps, `practi search --remote --node <q>` searches publicly readable nodes across the hub: each row's `node_hash` reads the node (`GET /api/v1/pop/<node_hash>` — `practi api GET` with that path when signed in, an anonymous GET otherwise), and `source.ref` names the practice to `clone`. Needs practihub v0.2.61 or later. With no query it browses the newest public practices. It is literal like the local search, so on an empty result try other words rather than the same ones again. Without a login only the public part is searched. Every result names its `owner/name`, ready for `practi clone`. To look at one account's public side, `practi ls --remote <owner>` and `practi collection ls <owner>` list its public practices and collections (no login needed).
+- **On the hub, two commands answer the same two questions.** `practi ls --remote` lists every practice you have on the hub, whatever its visibility — many of them may have no local folder. `practi search --remote <q>` searches the hub: public practices by their wording (title hits first), plus your own by name and description — not step content. For steps, `practi search --remote --node <q>` searches publicly readable nodes across the hub: each row's `node_hash` reads the node (`GET /api/v1/pop/<node_hash>` — `practi api GET` with that path when signed in, an anonymous GET otherwise), and `source.ref` names the practice to `clone`. Needs practihub v0.2.61 or later. With no query it browses the newest public practices. It is literal like the local search, so on an empty result try other words rather than the same ones again. Without a login only the public part is searched. Every result names its `owner/name`, ready for `practi clone`. To look at one account's public side, `practi ls --remote <owner>` and `practi collection ls <owner>` list its public practices and collections (no login needed; an organization's practices list the same way — signed in, when the name is no account).
 
 ## Local notes
 

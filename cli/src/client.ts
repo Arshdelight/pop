@@ -377,7 +377,8 @@ export interface RemoteInstance {
   excerpt: string | null;
   /** PRIVATE | PUBLIC | ANONYMOUS */
   visibility: string;
-  revisions: number;
+  /** 版本数；hub 没给=null（组织实例行按“有就用”，键不在时输出里不出 revisions） */
+  revisions: number | null;
   /** 是不是 fork：true/false＝hub 给了；null＝接口没给（旧版 hub，不知道） */
   isFork: boolean | null;
   /** fork 自谁；null = 不是 fork，或上游此刻不可见 */
@@ -386,6 +387,8 @@ export interface RemoteInstance {
   mirror: boolean | null;
   /** ISO 时间；hub 没给=null */
   updatedAt: string | null;
+  /** 落点种类："profile"＝账号、"org"＝组织；hub 没给=null（2026-12-16 组织席位起给） */
+  ownerKind: string | null;
 }
 
 function text(v: unknown): string | null {
@@ -425,6 +428,7 @@ function toInstance(row: Record<string, unknown>, owner: string | null): RemoteI
     forkedFrom: forkedFromOf(row.forked_from),
     mirror: row.mirror_on === true ? true : row.mirror_on === false ? false : null,
     updatedAt: text(row.updated_at),
+    ownerKind: text(row.owner_kind),
   };
 }
 
@@ -516,6 +520,81 @@ export async function fetchAccountPractices(remote: string, owner: string): Prom
             mirror: r.mirror_on === true ? true : r.mirror_on === false ? false : null,
           },
         ];
+  });
+}
+
+/** GET /api/v1/orgs/<org>/instances：组织名下的实例（2026-12-16 组织席位；需登录，scope
+ *  practice:read）。行的 head_name/head_content/revision_count/is_fork/forked_from/mirror_on
+ *  按“有就用、没有就回落”处理（hub 侧在补），title 缺头文档名时回落实例名、excerpt 按
+ *  head_content ?? description 取。返回 null＝查无或私密组织的非成员（hub 一律 404
+ *  E_ORG_NOT_FOUND——调用方决定两条都查无时报什么）；老 hub 没有这条路由（404 无码）或不认识
+ *  org 的应答（400 E_SCHEMA）→ E_HUB_UNSUPPORTED；其余非 2xx 抛 HubApiError。 */
+export async function fetchOrgInstances(home: string, remote: string, org: string): Promise<RemoteInstance[] | null> {
+  const res = await authedFetch(home, `/api/v1/orgs/${encodeURIComponent(org)}/instances`);
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  const code = text(body.code);
+  if (res.status === 404 && code === 'E_ORG_NOT_FOUND') return null;
+  if (res.status === 404 || (res.status === 400 && code === 'E_SCHEMA')) {
+    throw new CliError(
+      'E_HUB_UNSUPPORTED',
+      'this hub cannot list an organization\'s practices — it does not support organizations yet',
+      EXIT.FAILED,
+    );
+  }
+  if (!res.ok) throw new HubApiError(res.status, code, hubErrorMessage(res.status, body), grantedScopes(home));
+  const results = Array.isArray(body.results) ? (body.results as Record<string, unknown>[]) : [];
+  return results.flatMap((r) => {
+    const name = text(r.name);
+    if (name === null) return [];
+    return [
+      {
+        owner: org,
+        name,
+        ref: text(r.ref) ?? `${org}/${name}`,
+        title: text(r.head_name) ?? name,
+        excerpt: text(r.head_content) ?? text(r.description),
+        visibility: text(r.visibility) ?? 'PRIVATE',
+        revisions: typeof r.revision_count === 'number' ? r.revision_count : null,
+        isFork: r.is_fork === true ? true : r.is_fork === false ? false : null,
+        forkedFrom: forkedFromOf(r.forked_from),
+        mirror: r.mirror_on === true ? true : r.mirror_on === false ? false : null,
+        updatedAt: text(r.updated_at),
+        ownerKind: text(r.owner_kind) ?? 'org',
+      },
+    ];
+  });
+}
+
+/** 我协作的实例一行（GET /api/auth/me 的 collaborations；2026-12-16 组织席位起带）。
+ *  ref 缺失回落 owner/name；role 与 owner_kind 照 hub，没给=null（匿名期间的实例不列——hub 的口径）。 */
+export interface CollaborationRow {
+  owner: string;
+  name: string;
+  ref: string;
+  role: string | null;
+  ownerKind: string | null;
+}
+
+/** GET /api/auth/me：我协作的实例（cookie 与 Bearer 都行，这里走带凭据的通道）。旧版 hub
+ *  的应答没有 collaborations 键 → 空数组。非 2xx 抛 HubApiError。 */
+export async function fetchMyCollaborations(home: string): Promise<CollaborationRow[]> {
+  const res = await authedFetch(home, '/api/auth/me');
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body), grantedScopes(home));
+  const rows = Array.isArray(body.collaborations) ? (body.collaborations as Record<string, unknown>[]) : [];
+  return rows.flatMap((r) => {
+    const owner = text(r.owner);
+    const name = text(r.name);
+    if (owner === null || name === null) return [];
+    return [
+      {
+        owner,
+        name,
+        ref: text(r.ref) ?? `${owner}/${name}`,
+        role: text(r.role),
+        ownerKind: text(r.owner_kind),
+      },
+    ];
   });
 }
 
@@ -903,7 +982,8 @@ export interface ForkResult {
   mirror: boolean;
 }
 
-/** POST /api/v1/instances/<ref 路径>/forks：fork 一个实践到自己名下。
+/** POST /api/v1/instances/<ref 路径>/forks：fork 一个实践到自己（或组织，2026-12-16 起
+ *  body.org＝组织落点，带 org 时不带 alias）名下。
  *  body 只带调用方给的字段（name/visibility/mirror 都可省——缺省由 hub 决定：
  *  名字沿用上游、可见性跟随上游、mirror=false；alias=署名落点，''＝主名）。
  *  signing（body.alias 的来源）：显式 --alias 给的非空署名走 authedFetchSigned（查无就建）。 */
@@ -913,7 +993,7 @@ export async function forkInstanceOnHub(
   owner: string,
   name: string,
   seq: number | undefined,
-  body: { name?: string; visibility?: 'PRIVATE' | 'PUBLIC'; mirror?: boolean; alias?: string },
+  body: { name?: string; visibility?: 'PRIVATE' | 'PUBLIC'; mirror?: boolean; alias?: string; org?: string },
   signing?: Signing
 ): Promise<ForkResult> {
   const payload: Record<string, unknown> = {};
@@ -921,6 +1001,7 @@ export async function forkInstanceOnHub(
   if (body.visibility !== undefined) payload.visibility = body.visibility;
   if (body.mirror !== undefined) payload.mirror = body.mirror;
   if (body.alias !== undefined) payload.alias = body.alias;
+  if (body.org !== undefined) payload.org = body.org;
   const send = (): Promise<ApiReply> =>
     authedFetch(dataDir, `/api/v1/instances/${hubRefPath(owner, name, seq)}/forks`, {
       method: 'POST',

@@ -19,6 +19,41 @@ export const HUB_HINTS: Record<string, string> = {
 };
 
 /**
+ * 组织落点（2026-12-16 组织席位）：带 `--org` 的创建请求被 hub 拒绝时的专项 hint
+ * （key = hub 的 code）。push（首推）、new --file、fork、collection new 共用——经
+ * `orgLandingHint` 取用；E_FORBIDDEN 只在带 org 的请求上给（别的语境的 403 另有含义，
+ * 不进通用表）。
+ */
+const ORG_HINTS: Record<string, string> = {
+  E_ORG_NOT_FOUND:
+    'the organization does not exist, or it is private and you are not a member — check the name, or ask an owner or admin of the organization to add you',
+  E_ORG_ALIAS_UNSUPPORTED:
+    'content in an organization carries no alias signature — drop the alias (or clear PRACTI_ALIAS / the `practi alias use` record) and retry',
+  E_ORG_ANONYMOUS_UNSUPPORTED:
+    'content in an organization cannot go anonymous — make it private or public instead',
+};
+
+/** 建到组织的 403（公开组织的非成员）：只有组织成员能往里建内容。常量单独导出——
+ *  四个创建入口在带 org 的请求上按码取用，不带 org 的 403 不受影响 */
+export const ORG_FORBIDDEN_HINT =
+  'only members of the organization can create content in it — ask an owner or admin to add you as a member, or drop --org to create under your own account';
+
+/**
+ * 带 `--org` 的创建请求的失败码 → 能照着做的 hint（org 没给时恒 undefined，调用处不用分叉）。
+ * 应答不带 code 的失败按“这个 hub 不支持组织”提示、不写版本号（hub 的发版号未定）；
+ * E_SCHEMA **不**按不支持提示——新版 hub 的字段校验错误（422）也是 E_SCHEMA，提示成
+ * “不支持组织”会把名字不合规之类的真原因盖掉；老 hub 对不认识的 org 键是静默忽略
+ * （不会回 E_SCHEMA），落点没进组织由创建成功后的落点校验兜（见 org.ts）。
+ * 其余未知码原样交给 hubFailure 的通用口径。
+ */
+export function orgLandingHint(code: string | null, orgGiven: boolean): string | undefined {
+  if (!orgGiven) return undefined;
+  if (code === 'E_FORBIDDEN') return ORG_FORBIDDEN_HINT;
+  if (code === null) return 'this hub does not support organizations';
+  return ORG_HINTS[code];
+}
+
+/**
  * 别名请求被 hub 拒绝时，各个码对应的具体理由与下一步（key = hub 的 code）。2026-12-12 用户定：
  * “只要建不出来，给到 agent 的报错码一定要把理由写具体，不然 agent 不知道是具体为什么。”
  * hub 的原话太短（“That name is already taken”“Alias limit reached”），所以 reason 进 message、

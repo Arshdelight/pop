@@ -23,7 +23,7 @@ export const accountCommands: CommandSpec[] = [
     usage: ['login [--scopes <a b …>] [--no-open]'],
     summary: 'OAuth sign-in to the hub — credentials are stored per account',
     notes: [
-      'default scopes are the six non-dangerous ones; only `practice:delete` must be asked for explicitly.',
+      'default scopes are the non-dangerous ones; only `practice:delete` must be asked for explicitly.',
       'Logs in one account; credentials are stored per account and it becomes the current identity.',
       '--no-open prints the authorization URL to stderr (one JSON line) instead of opening a browser.',
     ],

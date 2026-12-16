@@ -166,6 +166,13 @@ beforeAll(async () => {
       });
       return;
     }
+    const orgListMatch = /^\/api\/v1\/orgs\/([^/]+)\/instances$/.exec(p);
+    if (orgListMatch && req.method === 'GET') {
+      // GET /api/v1/orgs/<org>/instances（2026-12-16 组织席位）：账号查无后 CLI 回落问组织；
+      // 这个 mock 只按现役 hub 的口径回「查无」（E_ORG_NOT_FOUND），不实现组织实例行
+      respond(res, 404, { error: 'Organization not found', code: 'E_ORG_NOT_FOUND' });
+      return;
+    }
     if (!authed) {
       respond(res, 401, { error: 'unauthorized' });
       return;
@@ -351,13 +358,13 @@ describe('practi ls --remote <owner>：某个账号的公开实践', () => {
     expect(usersRequested).toEqual(['/api/v1/users/alice']);
     expect(usersAuthed).toEqual([false]);
     expect(JSON.parse(r.stdout)).toEqual([
-      { owner: 'alice', name: 'deploy-ssr', title: 'Deploy an SSR app', description: null, updated: '2026-11-21T03:00:00.000Z' },
-      { owner: 'alice', name: 'ci-checklist', title: 'CI deploy checklist', description: null, updated: '2026-11-21T03:00:00.000Z' },
+      { owner: 'alice', name: 'deploy-ssr', title: 'Deploy an SSR app', description: null, updated: '2026-11-21T03:00:00.000Z', owner_kind: 'profile' },
+      { owner: 'alice', name: 'ci-checklist', title: 'CI deploy checklist', description: null, updated: '2026-11-21T03:00:00.000Z', owner_kind: 'profile' },
     ]);
   });
 
   it('--json 同形（描述缺省回落头文档内容）', async () => {
-    const home = await hubHome();
+    const home = await hubHome(); // 已登录也必须匿名——公开面不依赖登录态
     accountRows = [
       pub('alice', 'deploy-ssr', 'Deploy an SSR app', { description: 'Deploy an SSR app to the cloud' }),
       pub('alice', 'no-desc', 'No description', { description: null, head_content: 'fallback from the head doc' }),
@@ -365,8 +372,8 @@ describe('practi ls --remote <owner>：某个账号的公开实践', () => {
     const r = await pop(home, ['ls', '--remote', 'alice', '--json']);
     expect(r.code, `stderr=${r.stderr}`).toBe(0);
     expect(JSON.parse(r.stdout)).toEqual([
-      { owner: 'alice', name: 'deploy-ssr', title: 'Deploy an SSR app', description: 'Deploy an SSR app to the cloud', updated: '2026-11-21T03:00:00.000Z' },
-      { owner: 'alice', name: 'no-desc', title: 'No description', description: 'fallback from the head doc', updated: '2026-11-21T03:00:00.000Z' },
+      { owner: 'alice', name: 'deploy-ssr', title: 'Deploy an SSR app', description: 'Deploy an SSR app to the cloud', updated: '2026-11-21T03:00:00.000Z', owner_kind: 'profile' },
+      { owner: 'alice', name: 'no-desc', title: 'No description', description: 'fallback from the head doc', updated: '2026-11-21T03:00:00.000Z', owner_kind: 'profile' },
     ]);
   });
 
@@ -376,7 +383,7 @@ describe('practi ls --remote <owner>：某个账号的公开实践', () => {
     const r = await pop(home, ['ls', '--remote', 'alice']);
     expect(r.code, `stderr=${r.stderr}`).toBe(0);
     expect(JSON.parse(r.stdout)).toEqual([
-      { owner: 'alice', name: 'deploy-ssr', title: 'Deploy an SSR app', description: null, updated: '2026-11-21T03:00:00.000Z', fork: false, forked_from: null, mirror: false },
+      { owner: 'alice', name: 'deploy-ssr', title: 'Deploy an SSR app', description: null, updated: '2026-11-21T03:00:00.000Z', fork: false, forked_from: null, mirror: false, owner_kind: 'profile' },
     ]);
   });
 
@@ -415,7 +422,7 @@ describe('practi ls --remote <owner>：某个账号的公开实践', () => {
     expect(r.code).toBe(1);
     const body = json(r.stdout).error;
     expect(body.code).toBe('E_NOT_FOUND');
-    expect(body.message).toBe('no account named "ghost" on the hub');
+    expect(body.message).toBe('no account or organization named "ghost" on the hub');
   });
 
   it('未登录（匿名配置家）也能用', async () => {

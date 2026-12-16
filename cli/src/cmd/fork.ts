@@ -5,6 +5,8 @@ import { CliError, UsageError } from '../cli/errors.js';
 import { hint, printJson } from '../cli/output.js';
 import { cloneRefString, cloneRepo, parseCloneRef, type CloneResult } from './clone.js';
 import { resolveSigning } from '../signature.js';
+import { resolveOrgLanding } from '../org.js';
+import { orgLandingHint } from '../cli/hub-hints.js';
 
 export interface ForkOpts {
   dataDir?: string;
@@ -17,6 +19,9 @@ export interface ForkOpts {
   mirror?: boolean;
   /** --alias <n>：fork 落点的署名（显式档，""=主名） */
   alias?: string;
+  /** --org <组织名>：fork 落到组织名下（2026-12-16 组织席位）；与别名署名互斥——
+   *  带 org 时请求不带 alias 键 */
+  org?: string;
   /** fork 完顺手克隆到本地文件夹 */
   clone?: boolean;
   /** 配合 --clone：克隆目标目录（缺省 cwd/<name>） */
@@ -24,7 +29,7 @@ export interface ForkOpts {
 }
 
 /** usage 进错误对象（reportFatal 补 "practi " 前缀后与旧的 stderr 用法行同形） */
-const FORK_USAGE = 'fork <owner>/<name> [--name <n>] [--private] [--mirror] [--alias <n>] [--clone [--dir <path>]]';
+const FORK_USAGE = 'fork <owner>/<name> [--name <n>] [--private] [--mirror] [--alias <n>] [--org <org>] [--clone [--dir <path>]]';
 
 /** fork 的三种专属错误码：能照着做的提示（进 error.hint；message 保持 hub 的口径） */
 function forkHintOf(e: HubApiError, createdName: string, src: string): string | null {
@@ -57,21 +62,25 @@ export async function runFork(opts: ForkOpts): Promise<number> {
   const { owner, name } = parsed;
   const src = cloneRefString(parsed);
   const dataDir = opts.dataDir ?? defaultDataDir();
+  // 组织落点的互斥预检（--org 与别名署名同给是 E_USAGE，本地拦下不发请求）
+  const org = resolveOrgLanding(dataDir, opts.org, opts.alias, FORK_USAGE);
   const remote = hubUrl();
-  const body: { name?: string; visibility?: 'PRIVATE' | 'PUBLIC'; mirror?: boolean; alias?: string } = {};
+  const body: { name?: string; visibility?: 'PRIVATE' | 'PUBLIC'; mirror?: boolean; alias?: string; org?: string } = {};
   if (opts.name !== undefined) body.name = opts.name;
   if (opts.makePrivate === true) body.visibility = 'PRIVATE';
   if (opts.mirror === true) body.mirror = true;
-  // 署名落点：创建请求恒带 body.alias＝三级选法的结果（''＝主名，hub 归一）；显式 --alias 查无时建别名
+  // 落点：带 org＝组织落点（请求不带 alias 键）；否则创建请求恒带 body.alias＝三级选法
+  // 的结果（''＝主名，hub 归一）；显式 --alias 查无时建别名
   const signing = resolveSigning(dataDir, opts.alias);
-  body.alias = signing.name;
+  if (org !== undefined) body.org = org;
+  else body.alias = signing.name;
   let created: ForkResult;
   try {
     created = await forkInstanceOnHub(dataDir, remote, owner, name, parsed.seq, body, signing);
   } catch (e) {
     if (e instanceof HubApiError) {
       const createdName = opts.name ?? parsed.name;
-      const forkHint = forkHintOf(e, createdName, src);
+      const forkHint = forkHintOf(e, createdName, src) ?? orgLandingHint(e.code, org !== undefined);
       if (forkHint !== null) {
         throw new CliError(e.code, e.message, e.exitCode, undefined, e.status, forkHint);
       }

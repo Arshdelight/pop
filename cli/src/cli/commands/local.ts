@@ -26,14 +26,15 @@ import { UsageError } from '../errors.js';
 export const localCommands: CommandSpec[] = [
   {
     name: 'new',
-    usage: ['new <name> [--base <file.json>] [-m <msg>]', 'new <name> --file <path|-> [-m <msg>] [--alias <n>]'],
+    usage: ['new <name> [--base <file.json>] [-m <msg>]', 'new <name> --file <path|-> [-m <msg>] [--alias <n>] [--org <org>]'],
     summary: 'birth a practice folder in cwd',
     notes: [
       'birth a practice folder in cwd; --base seeds the first revision from a',
       'pop document (hub-side copy is born by the first push)',
       '',
       'create the instance on the hub (private) and land the first revision —',
-      'no local folder is born (name taken? add to it with commit --file instead)',
+      'no local folder is born (name taken? add to it with commit --file instead);',
+      '--org creates it under an organization (members only)',
     ],
     options: {
       base: { type: 'string' as const },
@@ -41,9 +42,11 @@ export const localCommands: CommandSpec[] = [
       message: { type: 'string' as const, short: 'm' },
       dir: { type: 'string' as const },
       alias: { type: 'string' as const },
+      org: { type: 'string' as const },
     },
     optionNotes: {
       alias: 'sign this content as an alias — a free name is created under your account on the spot ("" = main account name; default: PRACTI_ALIAS or `practi alias use` record) — only with --file',
+      org: 'create the instance under an organization (`/o/<org>`) — members only; conflicts with an alias signature (drop --alias / PRACTI_ALIAS) — only with --file',
     },
     run: (args) =>
       runNew({
@@ -52,6 +55,7 @@ export const localCommands: CommandSpec[] = [
         file: args.values.file as string | undefined,
         message: args.values.message as string | undefined,
         alias: args.values.alias as string | undefined,
+        org: args.values.org as string | undefined,
         dataDir: str(args.values['data-dir']),
       }),
   },

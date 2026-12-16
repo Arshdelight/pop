@@ -18,8 +18,10 @@ import { hasIdentity } from '../cli/identity.js';
 import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
 import { CliError, EXIT, NotLoggedInError, UsageError, hubFailure, scopeHint } from '../cli/errors.js';
+import { orgLandingHint } from '../cli/hub-hints.js';
 import { hint, printJson } from '../cli/output.js';
 import { resolveSigning, type Signing } from '../signature.js';
+import { resolveOrgLanding } from '../org.js';
 // 改署名的本地预检用 SDK 的名字规则（与 alias 命令同源：@arshdelight/pop-sdk/names）
 import { ACCOUNT_NAME_MAX, validateNameInput } from '@arshdelight/pop-sdk/names';
 
@@ -64,10 +66,13 @@ export interface CollectionOpts {
   /** new / set / add：--alias（署名；new=创建落点，add=fork/镜像的落点须与实践集的
    *  署名一致，set=改署名，""＝回主名） */
   alias?: string;
+  /** new：--org <组织名>（实践集建到组织名下，2026-12-16 组织席位）；与别名署名互斥——
+   *  带 org 时请求不带 alias 键。其余子命令不认识这个旗标（解析袋共用，随 --alias 一致忽略） */
+  org?: string;
 }
 
 const LS_USAGE = 'collection ls [<owner>] [--json]';
-const NEW_USAGE = 'collection new <name> [--description <text>] [--public] [--alias <n>]';
+const NEW_USAGE = 'collection new <name> [--description <text>] [--public] [--alias <n>] [--org <org>]';
 const SHOW_USAGE = 'collection show <[owner/]name> [--json]';
 const SET_USAGE = 'collection set <[owner/]name> [--name <n>] [--description <text>] [--public|--private|--anonymous] [--alias <name|"">]';
 const DELETE_USAGE = 'collection delete <[owner/]name> --yes';
@@ -184,6 +189,8 @@ interface WriteContext {
   practiceRef?: { owner?: string; name: string };
   /** 实践集地址 owner/name */
   address?: string;
+  /** new：带 --org 的创建请求（组织语境的失败码给专项 hint） */
+  org?: string;
 }
 
 /** hub 的 E_ 码 → 能照着做的提示（进 error.hint）；没有专项提示的返回 null，交给
@@ -223,7 +230,10 @@ function writeErrorHint(status: number, body: Record<string, unknown>, ctx: Writ
       return `you have no practice named "${ref?.name ?? ctx.practice ?? ''}" on the hub`;
     }
     default:
-      return null;
+      // 带 --org 的创建请求：组织语境的失败码给专项 hint（E_ORG_NOT_FOUND / E_FORBIDDEN /
+      // E_ORG_ALIAS_UNSUPPORTED / E_ORG_ANONYMOUS_UNSUPPORTED；E_SCHEMA＝老 hub 拒收 org 键，
+      // 按“不支持组织”提示）。不带 org 维持原状（null，交给 hubFailure 的通用口径）
+      return ctx.org !== undefined ? orgLandingHint(code || null, true) ?? null : null;
   }
 }
 
@@ -301,6 +311,13 @@ function jsonItem(it: CollectionItem): Record<string, unknown> {
 }
 
 export async function runCollection(opts: CollectionOpts): Promise<number> {
+  // 选项袋各子命令共用：--org 只有 new 认识，别处带了是传错地方——静默忽略会让 agent 以为落点生效了
+  if (opts.org !== undefined && opts.action !== 'new') {
+    throw new UsageError(
+      '--org only applies to collection new — other subcommands address the collection by its owner/name',
+      NEW_USAGE,
+    );
+  }
   const dataDir = opts.dataDir ?? defaultDataDir();
   const remote = hubUrl();
   const positional = opts.positional;
@@ -365,13 +382,16 @@ export async function runCollection(opts: CollectionOpts): Promise<number> {
       }
       const name = positional[0];
       if (name.includes('/')) {
-        throw new UsageError('a new collection is created under your account — give just the name', NEW_USAGE);
+        throw new UsageError('a new collection is created under your account — give just the name (to create under an organization, use --org)', NEW_USAGE);
       }
+      // 组织落点的互斥预检（--org 与别名署名同给是 E_USAGE，本地拦下不发请求）
+      const org = resolveOrgLanding(dataDir, opts.org, opts.alias, NEW_USAGE);
       const signing = resolveSigning(dataDir, opts.alias);
-      const body: Record<string, unknown> = { name, alias: signing.name };
+      // 带 org＝组织落点（请求不带 alias 键）；否则恒带 body.alias＝三级选法的结果
+      const body: Record<string, unknown> = org !== undefined ? { name, org } : { name, alias: signing.name };
       if (opts.description !== undefined) body.description = opts.description;
       if (opts.public === true) body.visibility = 'PUBLIC';
-      printJson(await writeCollection(dataDir, remote, 'POST', '/api/v1/collections', body, { name }, signing));
+      printJson(await writeCollection(dataDir, remote, 'POST', '/api/v1/collections', body, { name, org }, signing));
       return 0;
     }
     case 'show': {
