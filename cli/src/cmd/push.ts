@@ -18,7 +18,7 @@ import {
   type Repo,
 } from '../practice.js';
 import { resolveSigning, type Signing } from '../signature.js';
-import { resolveOrgLanding } from '../org.js';
+import { assertOrgLanding, resolveOrgLanding } from '../org.js';
 
 export interface PushOpts {
   dataDir?: string;
@@ -151,6 +151,9 @@ async function ensureHubInstance(
         EXIT.FAILED,
       );
     }
+    // 带组织落点时校验落点真的进了组织（老 hub 对不认识的 org 键静默忽略——内容会悄悄建到
+    // 个人名下）。校验在回填本地坐标之前：不能把 chain.json.owner 写成组织名
+    assertOrgLanding(body, org, { noun: 'practice', owner, name: repo.chain.name });
     repo.chain.owner = owner;
     return {
       owner,
@@ -160,6 +163,22 @@ async function ensureHubInstance(
   // 已有同名实例（E_DUPLICATE）→ 归属请求的目标命名空间：带 org=组织名，署名非空=署名段，否则=登录账号
   if (res.status === 409 || body.code === 'E_DUPLICATE') {
     if (org !== undefined) {
+      // 老 hub 对不认识的 org 键静默忽略：撞名可能指个人名下的同名实例。先读组织名下的
+      // 同名实例确认组织里真有它，才回填 owner=组织名；读不到（404）＝撞的是个人名下的
+      // 实例（老 hub 把落点当成了个人）——报 E_HUB_UNSUPPORTED，chain.owner 保持 null
+      const probe = await authedFetch(dataDir, `/api/v1/instances/${hubRefPath(org, repo.chain.name)}`);
+      if (probe.status === 404) {
+        throw new CliError(
+          'E_HUB_UNSUPPORTED',
+          `this hub ignored --org — an instance named "${repo.chain.name}" already exists under your account instead of the organization; nothing was created — push without --org to update it`,
+          EXIT.FAILED,
+        );
+      }
+      if (!probe.ok) {
+        // 探得到但读不了（403 等）：按 hub 的错误口径抛，不冒充“hub 不支持组织”
+        const probeBody = (await probe.json().catch(() => ({}))) as Record<string, unknown>;
+        throw await hubFailure(probe, orgLandingHint(typeof probeBody.code === 'string' ? probeBody.code : null, true));
+      }
       repo.chain.owner = org;
       return { owner: org };
     }

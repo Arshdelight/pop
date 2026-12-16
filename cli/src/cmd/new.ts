@@ -14,7 +14,7 @@ import { hint, printJson } from '../cli/output.js';
 import { stageRemoteDoc } from './commit.js';
 import { subtreeFiles } from '../workspace.js';
 import { resolveSigning } from '../signature.js';
-import { resolveOrgLanding } from '../org.js';
+import { assertOrgLanding, resolveOrgLanding } from '../org.js';
 
 export interface NewOpts {
   positional: string[];
@@ -179,6 +179,8 @@ async function newOnHub(name: string, file: string, messageOpt: string | undefin
       throw new CliError('E_HUB_ERROR', 'the hub accepted the instance but did not name its owner (hub version too old for the two-software model?)', EXIT.FAILED);
     }
     const owner = mkBody.owner;
+    // 带组织落点时校验落点真的进了组织（老 hub 静默忽略 org 键）——在落首版之前拦下
+    assertOrgLanding(mkBody, org, { noun: 'practice', owner, name });
     const address = `${owner}/${name}`;
 
     const res = await authedFetch(dataDir, `/api/v1/instances/${hubRefPath(owner, name)}/branches/main/revisions`, {

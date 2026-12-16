@@ -21,7 +21,7 @@ import { CliError, EXIT, NotLoggedInError, UsageError, hubFailure, scopeHint } f
 import { orgLandingHint } from '../cli/hub-hints.js';
 import { hint, printJson } from '../cli/output.js';
 import { resolveSigning, type Signing } from '../signature.js';
-import { resolveOrgLanding } from '../org.js';
+import { assertOrgLanding, resolveOrgLanding } from '../org.js';
 // 改署名的本地预检用 SDK 的名字规则（与 alias 命令同源：@arshdelight/pop-sdk/names）
 import { ACCOUNT_NAME_MAX, validateNameInput } from '@arshdelight/pop-sdk/names';
 
@@ -391,7 +391,12 @@ export async function runCollection(opts: CollectionOpts): Promise<number> {
       const body: Record<string, unknown> = org !== undefined ? { name, org } : { name, alias: signing.name };
       if (opts.description !== undefined) body.description = opts.description;
       if (opts.public === true) body.visibility = 'PUBLIC';
-      printJson(await writeCollection(dataDir, remote, 'POST', '/api/v1/collections', body, { name, org }, signing));
+      const created = await writeCollection(dataDir, remote, 'POST', '/api/v1/collections', body, { name, org }, signing);
+      // 带组织落点时校验落点真的进了组织（老 hub 静默忽略 org 键——实践集会悄悄建到个人名下）。
+      // 落点主人从应答的 owner 读（hub 的创建应答 owner 恒是字符串；读不到给 null）
+      const replyOwner = typeof created.owner === 'string' && created.owner !== '' ? created.owner : null;
+      assertOrgLanding(created, org, { noun: 'collection', owner: replyOwner, name });
+      printJson(created);
       return 0;
     }
     case 'show': {

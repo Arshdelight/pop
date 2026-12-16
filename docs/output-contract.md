@@ -53,6 +53,7 @@
 | SDK 的 code | 1 | SDK 抛的 `PracticeError`（`E_NOT_FOUND`、`E_PARSE`、`E_SCHEMA`、`E_JSON`、`E_MISSING` …），`code` 原样，`hint` 取它的 `hint` |
 | `E_CLONE_INCOMPLETE` | 1 | `clone` 有修订拉不下来；`details` 逐条列拉不下来的哈希与原因 |
 | `E_LOCAL` | 1 | 本地状态不满足、又没有更具体的码（比如“已经在那个位置”） |
+| `E_WEB_ONLY` | 1 | 只开网页会话的动作（`org transfer`／`dissolve`／`rename`／`set`）：**不调 hub**，本地直接报——`message`/`hint` 带组织设置页地址（`<hub>/o/<org>?tab=settings`），`details` 是 `[{ code, message, web_url }]` |
 | `E_INTERNAL` | 1 | 其它没预料到的异常（堆栈打到 stderr） |
 | `E_LOGIN_ME_FAILED`、`E_IDENTITY_HUB_MISMATCH` | 1、2 | 登录后读不到账号名；身份文件签发的 hub 与这次要连的不一致 |
 
@@ -76,7 +77,12 @@ this credential has no practice:delete — sign in again with:
 - `E_ORG_ALIAS_UNSUPPORTED`（400）：组织里的内容没有别名署名（CLI 本地已拦 `--org`＋非主名署名，理论上到不了 hub）；
 - `E_ORG_ANONYMOUS_UNSUPPORTED`（400）：组织的内容不能匿名；
 - 老 hub：组织实例列表没有这条路由（404 不带 code）→ `E_HUB_UNSUPPORTED`；创建请求上应答不带 code 的失败，hint 只说“这个 hub 不支持组织”——**不写版本号**（hub 的发版号未定）。`E_SCHEMA` **不**按“不支持”提示：新版 hub 的字段校验错误也是 `E_SCHEMA`，真原因不能被盖掉；
-- `collection` 的其它子命令（`set`／`add` 等）带 `--org` → `E_USAGE`、退出 64、不发请求（选项袋各子命令共用，`--org` 只有 `collection new` 认识——静默忽略会让 agent 以为落点生效了）。
+- `collection` 的其它子命令（`set`／`add` 等）带 `--org` → `E_USAGE`、退出 64、不发请求（选项袋各子命令共用，`--org` 只有 `collection new` 认识——静默忽略会让 agent 以为落点生效了）；
+- **成功后落点校验（2026-12-16 ⑦b 补）**：老 hub 对请求体里不认识的 `org` 键是**静默忽略**的——带 `--org` 打到老 hub，内容会悄悄建到个人名下。四个创建入口在带 `--org` 且 hub 回**成功**之后校验：应答的 `owner_kind` 必须是 `"org"`（新版 hub 的创建应答恒带），不是（缺键、或 `"profile"`）→ `E_HUB_UNSUPPORTED`、退出 1，`message` 写清已经发生的事与补救：``this hub ignored --org — the practice was created under `"<owner>/<name>"` instead; delete it with `practi delete <owner>/<name> --yes` if that is not what you want``（collection 的措辞换成 the collection 与 `practi collection delete <name> --yes`）。校验在回填本地坐标**之前**——push 的 `chain.json.owner` 保持 null，不会被写成组织名。`push` 首推撞名（409 `E_DUPLICATE`）带 org 时先 `GET /api/v1/instances/<org>/<name>` 确认组织里真有同名实例，才回填 `owner`＝组织名；404 → 同样的 `E_HUB_UNSUPPORTED`（老 hub 把落点当成了个人）。
+
+### 组织与协作命令的失败码 hint（2026-12-16 ⑦b）
+
+`org`／`collaborator`／`transfer` 被 hub 拒绝时的失败码各配专项 hint（一种原因一个码、理由写具体；表在 `cli/src/cli/hub-hints.ts` 的 `MEMBERSHIP_HINTS`，经 `membershipHint` 取用——⑦a 落点表的 `E_ORG_NOT_FOUND` 等一并取到，不重复）：`E_ACCOUNT_NOT_FOUND`、`E_ORG_MEMBER_EXISTS`、`E_ORG_MEMBER_NOT_FOUND`、`E_ORG_MEMBER_QUOTA`、`E_ORG_JOIN_QUOTA`、`E_ORG_CREATE_QUOTA`、`E_LAST_OWNER`、`E_INVITATION_NOT_FOUND`、`E_INVITATION_STATE`、`E_COLLABORATOR_REDUNDANT`、`E_COLLABORATOR_QUOTA`、`E_COLLABORATOR_ANONYMOUS_UNSUPPORTED`、`E_COLLABORATOR_NOT_FOUND`、`E_CONFIRM_MISMATCH`、`E_INSTANCE_ALREADY_IN_ORG`、`E_ORG_GOVERNANCE_COOKIE_ONLY`、`E_FORBIDDEN`、`E_DUPLICATE`、`E_NAME_REJECTED`、`E_ORG_PROTECTED`。`E_SCOPE` 不进表——重登命令由 hubFailure 的既有口径按凭据现有的范围自动生成。
 
 ### `--alias` 查无就建（2026-12-12）
 
@@ -158,6 +164,21 @@ this credential has no practice:delete — sign in again with:
 | `collection new` / `set` / `add` / `remove` | hub 应答原样；`add`、`remove` 的后果提示进同一对象上的 `warnings`。`new` 的 `--alias <n>`：创建请求恒带 body `alias`（三级选法的结果，`""`＝主名；显式给的名字还不是你的别名时自动建，见“`--alias` 查无就建”）。`new` 的 `--org <组织名>`（2026-12-16 组织席位）：实践集建到组织名下，请求带 body `org`、**不带 `alias` 键**；应答原样输出（`owner`＝组织现用名，`owner_kind` 应答带了就有）；`--org` 与别名署名同给 → `E_USAGE`、退出 64、不发请求（见“组织落点 `--org` 的失败码”）。`add` 的 `--alias <n>` 只配 `--fork\|--mirror`（2026-12-12 起）：fork／镜像收藏的落点**跟随实践集所在的署名空间**——先读实践集全视图，`owner.account`＝当前账号名（不分大小写）→ 主名空间、body `alias` 发空串；否则＝别名名、发别名名；`PRACTI_ALIAS` 与 `practi alias use` 的本机记录不参与落点。显式 `--alias` 先过本地格式预检（不合法 → `E_USAGE`、退出 64），归一后与实践集的署名空间一致才照发；不一致 → `E_ALIAS_MISMATCH`、退出 1，本地拦截不发任何写请求（表见第三节）。这个判定只对自己的实践集做（全视图的 `mine` 为真）；往别人的实践集做 fork 收藏不做判定，请求照旧发出，由 hub 回 404 `E_COLLECTION_NOT_FOUND`。普通收藏不产生新内容：不多发请求，请求体照旧带三级选法的 `alias`。`set` 的 `--alias <name\|"">`：改署名同 `set` 行（未传不带键、`""`＝回主名、非空先过本地预检、撞名 409 `E_DUPLICATE`、查无就建——见“`--alias` 查无就建”） |
 | `collection move` | hub 应答原样；已经在目标位置（不连 hub、退出 0）时 `{ "position": <位置>, "moved": false }` |
 | `collection delete` | hub 应答原样；`--dry-run` 时 `{ dry_run: true, would_delete: "<命令行里的地址>", practices_stay: true }`（不连 hub、退出 0）。没带 `--yes` → `E_USAGE`、退出 64 |
+| `org ls` | `{ results: [{ org, role }] }`——我参加的组织（GET /api/auth/me 的 `memberships`），按组织名排序；旧版 hub 没有这个键 → `{ results: [] }` |
+| `org show <org>` / `org instances <org>` | hub 应答原样 |
+| `org create <name> [--bio <text>]` | hub 应答原样（201：`{ name, role: "owner", visibility }`）。组织名先过本地名字预检（总则第 11 条，1-20 个字符；不合法 → `E_USAGE`、退出 64、不发请求），发送前归一 |
+| `org members <org>` | `{ results: [...] }`——hub 给的成员数组包一层 |
+| `org invite <org> <account> [--role member\|admin]` | hub 应答原样；stderr 一行提示“对方需自行接受”——`practi org invitations` → `practi org accept <id>`。缺省 role 是 member；`--role` 不是 member/admin、账号名不合规 → `E_USAGE`、退出 64、不发请求 |
+| `org withdraw <org> <id> --yes` / `org role <org> <account> <member\|admin>` / `org remove <org> <account> --yes` / `org leave <org> --yes` | hub 应答原样。`--yes` 缺失、role 取值不合法、账号名不合规 → `E_USAGE`、退出 64、不发请求（`--yes` 的 message 说清后果、usage 给重跑命令）；组织名与账号名发请求前先过本地名字预检。路径的 `<org>`／`<account>`／`<id>` 段逐段 encodeURIComponent |
+| `org invitations [<org>]` | hub 应答原样（`{ results: [...] }`）。不带参数＝发给本人的待处理邀请（GET /api/v1/orgs/invitations）；带 `<org>`＝本组织发出的待接受邀请（owner/admin 可读） |
+| `org accept <id>` / `org reject <id>` | hub 应答原样（POST /api/v1/orgs/invitations/`<id>`/accept\|reject） |
+| `org transfer <org>` / `org dissolve <org>` / `org rename <org> [<new-name>]` / `org set <org>` | **不调 hub**（连 hub 也是 403 `E_ORG_GOVERNANCE_COOKIE_ONLY`），本地 `E_WEB_ONLY`、退出 1：`message`/`hint` 是 `organization transfer is web-only — open <hub>/o/<org>?tab=settings in a browser (an API token cannot do it)`（四个子命令各按动作措辞），`details` 是 `[{ code: "E_WEB_ONLY", message, web_url: "<hub>/o/<org>?tab=settings" }]` |
+| `collaborator list <owner>/<name>` | `{ results: [...] }`——hub 给的协作者数组包一层 |
+| `collaborator invite <owner>/<name> <account> [--role viewer\|editor]` | hub 应答原样；stderr 一行提示“对方需自行接受”——`practi collaborator invitations` → `practi collaborator accept <id>`。缺省 viewer；`--role` 不是 viewer/editor、账号名不合规 → `E_USAGE`、退出 64、不发请求 |
+| `collaborator role <owner>/<name> <account> <viewer\|editor>` / `collaborator remove <owner>/<name> <account> --yes` | hub 应答原样。role 取值不合法、账号名不合规、remove 缺 `--yes` → `E_USAGE`、退出 64、不发请求 |
+| `collaborator invitations` | hub 应答原样（`{ results: [...] }`，发给本人的实例邀请） |
+| `collaborator accept <id>` / `collaborator reject <id>` | hub 应答原样（POST /api/v1/instances/invitations/`<id>`/accept\|reject） |
+| `transfer [<owner>/<name>] --to <org> --yes` | hub 应答原样＋同一对象上追加 `"local_owner_updated": true \| false`。坐标：显式 `<owner>/<name>`；不带坐标时用当前目录的本地实践（owner 为 null → `E_USAGE`“先 push 再转属”；不是实践又不带坐标 → `E_USAGE`；`owner`/`name` 都不本地预检，查无由 hub 的 404 接）。本地预检：`--to <org>` 必给，组织名先过本地名字预检（不合规 → `E_USAGE`、64）；`--yes` 缺失 → `E_USAGE`、64、零请求（message 是“地址变成 <org>/<name>，原地址不再可用”）；`practice:delete` 危险档预检照 `delete`（没有身份 → `E_NOT_LOGGED_IN`、2；范围已知且缺 → `E_SCOPE`、3、带重登命令）。请求体 `{ org, confirm: "<owner>/<name>" }`（hub 比对的是现用全址；账号在别处改过名的旧副本回 400 `E_CONFIRM_MISMATCH`——原码透传，hint 让用实践的现用地址再试）。成功后当前目录的本地实践就是被转的那个（chain.json 的 `owner`/`name` 与坐标一致，不分大小写）→ `chain.json.owner` 改成应答的组织现用名并落盘、`local_owner_updated: true`；否则 `false` 并在 stderr 提示“没有找到对应的本地副本，别的机器上的副本要把 chain.json 的 owner 改成组织名”。hub 404（地址已不解析）原样报错，不进改名自愈那条路 |
 
 ### 通用接口与别名
 

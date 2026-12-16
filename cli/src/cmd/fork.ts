@@ -5,7 +5,7 @@ import { CliError, UsageError } from '../cli/errors.js';
 import { hint, printJson } from '../cli/output.js';
 import { cloneRefString, cloneRepo, parseCloneRef, type CloneResult } from './clone.js';
 import { resolveSigning } from '../signature.js';
-import { resolveOrgLanding } from '../org.js';
+import { assertOrgLanding, resolveOrgLanding } from '../org.js';
 import { orgLandingHint } from '../cli/hub-hints.js';
 
 export interface ForkOpts {
@@ -89,6 +89,12 @@ export async function runFork(opts: ForkOpts): Promise<number> {
     }
     throw e;
   }
+  // 带组织落点时校验落点真的进了组织（老 hub 静默忽略 org 键——副本会悄悄建到个人名下）
+  assertOrgLanding(created as unknown as Record<string, unknown>, org, {
+    noun: 'practice',
+    owner: created.owner,
+    name: created.name,
+  });
   // 上游地址以 hub 回的 forked_from.ref 为准（匿名上游只有三段形）；旧版 hub 不给 ref 时
   // 回落命令行解析出的地址
   const upstreamRef = created.forked_from?.ref ?? src;

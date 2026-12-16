@@ -39,6 +39,63 @@ export const ORG_FORBIDDEN_HINT =
   'only members of the organization can create content in it — ask an owner or admin to add you as a member, or drop --org to create under your own account';
 
 /**
+ * 组织与协作命令（`practi org`、`practi collaborator`、`practi transfer`，2026-12-16 组织席位）
+ * 被 hub 拒绝时的专项 hint（key = hub 的 code）：一种原因一个码、理由写具体（总则第 10 条）。
+ * E_SCOPE 不进表——重登命令由 scopeHint 按凭据现有的范围生成（hubFailure 的既有口径）。
+ * ⑦a 的 ORG_HINTS（E_ORG_NOT_FOUND 等落点语境的）经 membershipHint 一并取到，不重复。
+ */
+const MEMBERSHIP_HINTS: Record<string, string> = {
+  E_ACCOUNT_NOT_FOUND:
+    'no account with that name — an alias is not an account and cannot be invited; check the spelling (the account name, not a display name)',
+  E_ORG_MEMBER_EXISTS:
+    'that account is already a member of the organization (inviting yourself counts as this too)',
+  E_ORG_MEMBER_NOT_FOUND:
+    'that account is not a member of the organization — `practi org members <org>` lists who is',
+  E_ORG_MEMBER_QUOTA:
+    'the organization is full — its member seat limit is reached; remove a member first, or raise the limit on the hub',
+  E_ORG_JOIN_QUOTA:
+    'you have joined the maximum number of organizations — leave one (`practi org leave <org> --yes`) before joining another',
+  E_ORG_CREATE_QUOTA:
+    'you have created the maximum number of organizations — dissolve or leave one first',
+  E_LAST_OWNER:
+    'the organization must keep exactly one owner — hand the owner role to another member (web only) or dissolve the organization (web only) first',
+  E_INVITATION_NOT_FOUND:
+    'no such pending invitation — it may have been withdrawn, already answered, or the id belongs to another organization or account',
+  E_INVITATION_STATE:
+    'the invitation is no longer pending (it was accepted, rejected or withdrawn) — `practi org invitations` / `practi collaborator invitations` list the ones still open',
+  E_COLLABORATOR_REDUNDANT:
+    'that account already has access — it is the instance owner, a member of the owning organization, or yourself',
+  E_COLLABORATOR_QUOTA:
+    'this instance is full — its collaborator seat limit is reached; remove a collaborator first',
+  E_COLLABORATOR_ANONYMOUS_UNSUPPORTED:
+    'an anonymous practice cannot have collaborators — make it private or public instead',
+  E_COLLABORATOR_NOT_FOUND:
+    'that account is not a collaborator on this instance — `practi collaborator list <owner>/<name>` lists who is',
+  E_CONFIRM_MISMATCH:
+    'the confirm address did not match the instance\'s current address — run the command again with the practice\'s current <owner>/<name> (an account may have been renamed since the local copy was made)',
+  E_INSTANCE_ALREADY_IN_ORG:
+    'the instance already belongs to an organization — only a personal practice can be transferred',
+  E_ORG_GOVERNANCE_COOKIE_ONLY:
+    'this is done in a web session on the hub only — an API token cannot do it; open the organization\'s page (/o/<org>?tab=settings) in a browser',
+  E_INSTANCE_NOT_FOUND:
+    'no instance at that address — check <owner>/<name> (`practi ls --remote` lists what you have)',
+  E_FORBIDDEN:
+    'you do not have the rights for this — owners and admins of the organization (or the instance owner) manage it; check your role with `practi org ls`',
+  E_DUPLICATE:
+    'that name is already taken (an organization name, or an instance name inside the organization) — pick a different one',
+  E_NAME_REJECTED:
+    'the name did not pass content review — try another one',
+  E_ORG_PROTECTED:
+    'that name is reserved on the hub and cannot be used for an organization — pick a different one',
+};
+
+/** org／collaborator／transfer 的失败码 → hint；⑦a 的落点表（E_ORG_NOT_FOUND 等）一并取到。
+ *  表里没有的码返回 undefined，交给 hubFailure 的通用口径。 */
+export function membershipHint(code: string): string | undefined {
+  return MEMBERSHIP_HINTS[code] ?? ORG_HINTS[code];
+}
+
+/**
  * 带 `--org` 的创建请求的失败码 → 能照着做的 hint（org 没给时恒 undefined，调用处不用分叉）。
  * 应答不带 code 的失败按“这个 hub 不支持组织”提示、不写版本号（hub 的发版号未定）；
  * E_SCHEMA **不**按不支持提示——新版 hub 的字段校验错误（422）也是 E_SCHEMA，提示成

@@ -479,9 +479,50 @@ practi collection move <[owner/]collection> <[owner/]practice|#N> --to <N>
                                            # #N = the item's number in `collection show`
 ```
 
-## Organizations
+## Organizations and collaboration
 
-An **organization** (`/o/<name>`) can own practices and collections. Members (owner/admin/member) create into it with `--org <org>` on the four creation commands: `push` (first push only — the landing is set then), `new --file`, `fork` and `collection new`. The reply's `owner` is the organization's current name and `owner_kind` says `org` (successful outputs carry it when the hub sends it); `clone`, `pull`, `push`, `set` and `collection add` work on an organization's instances by the same `<owner>/<name>` coordinates as accounts — no new flags there. `practi ls --remote <org>` lists an organization's practices (login required: when the name is no account, the listing falls back from accounts to organizations; unknown org and private non-member are the same 404 `E_ORG_NOT_FOUND`), and `practi ls --shared` lists the instances you collaborate on, with your `role`. Content under an organization carries **no alias signature**: `--org` together with a non-main signature (`--alias`, `PRACTI_ALIAS` or the `practi alias use` record) is a usage error (exit 64, nothing is sent). Organization governance — transfer, rename, dissolution, profile — is web-only; the `org:manage` scope (in the default login set) covers member management only.
+An **organization** (`/o/<name>`) can own practices and collections. Members (owner/admin/member) create into it with `--org <org>` on the four creation commands: `push` (first push only — the landing is set then), `new --file`, `fork` and `collection new`. The reply's `owner` is the organization's current name and `owner_kind` says `org` (successful outputs carry it when the hub sends it); `clone`, `pull`, `push`, `set` and `collection add` work on an organization's instances by the same `<owner>/<name>` coordinates as accounts — no new flags there. Content under an organization carries **no alias signature**: `--org` together with a non-main signature (`--alias`, `PRACTI_ALIAS` or the `practi alias use` record) is a usage error (exit 64, nothing is sent). `practi ls --remote <org>` lists an organization's practices (login required: when the name is no account, the listing falls back from accounts to organizations; unknown org and private non-member are the same 404 `E_ORG_NOT_FOUND`).
+
+```bash
+practi org ls                              # the organizations you belong to, with your role in
+                                           # each: { results: [{ org, role }] }, sorted by name
+practi org show <org>                      # profile, your role, pending transfer flags
+practi org create <name> [--bio <text>]    # create an organization (you become its owner)
+practi org instances <org>                 # the practices the organization owns
+practi org members <org>                   # the member roster with roles
+practi org invite <org> <account> [--role member|admin]
+                                           # invite an account (default role: member) — the
+                                           # invitee accepts it themselves:
+                                           # `practi org invitations` → `practi org accept <id>`
+practi org withdraw <org> <id> --yes       # withdraw a pending invitation
+practi org role <org> <account> <member|admin>   # change a member's role
+practi org remove <org> <account> --yes    # remove a member (content they created stays)
+practi org leave <org> --yes               # leave the organization (the owner cannot)
+```
+
+Typical flow: `practi org create <name>` → `practi org invite <org> <teammate>` → they accept (`practi org invitations` → `practi org accept <id>`) → members create with `--org <org>` as above. An instance can also have **collaborators** — a viewer reads and discusses, an editor can also push and manage branches:
+
+```bash
+practi collaborator list <owner>/<name>    # who collaborates, with roles
+practi collaborator invite <owner>/<name> <account> [--role viewer|editor]
+                                           # invite (default viewer) — accepted by the invitee:
+                                           # `practi collaborator invitations` → `practi collaborator accept <id>`
+practi collaborator role <owner>/<name> <account> <viewer|editor>   # change a role
+practi collaborator remove <owner>/<name> <account> --yes           # remove one
+practi ls --shared                         # the instances you collaborate on, with your role
+```
+
+A personal practice can move under an organization (`practi transfer` needs the `practice:delete` scope — request it at login with `--scopes`):
+
+```bash
+practi transfer [<owner>/<name>] --to <org> --yes
+                                           # the address becomes <org>/<name> and the old one
+                                           # stops resolving; without an address the practice
+                                           # in the current directory is taken; a matching local
+                                           # copy follows (local_owner_updated says so)
+```
+
+Organization governance — **transfer of the organization itself, dissolution, rename, profile and visibility — is web-only**: `practi org transfer|dissolve|rename|set` answer `E_WEB_ONLY` with the organization's settings page (`<hub>/o/<org>?tab=settings`) in `details.web_url`, because an API token cannot do them. The `org:manage` scope (in the default login set) covers member management only.
 
 ## Aliases (signing names for agents)
 

@@ -41,6 +41,16 @@ interface MockState {
   /** /api/auth/me 的 collaborations（null＝旧 hub：键不给） */
   collaborations: Row[] | null;
   searchRows: Row[];
+  /** 落点校验（A0）：true＝老 hub 静默忽略 org 键——创建应答 owner=个人账号、不带 owner_kind */
+  ignoreOrg: boolean;
+  /** 首推撞名：这些名字 POST /api/v1/instances 回 409 E_DUPLICATE */
+  dupNames: Set<string>;
+  /** /api/auth/me 的 memberships（null＝旧 hub：键不给） */
+  memberships: Row[] | null;
+  /** POST /api/v1/orgs（org create）的请求体（按序） */
+  orgCreates: Row[];
+  /** POST /api/v1/orgs/<org>/invitations（org invite）的请求体（按序） */
+  orgInvites: Row[];
 }
 
 let server: http.Server;
@@ -71,6 +81,11 @@ function resetHub(): void {
     orgRows: [],
     collaborations: [],
     searchRows: [],
+    ignoreOrg: false,
+    dupNames: new Set(),
+    memberships: null,
+    orgCreates: [],
+    orgInvites: [],
   };
 }
 
@@ -142,17 +157,93 @@ beforeAll(async () => {
       return;
     }
     if (p === '/api/auth/me' && req.method === 'GET') {
-      respond(res, 200, mock.collaborations === null ? { username: ME } : { username: ME, collaborations: mock.collaborations });
+      respond(res, 200, {
+        username: ME,
+        ...(mock.collaborations !== null ? { collaborations: mock.collaborations } : {}),
+        ...(mock.memberships !== null ? { memberships: mock.memberships } : {}),
+      });
+      return;
+    }
+    // ── org 命令组的桩（2026-12-16 ⑦b）──
+    const orgInfo = /^\/api\/v1\/orgs\/(?!invitations$)([^/]+)$/.exec(p);
+    if (orgInfo && req.method === 'GET') {
+      respond(res, 200, { name: decodeURIComponent(orgInfo[1]!), bio: null, visibility: 'PRIVATE', my_role: 'owner', transfer_pending: false, transfer_invites_me: false, created_at: '2026-12-16T00:00:00.000Z', updated_at: '2026-12-16T00:00:00.000Z' });
+      return;
+    }
+    if (p === '/api/v1/orgs' && req.method === 'POST') {
+      mock.orgCreates.push(body);
+      respond(res, 201, { name: body.name, role: 'owner', visibility: 'PRIVATE' });
+      return;
+    }
+    const orgMembers = /^\/api\/v1\/orgs\/([^/]+)\/members$/.exec(p);
+    if (orgMembers && req.method === 'GET') {
+      respond(res, 200, [
+        { account: 'bob', role: 'member', joined_at: '2026-12-16T00:00:00.000Z', avatar_url: null },
+        { account: 'alice', role: 'admin', joined_at: '2026-12-15T00:00:00.000Z', avatar_url: null },
+      ]);
+      return;
+    }
+    const orgMember = /^\/api\/v1\/orgs\/([^/]+)\/members\/([^/]+)$/.exec(p);
+    if (orgMember && req.method === 'PATCH') {
+      respond(res, 200, { account: decodeURIComponent(orgMember[2]!), role: body.role });
+      return;
+    }
+    if (orgMember && req.method === 'DELETE') {
+      respond(res, 200, { account: decodeURIComponent(orgMember[2]!), removed: true });
+      return;
+    }
+    const orgInvitePost = /^\/api\/v1\/orgs\/([^/]+)\/invitations$/.exec(p);
+    if (orgInvitePost && req.method === 'POST') {
+      mock.orgInvites.push(body);
+      respond(res, 201, { id: 'inv-1', account: body.account, role: body.role, state: 'pending', reopened: false });
+      return;
+    }
+    const orgInviteWithdraw = /^\/api\/v1\/orgs\/([^/]+)\/invitations\/([^/]+)$/.exec(p);
+    if (orgInviteWithdraw && req.method === 'DELETE') {
+      respond(res, 200, { id: decodeURIComponent(orgInviteWithdraw[2]!), withdrawn: true });
+      return;
+    }
+    if (p === '/api/v1/orgs/invitations' && req.method === 'GET') {
+      respond(res, 200, { results: [{ id: 'inv-2', org: ORG, role: 'member', created_at: '2026-12-16T00:00:00.000Z', inviter_account: 'alice' }] });
+      return;
+    }
+    if (orgInvitePost && req.method === 'GET') {
+      respond(res, 200, { results: [{ id: 'inv-1', account: 'bob', role: 'admin', created_at: '2026-12-16T00:00:00.000Z', inviter_account: ME }] });
+      return;
+    }
+    const orgInviteAnswer = /^\/api\/v1\/orgs\/invitations\/([^/]+)\/(accept|reject)$/.exec(p);
+    if (orgInviteAnswer && req.method === 'POST') {
+      respond(res, 200, { id: decodeURIComponent(orgInviteAnswer[1]!), state: orgInviteAnswer[2] === 'accept' ? 'accepted' : 'rejected' });
+      return;
+    }
+    const orgLeave = /^\/api\/v1\/orgs\/([^/]+)\/leave$/.exec(p);
+    if (orgLeave && req.method === 'POST') {
+      respond(res, 200, { org: decodeURIComponent(orgLeave[1]!), left: true });
       return;
     }
     if (p === '/api/v1/instances' && req.method === 'POST') {
       mock.createdInstances.push(body);
-      mock.views.set(`${ORG}/${String(body.name)}`, ORG); // 创建成功即在架（视图 200）
-      respond(res, 201, { id: `inst-${body.name}`, name: body.name, visibility: body.visibility ?? 'PRIVATE', owner: ORG, owner_kind: 'org' });
+      const createdName = String(body.name);
+      if (mock.dupNames.has(createdName)) {
+        respond(res, 409, { error: 'Duplicate', code: 'E_DUPLICATE' });
+        return;
+      }
+      if (mock.ignoreOrg) {
+        // 老 hub：静默忽略 org 键——实例建在个人名下，应答 owner=个人账号、无 owner_kind
+        mock.views.set(`${ME}/${createdName}`, ME);
+        respond(res, 201, { id: `inst-${createdName}`, name: createdName, visibility: body.visibility ?? 'PRIVATE', owner: ME });
+        return;
+      }
+      mock.views.set(`${ORG}/${createdName}`, ORG); // 创建成功即在架（视图 200）
+      respond(res, 201, { id: `inst-${createdName}`, name: createdName, visibility: body.visibility ?? 'PRIVATE', owner: ORG, owner_kind: 'org' });
       return;
     }
     if (p === '/api/v1/collections' && req.method === 'POST') {
       mock.collectionCreates.push(body);
+      if (mock.ignoreOrg) {
+        respond(res, 201, { id: `col-${body.name}`, name: body.name, visibility: body.visibility ?? 'PRIVATE', owner: ME });
+        return;
+      }
       respond(res, 201, { id: `col-${body.name}`, name: body.name, visibility: body.visibility ?? 'PRIVATE', owner: ORG, owner_kind: 'org' });
       return;
     }
@@ -166,6 +257,18 @@ beforeAll(async () => {
         return;
       }
       const createdName = typeof body.name === 'string' && body.name !== '' ? body.name : name;
+      if (mock.ignoreOrg) {
+        mock.views.set(`${ME}/${createdName}`, ME);
+        respond(res, 201, {
+          id: `fork-${createdName}`,
+          name: createdName,
+          visibility: 'PUBLIC',
+          owner: ME,
+          forked_from: { owner, name, ref: `${owner}/${name}` },
+          mirror: false,
+        });
+        return;
+      }
       mock.views.set(`${ORG}/${createdName}`, ORG);
       respond(res, 201, {
         id: `fork-${createdName}`,
@@ -583,5 +686,250 @@ describe('scope 表：org:manage', () => {
     expect(DEFAULT_LOGIN_SCOPES).toContain('org:manage');
     expect(DEFAULT_LOGIN_SCOPES).not.toContain('practice:delete');
     expect(DEFAULT_LOGIN_SCOPES).toHaveLength(KNOWN_SCOPES.length - 1);
+  });
+});
+
+describe('落点校验（A0）：老 hub 静默忽略 org 键，带 --org 的创建成功后拦下', () => {
+  it('push --org：创建应答不带 owner_kind → E_HUB_UNSUPPORTED，message 带建出来的地址与删除命令；chain.owner 保持 null', async () => {
+    const home = await hubHome();
+    mock.ignoreOrg = true;
+    const repo = await practiceWithCommit(home, 'p');
+    const r = await runIn(repo, home, ['push', '--org', ORG]);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_HUB_UNSUPPORTED');
+    expect(body.message).toContain(`"${ME}/p"`);
+    expect(body.message).toContain(`practi delete ${ME}/p --yes`);
+    expect(chainOf(repo).owner).toBeNull(); // 没有被写成组织名
+  });
+
+  it('push --org 首推撞名、组织里查无同名（探组织 404）→ E_HUB_UNSUPPORTED；chain.owner 保持 null', async () => {
+    const home = await hubHome();
+    mock.dupNames.add('dup');
+    const repo = await practiceWithCommit(home, 'dup');
+    const r = await runIn(repo, home, ['push', '--org', ORG]);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_HUB_UNSUPPORTED');
+    expect(body.message).toContain('already exists under your account');
+    expect(chainOf(repo).owner).toBeNull();
+    // 探的是组织名下的地址
+    expect(mock.requests.some((q) => q.method === 'GET' && q.path === `/api/v1/instances/${ORG}/dup`)).toBe(true);
+  });
+
+  it('push --org 首推撞名、组织里确有同名（探组织 200）→ 回填组织名照常推', async () => {
+    const home = await hubHome();
+    mock.dupNames.add('dup');
+    mock.views.set(`${ORG}/dup`, ORG);
+    const repo = await practiceWithCommit(home, 'dup');
+    const r = await runIn(repo, home, ['push', '--org', ORG]);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(json(r.stdout)).toMatchObject({ practice: `${ORG}/dup`, created: true, action: 'pushed' });
+    expect(chainOf(repo).owner).toBe(ORG);
+  });
+
+  it('new --file --org：创建应答不带 owner_kind → E_HUB_UNSUPPORTED，且首版请求没有发出', async () => {
+    const home = await hubHome();
+    mock.ignoreOrg = true;
+    const file = writeDoc(tempDataDir(), 'hub-only.json', DOC);
+    const r = await pop(home, ['new', 'hub-only', '--file', file, '--org', ORG]);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_HUB_UNSUPPORTED');
+    expect(body.message).toContain(`"${ME}/hub-only"`);
+    expect(mock.requests.some((q) => q.method === 'POST' && q.path.includes('/branches/main/revisions'))).toBe(false);
+  });
+
+  it('fork --org：副本应答不带 owner_kind → E_HUB_UNSUPPORTED，message 带个人名下的地址', async () => {
+    const home = await hubHome();
+    mock.ignoreOrg = true;
+    mock.views.set('alice/deploy', 'alice');
+    const r = await pop(home, ['fork', 'alice/deploy', '--org', ORG]);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_HUB_UNSUPPORTED');
+    expect(body.message).toContain(`"${ME}/deploy"`);
+    expect(body.message).toContain(`practi delete ${ME}/deploy --yes`);
+  });
+
+  it('collection new --org：应答不带 owner_kind → E_HUB_UNSUPPORTED，删除命令指 collection delete', async () => {
+    const home = await hubHome();
+    mock.ignoreOrg = true;
+    const r = await pop(home, ['collection', 'new', 'team-list', '--org', ORG]);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_HUB_UNSUPPORTED');
+    expect(body.message).toContain(`"${ME}/team-list"`);
+    expect(body.message).toContain('practi collection delete team-list --yes');
+  });
+});
+
+describe('org 命令组', () => {
+  it('ls：memberships → { results } 按组织名排序；旧 hub 没有这个键 → { results: [] }', async () => {
+    const home = await hubHome();
+    mock.memberships = [
+      { org: 'zeta', role: 'member' },
+      { org: 'acme', role: 'owner' },
+      { org: 'mid', role: 'admin' },
+    ];
+    const r = await pop(home, ['org', 'ls']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(json(r.stdout)).toEqual({
+      results: [
+        { org: 'acme', role: 'owner' },
+        { org: 'mid', role: 'admin' },
+        { org: 'zeta', role: 'member' },
+      ],
+    });
+
+    const oldHub = await hubHome(); // memberships 保持 null（旧 hub 的 me）
+    const stale = await pop(oldHub, ['org', 'ls']);
+    expect(stale.code).toBe(0);
+    expect(json(stale.stdout)).toEqual({ results: [] });
+  });
+
+  it('create：POST /api/v1/orgs 请求体带归一后的名字与 bio；201 应答原样；名字不合规 → 64 零请求', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['org', 'create', 'Acme', '--bio', 'the team']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(mock.orgCreates).toEqual([{ name: 'acme', bio: 'the team' }]);
+    expect(json(r.stdout)).toEqual({ name: 'acme', role: 'owner', visibility: 'PRIVATE' });
+
+    const bad = await pop(home, ['org', 'create', 'not a name!']);
+    expect(bad.code).toBe(64);
+    expect(json(bad.stdout).error.code).toBe('E_USAGE');
+    expect(json(bad.stdout).error.message).toContain('is not a valid organization name');
+    expect(mock.orgCreates).toHaveLength(1); // 不合规那次没发请求
+  });
+
+  it('show / instances：hub 应答原样；members：hub 的数组包成 { results }', async () => {
+    const home = await hubHome();
+    const shown = await pop(home, ['org', 'show', ORG]);
+    expect(shown.code).toBe(0);
+    expect(json(shown.stdout)).toMatchObject({ name: ORG, my_role: 'owner' });
+
+    const inst = await pop(home, ['org', 'instances', ORG]);
+    expect(inst.code).toBe(0);
+    expect(json(inst.stdout)).toEqual({ results: [] });
+
+    const members = await pop(home, ['org', 'members', ORG]);
+    expect(members.code).toBe(0);
+    expect(json(members.stdout)).toEqual({
+      results: [
+        { account: 'bob', role: 'member', joined_at: '2026-12-16T00:00:00.000Z', avatar_url: null },
+        { account: 'alice', role: 'admin', joined_at: '2026-12-15T00:00:00.000Z', avatar_url: null },
+      ],
+    });
+  });
+
+  it('invite：缺省 role member、--role admin；stderr 提示对方自行接受；--role 不合法 → 64 零请求', async () => {
+    const home = await hubHome();
+    const plain = await pop(home, ['org', 'invite', ORG, 'bob']);
+    expect(plain.code, `stdout=${plain.stdout} stderr=${plain.stderr}`).toBe(0);
+    expect(mock.orgInvites).toEqual([{ account: 'bob', role: 'member' }]);
+    expect(json(plain.stdout)).toMatchObject({ id: 'inv-1', state: 'pending' });
+    expect(plain.stderr).toContain('practi org invitations');
+    expect(plain.stderr).toContain('practi org accept');
+
+    const admin = await pop(home, ['org', 'invite', ORG, 'carol', '--role', 'admin']);
+    expect(admin.code).toBe(0);
+    expect(mock.orgInvites[1]).toEqual({ account: 'carol', role: 'admin' });
+
+    const badRole = await pop(home, ['org', 'invite', ORG, 'dave', '--role', 'owner']);
+    expect(badRole.code).toBe(64);
+    expect(json(badRole.stdout).error.message).toContain('--role expects member or admin');
+    const badName = await pop(home, ['org', 'invite', ORG, 'not an account!']);
+    expect(badName.code).toBe(64);
+    expect(json(badName.stdout).error.message).toContain('is not a valid account name');
+    expect(mock.orgInvites).toHaveLength(2); // 两笔不合规都没发请求
+  });
+
+  it('withdraw / remove / leave：缺 --yes → 64 且零请求；带 --yes 的方法与路径正确', async () => {
+    const home = await hubHome();
+    for (const args of [
+      ['org', 'withdraw', ORG, 'inv-1'],
+      ['org', 'remove', ORG, 'bob'],
+      ['org', 'leave', ORG],
+    ]) {
+      const r = await pop(home, args);
+      expect(r.code, `${args.join(' ')}: stdout=${r.stdout}`).toBe(64);
+      const body = json(r.stdout).error;
+      expect(body.code).toBe('E_USAGE');
+      expect(body.message).toContain('re-run with --yes');
+      expect(body.usage).toContain('--yes');
+    }
+    expect(mock.requests).toEqual([]);
+
+    const withdraw = await pop(home, ['org', 'withdraw', ORG, 'inv-1', '--yes']);
+    expect(withdraw.code).toBe(0);
+    expect(json(withdraw.stdout)).toEqual({ id: 'inv-1', withdrawn: true });
+
+    const remove = await pop(home, ['org', 'remove', ORG, 'bob', '--yes']);
+    expect(remove.code).toBe(0);
+    expect(json(remove.stdout)).toEqual({ account: 'bob', removed: true });
+
+    const leave = await pop(home, ['org', 'leave', ORG, '--yes']);
+    expect(leave.code).toBe(0);
+    expect(json(leave.stdout)).toEqual({ org: ORG, left: true });
+
+    const paths = mock.requests.filter((q) => q.path.includes('/invitations/') || q.path.endsWith('/members/bob') || q.path.endsWith('/leave')).map((q) => `${q.method} ${q.path}`);
+    expect(paths).toEqual([`DELETE /api/v1/orgs/${ORG}/invitations/inv-1`, `DELETE /api/v1/orgs/${ORG}/members/bob`, `POST /api/v1/orgs/${ORG}/leave`]);
+  });
+
+  it('role：PATCH /api/v1/orgs/<org>/members/<account> body { role }；取值不合法 → 64', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['org', 'role', ORG, 'bob', 'admin']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(json(r.stdout)).toEqual({ account: 'bob', role: 'admin' });
+
+    const bad = await pop(home, ['org', 'role', ORG, 'bob', 'owner']);
+    expect(bad.code).toBe(64);
+    expect(json(bad.stdout).error.message).toContain('member or admin');
+  });
+
+  it('invitations：不带参数打 /api/v1/orgs/invitations（发给本人的）；带组织打 /api/v1/orgs/<org>/invitations', async () => {
+    const home = await hubHome();
+    const mine = await pop(home, ['org', 'invitations']);
+    expect(mine.code).toBe(0);
+    expect(json(mine.stdout)).toEqual({ results: [{ id: 'inv-2', org: ORG, role: 'member', created_at: '2026-12-16T00:00:00.000Z', inviter_account: 'alice' }] });
+
+    const sent = await pop(home, ['org', 'invitations', ORG]);
+    expect(sent.code).toBe(0);
+    expect(json(sent.stdout)).toEqual({ results: [{ id: 'inv-1', account: 'bob', role: 'admin', created_at: '2026-12-16T00:00:00.000Z', inviter_account: ME }] });
+    expect(mock.requests.filter((q) => q.method === 'GET' && q.path.endsWith('/invitations')).map((q) => q.path)).toEqual(['/api/v1/orgs/invitations', `/api/v1/orgs/${ORG}/invitations`]);
+  });
+
+  it('accept / reject：POST /api/v1/orgs/invitations/<id>/accept|reject', async () => {
+    const home = await hubHome();
+    const accept = await pop(home, ['org', 'accept', 'inv-2']);
+    expect(accept.code, `stdout=${accept.stdout} stderr=${accept.stderr}`).toBe(0);
+    expect(json(accept.stdout)).toEqual({ id: 'inv-2', state: 'accepted' });
+
+    const reject = await pop(home, ['org', 'reject', 'inv-2']);
+    expect(reject.code).toBe(0);
+    expect(json(reject.stdout)).toEqual({ id: 'inv-2', state: 'rejected' });
+    expect(mock.requests.filter((q) => q.path.includes('/api/v1/orgs/invitations/')).map((q) => `${q.method} ${q.path}`)).toEqual([
+      'POST /api/v1/orgs/invitations/inv-2/accept',
+      'POST /api/v1/orgs/invitations/inv-2/reject',
+    ]);
+  });
+
+  it('治理四个子命令 → E_WEB_ONLY：message/details 带组织设置页地址，零请求', async () => {
+    const home = await hubHome();
+    for (const args of [
+      ['org', 'transfer', ORG],
+      ['org', 'dissolve', ORG],
+      ['org', 'rename', ORG, 'acme-2'],
+      ['org', 'set', ORG],
+    ]) {
+      const r = await pop(home, args);
+      expect(r.code, `${args.join(' ')}: stdout=${r.stdout}`).toBe(1);
+      const body = json(r.stdout).error;
+      expect(body.code).toBe('E_WEB_ONLY');
+      expect(body.message).toContain(`${baseUrl}/o/${ORG}?tab=settings`);
+      expect(body.hint).toContain(`${baseUrl}/o/${ORG}?tab=settings`);
+      expect(body.details).toEqual([{ code: 'E_WEB_ONLY', message: body.message, web_url: `${baseUrl}/o/${ORG}?tab=settings` }]);
+    }
+    expect(mock.requests).toEqual([]);
   });
 });

@@ -8,6 +8,9 @@ import { runSource } from '../../cmd/source.js';
 import { runCollection } from '../../cmd/collection.js';
 import { runNotifications } from '../../cmd/notifications.js';
 import { runAppeal } from '../../cmd/appeal.js';
+import { runOrg } from '../../cmd/org.js';
+import { runCollaborator } from '../../cmd/collaborator.js';
+import { runTransfer } from '../../cmd/transfer.js';
 import { runVisibility } from '../../cmd/visibility.js';
 import { runDelete } from '../../cmd/delete.js';
 import { str, type CommandArgs, type CommandSpec } from '../command.js';
@@ -66,6 +69,44 @@ const APPEAL_OPTIONS = {
 
 /** 创建型与改署名命令共用的 --alias 选项与说明（查无就建：2026-12-12 用户定） */
 const ALIAS_OPTION = { alias: { type: 'string' as const } } as const;
+
+/** org 的选项袋：各子命令共用（分发器对整组并集解析） */
+const ORG_OPTIONS = {
+  bio: { type: 'string' as const },
+  role: { type: 'string' as const },
+  yes: { type: 'boolean' as const },
+} as const;
+
+/** collaborator 的选项袋：各子命令共用 */
+const COLLABORATOR_OPTIONS = {
+  role: { type: 'string' as const },
+  yes: { type: 'boolean' as const },
+} as const;
+
+/** org 子命令共用：values → runOrg */
+function orgRun(action: Parameters<typeof runOrg>[0]['action']) {
+  return (args: CommandArgs) =>
+    runOrg({
+      dataDir: str(args.values['data-dir']),
+      action,
+      positional: args.positionals,
+      bio: args.values.bio as string | undefined,
+      role: args.values.role as string | undefined,
+      yes: args.values.yes === true,
+    });
+}
+
+/** collaborator 子命令共用：values → runCollaborator */
+function collaboratorRun(action: Parameters<typeof runCollaborator>[0]['action']) {
+  return (args: CommandArgs) =>
+    runCollaborator({
+      dataDir: str(args.values['data-dir']),
+      action,
+      positional: args.positionals,
+      role: args.values.role as string | undefined,
+      yes: args.values.yes === true,
+    });
+}
 const ALIAS_OPTION_NOTE: Record<string, string> = {
   alias: 'sign this content as an alias — a free name is created under your account on the spot ("" = main account name; default: PRACTI_ALIAS or `practi alias use` record)',
 };
@@ -346,6 +387,221 @@ export const hubCommands: CommandSpec[] = [
           }),
       },
     ],
+  },
+  {
+    name: 'org',
+    usage: ['org <subcommand>'],
+    summary: 'organizations: membership, invites and their practices',
+    notes: [
+      'members are owner / admin / member; invites are accepted by the invitee',
+      '(`org invitations` → `org accept <id>`). Organization governance —',
+      'transfer, dissolution, rename, settings (profile, visibility) — is',
+      'web-only: those four subcommands answer E_WEB_ONLY with the organization',
+      'page (<hub>/o/<org>?tab=settings); an API token cannot do them',
+    ],
+    subcommands: [
+      {
+        name: 'ls',
+        usage: ['org ls'],
+        summary: 'the organizations you belong to, with your role in each',
+        options: ORG_OPTIONS,
+        run: orgRun('ls'),
+      },
+      {
+        name: 'show',
+        usage: ['org show <org>'],
+        summary: 'an organization: profile, your role, pending transfer flags',
+        options: ORG_OPTIONS,
+        run: orgRun('show'),
+      },
+      {
+        name: 'create',
+        usage: ['org create <name> [--bio <text>]'],
+        summary: 'create an organization (you become its owner)',
+        options: ORG_OPTIONS,
+        optionNotes: { bio: 'a short description shown on the organization page' },
+        run: orgRun('create'),
+      },
+      {
+        name: 'instances',
+        usage: ['org instances <org>'],
+        summary: 'the practices the organization owns',
+        options: ORG_OPTIONS,
+        run: orgRun('instances'),
+      },
+      {
+        name: 'members',
+        usage: ['org members <org>'],
+        summary: 'the member roster with roles',
+        options: ORG_OPTIONS,
+        run: orgRun('members'),
+      },
+      {
+        name: 'invite',
+        usage: ['org invite <org> <account> [--role member|admin]'],
+        summary: 'invite an account (default role: member) — the invitee accepts it themselves',
+        options: ORG_OPTIONS,
+        optionNotes: { role: 'member or admin (default: member)' },
+        run: orgRun('invite'),
+      },
+      {
+        name: 'withdraw',
+        usage: ['org withdraw <org> <id> --yes'],
+        summary: 'withdraw a pending invitation',
+        options: ORG_OPTIONS,
+        run: orgRun('withdraw'),
+      },
+      {
+        name: 'role',
+        usage: ['org role <org> <account> <member|admin>'],
+        summary: "change a member's role",
+        options: ORG_OPTIONS,
+        run: orgRun('role'),
+      },
+      {
+        name: 'remove',
+        usage: ['org remove <org> <account> --yes'],
+        summary: 'remove a member (content they created there stays)',
+        options: ORG_OPTIONS,
+        run: orgRun('remove'),
+      },
+      {
+        name: 'leave',
+        usage: ['org leave <org> --yes'],
+        summary: 'leave the organization (the owner cannot)',
+        options: ORG_OPTIONS,
+        run: orgRun('leave'),
+      },
+      {
+        name: 'invitations',
+        usage: ['org invitations [<org>]'],
+        summary: 'without <org>: invitations addressed to you; with <org>: the ones it sent (owners/admins)',
+        options: ORG_OPTIONS,
+        run: orgRun('invitations'),
+      },
+      {
+        name: 'accept',
+        usage: ['org accept <id>'],
+        summary: 'accept an invitation addressed to you',
+        options: ORG_OPTIONS,
+        run: orgRun('accept'),
+      },
+      {
+        name: 'reject',
+        usage: ['org reject <id>'],
+        summary: 'decline an invitation addressed to you',
+        options: ORG_OPTIONS,
+        run: orgRun('reject'),
+      },
+      {
+        name: 'transfer',
+        usage: ['org transfer <org>'],
+        summary: 'WEB-ONLY — transfer the ownership (the command just points at the web page)',
+        options: ORG_OPTIONS,
+        run: orgRun('transfer'),
+      },
+      {
+        name: 'dissolve',
+        usage: ['org dissolve <org>'],
+        summary: 'WEB-ONLY — dissolve the organization',
+        options: ORG_OPTIONS,
+        run: orgRun('dissolve'),
+      },
+      {
+        name: 'rename',
+        usage: ['org rename <org> [<new-name>]'],
+        summary: 'WEB-ONLY — rename the organization',
+        options: ORG_OPTIONS,
+        run: orgRun('rename'),
+      },
+      {
+        name: 'set',
+        usage: ['org set <org>'],
+        summary: 'WEB-ONLY — edit the profile / visibility',
+        options: ORG_OPTIONS,
+        run: orgRun('set'),
+      },
+    ],
+  },
+  {
+    name: 'collaborator',
+    usage: ['collaborator <subcommand>'],
+    summary: "manage an instance's collaborators (viewers read and discuss, editors also push)",
+    notes: ['invites are accepted by the invitee (`collaborator invitations` → `collaborator accept <id>`)'],
+    subcommands: [
+      {
+        name: 'list',
+        usage: ['collaborator list <owner>/<name>'],
+        summary: 'who collaborates on the instance, with roles',
+        options: COLLABORATOR_OPTIONS,
+        run: collaboratorRun('list'),
+      },
+      {
+        name: 'invite',
+        usage: ['collaborator invite <owner>/<name> <account> [--role viewer|editor]'],
+        summary: 'invite a collaborator (default viewer) — the invitee accepts it themselves',
+        options: COLLABORATOR_OPTIONS,
+        optionNotes: { role: 'viewer or editor (default: viewer)' },
+        run: collaboratorRun('invite'),
+      },
+      {
+        name: 'role',
+        usage: ['collaborator role <owner>/<name> <account> <viewer|editor>'],
+        summary: "change a collaborator's role",
+        options: COLLABORATOR_OPTIONS,
+        run: collaboratorRun('role'),
+      },
+      {
+        name: 'remove',
+        usage: ['collaborator remove <owner>/<name> <account> --yes'],
+        summary: 'remove a collaborator',
+        options: COLLABORATOR_OPTIONS,
+        run: collaboratorRun('remove'),
+      },
+      {
+        name: 'invitations',
+        usage: ['collaborator invitations'],
+        summary: 'instance invitations addressed to you',
+        options: COLLABORATOR_OPTIONS,
+        run: collaboratorRun('invitations'),
+      },
+      {
+        name: 'accept',
+        usage: ['collaborator accept <id>'],
+        summary: 'accept an instance invitation',
+        options: COLLABORATOR_OPTIONS,
+        run: collaboratorRun('accept'),
+      },
+      {
+        name: 'reject',
+        usage: ['collaborator reject <id>'],
+        summary: 'decline an instance invitation',
+        options: COLLABORATOR_OPTIONS,
+        run: collaboratorRun('reject'),
+      },
+    ],
+  },
+  {
+    name: 'transfer',
+    usage: ['transfer [<owner>/<name>] --to <org> --yes'],
+    summary: 'move one of your personal practices under an organization',
+    notes: [
+      'the address becomes <org>/<name> and the old one stops resolving;',
+      'without an address the practice in the current directory is taken',
+      '(needs the practice:delete scope; a matching local copy follows)',
+    ],
+    options: {
+      to: { type: 'string' as const },
+      yes: { type: 'boolean' as const },
+    },
+    optionNotes: { to: 'the organization to move the practice under (required)' },
+    run: (args) =>
+      runTransfer({
+        dataDir: str(args.values['data-dir']),
+        positional: args.positionals,
+        to: args.values.to as string | undefined,
+        yes: args.values.yes === true,
+      }),
   },
   {
     name: 'visibility',
