@@ -402,12 +402,15 @@ export const hubCommands: CommandSpec[] = [
       'them. Rename and settings (profile, publish permissions) work from the CLI —',
       'PATCH /api/v1/orgs/<org> with the org:manage scope',
     ],
+    // 位置参数只写上限（2026-12-17 发版前审查）：给少了由各命令自己报更具体的原因；给多了原先被
+    // 分发器静默吞掉——`org invite <org> <account> admin` 会按默认角色发出邀请并退出 0
     subcommands: [
       {
         name: 'ls',
         usage: ['org ls'],
         summary: 'the organizations you belong to, with your role in each',
         options: ORG_OPTIONS,
+        positionals: { max: 0 },
         run: orgRun('ls'),
       },
       {
@@ -415,6 +418,7 @@ export const hubCommands: CommandSpec[] = [
         usage: ['org show <org>'],
         summary: 'an organization: profile, your role, pending transfer flags',
         options: ORG_OPTIONS,
+        positionals: { max: 1 },
         run: orgRun('show'),
       },
       {
@@ -422,6 +426,7 @@ export const hubCommands: CommandSpec[] = [
         usage: ['org create <name> [--bio <text>]'],
         summary: 'create an organization (you become its owner)',
         options: ORG_OPTIONS,
+        positionals: { max: 1 },
         optionNotes: { bio: 'a short description shown on the organization page' },
         run: orgRun('create'),
       },
@@ -430,6 +435,7 @@ export const hubCommands: CommandSpec[] = [
         usage: ['org instances <org>'],
         summary: 'the practices the organization owns',
         options: ORG_OPTIONS,
+        positionals: { max: 1 },
         run: orgRun('instances'),
       },
       {
@@ -437,6 +443,7 @@ export const hubCommands: CommandSpec[] = [
         usage: ['org members <org>'],
         summary: 'the member roster with roles',
         options: ORG_OPTIONS,
+        positionals: { max: 1 },
         run: orgRun('members'),
       },
       {
@@ -444,6 +451,7 @@ export const hubCommands: CommandSpec[] = [
         usage: ['org invite <org> <account> [--role member|admin]'],
         summary: 'invite an account (default role: member) — the invitee accepts it themselves',
         options: ORG_OPTIONS,
+        positionals: { max: 2 },
         optionNotes: { role: 'member or admin (default: member)' },
         run: orgRun('invite'),
       },
@@ -452,6 +460,7 @@ export const hubCommands: CommandSpec[] = [
         usage: ['org withdraw <org> <id> --yes'],
         summary: 'withdraw a pending invitation',
         options: ORG_OPTIONS,
+        positionals: { max: 2 },
         run: orgRun('withdraw'),
       },
       {
@@ -459,6 +468,7 @@ export const hubCommands: CommandSpec[] = [
         usage: ['org role <org> <account> <member|admin>'],
         summary: "change a member's role",
         options: ORG_OPTIONS,
+        positionals: { max: 3 },
         run: orgRun('role'),
       },
       {
@@ -466,6 +476,7 @@ export const hubCommands: CommandSpec[] = [
         usage: ['org remove <org> <account> --yes'],
         summary: 'remove a member (content they created there stays)',
         options: ORG_OPTIONS,
+        positionals: { max: 2 },
         run: orgRun('remove'),
       },
       {
@@ -473,6 +484,7 @@ export const hubCommands: CommandSpec[] = [
         usage: ['org leave <org> --yes'],
         summary: 'leave the organization (the owner cannot)',
         options: ORG_OPTIONS,
+        positionals: { max: 1 },
         run: orgRun('leave'),
       },
       {
@@ -487,6 +499,7 @@ export const hubCommands: CommandSpec[] = [
         usage: ['org accept <id>'],
         summary: 'accept an invitation addressed to you',
         options: ORG_OPTIONS,
+        positionals: { max: 1 },
         run: orgRun('accept'),
       },
       {
@@ -494,6 +507,7 @@ export const hubCommands: CommandSpec[] = [
         usage: ['org reject <id>'],
         summary: 'decline an invitation addressed to you',
         options: ORG_OPTIONS,
+        positionals: { max: 1 },
         run: orgRun('reject'),
       },
       {
@@ -501,6 +515,7 @@ export const hubCommands: CommandSpec[] = [
         usage: ['org transfer <org>'],
         summary: 'WEB-ONLY — transfer the ownership (the command just points at the web page)',
         options: ORG_OPTIONS,
+        positionals: { max: 1 },
         run: orgRun('transfer'),
       },
       {
@@ -508,6 +523,7 @@ export const hubCommands: CommandSpec[] = [
         usage: ['org dissolve <org>'],
         summary: 'WEB-ONLY — dissolve the organization',
         options: ORG_OPTIONS,
+        positionals: { max: 1 },
         run: orgRun('dissolve'),
       },
       {
@@ -515,6 +531,7 @@ export const hubCommands: CommandSpec[] = [
         usage: ['org rename <org> <new-name>'],
         summary: 'rename the organization — the old /o/<name> address 307-redirects to the new one',
         options: ORG_OPTIONS,
+        positionals: { max: 2 },
         run: orgRun('rename'),
       },
       {
@@ -522,6 +539,7 @@ export const hubCommands: CommandSpec[] = [
         usage: ['org set <org> [--bio <text>] [--permissions public,anonymous|none]'],
         summary: 'edit the profile / publish permissions (at least one of --bio / --permissions)',
         options: ORG_OPTIONS,
+        positionals: { max: 1 },
         optionNotes: {
           bio: 'a short description shown on the organization page (up to 200 characters; "" clears it)',
           permissions:
@@ -536,12 +554,14 @@ export const hubCommands: CommandSpec[] = [
     usage: ['collaborator <subcommand>'],
     summary: "manage an instance's collaborators (viewers read and discuss, editors also push)",
     notes: ['invites are accepted by the invitee (`collaborator invitations` → `collaborator accept <id>`)'],
+    // 位置参数上限同 org：给多了在分发器就拦，不发请求
     subcommands: [
       {
         name: 'list',
         usage: ['collaborator list <owner>/<name>'],
         summary: 'who collaborates on the instance, with roles',
         options: COLLABORATOR_OPTIONS,
+        positionals: { max: 1 },
         run: collaboratorRun('list'),
       },
       {
@@ -549,6 +569,7 @@ export const hubCommands: CommandSpec[] = [
         usage: ['collaborator invite <owner>/<name> <account> [--role viewer|editor]'],
         summary: 'invite a collaborator (default viewer) — the invitee accepts it themselves',
         options: COLLABORATOR_OPTIONS,
+        positionals: { max: 2 },
         optionNotes: { role: 'viewer or editor (default: viewer)' },
         run: collaboratorRun('invite'),
       },
@@ -557,6 +578,7 @@ export const hubCommands: CommandSpec[] = [
         usage: ['collaborator role <owner>/<name> <account> <viewer|editor>'],
         summary: "change a collaborator's role",
         options: COLLABORATOR_OPTIONS,
+        positionals: { max: 3 },
         run: collaboratorRun('role'),
       },
       {
@@ -564,6 +586,7 @@ export const hubCommands: CommandSpec[] = [
         usage: ['collaborator remove <owner>/<name> <account> --yes'],
         summary: 'remove a collaborator',
         options: COLLABORATOR_OPTIONS,
+        positionals: { max: 2 },
         run: collaboratorRun('remove'),
       },
       {
@@ -571,6 +594,7 @@ export const hubCommands: CommandSpec[] = [
         usage: ['collaborator invitations'],
         summary: 'instance invitations addressed to you',
         options: COLLABORATOR_OPTIONS,
+        positionals: { max: 0 },
         run: collaboratorRun('invitations'),
       },
       {
@@ -578,6 +602,7 @@ export const hubCommands: CommandSpec[] = [
         usage: ['collaborator accept <id>'],
         summary: 'accept an instance invitation',
         options: COLLABORATOR_OPTIONS,
+        positionals: { max: 1 },
         run: collaboratorRun('accept'),
       },
       {
@@ -585,6 +610,7 @@ export const hubCommands: CommandSpec[] = [
         usage: ['collaborator reject <id>'],
         summary: 'decline an instance invitation',
         options: COLLABORATOR_OPTIONS,
+        positionals: { max: 1 },
         run: collaboratorRun('reject'),
       },
     ],

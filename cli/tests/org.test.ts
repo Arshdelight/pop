@@ -543,6 +543,43 @@ describe('--org 的本地预检：E_USAGE、退出 64、零请求', () => {
   });
 });
 
+describe('位置参数上限：多写的段 → 64 E_USAGE、零请求（2026-12-17 发版前审查）', () => {
+  it('org invite <org> <account> <role>：角色只走 --role，第三段不再被静默吞掉', async () => {
+    const home = await hubHome();
+    const before = mock.requests.length;
+    const extra = await pop(home, ['org', 'invite', ORG, 'bob', 'admin']);
+    expect(extra.code, `stdout=${extra.stdout} stderr=${extra.stderr}`).toBe(64);
+    const body = json(extra.stdout).error;
+    expect(body.code).toBe('E_USAGE');
+    expect(body.message).toContain('expected at most 2 positional arguments, got 3');
+    expect(body.usage).toBe('practi org invite <org> <account> [--role member|admin]');
+    expect(mock.requests.length).toBe(before); // 不发请求——原先会按默认 member 把邀请发出去
+
+    // 对照：角色用 --role 给才发得出去，且进请求体
+    const ok = await pop(home, ['org', 'invite', ORG, 'bob', '--role', 'admin']);
+    expect(ok.code, `stdout=${ok.stdout} stderr=${ok.stderr}`).toBe(0);
+    expect(mock.orgInvites.at(-1)).toMatchObject({ account: 'bob', role: 'admin' });
+  });
+
+  it('org ls（0 段）、show（1 段）、role（3 段）、accept（1 段）：各多一段都拦', async () => {
+    const home = await hubHome();
+    const before = mock.requests.length;
+    for (const [args, message, usage] of [
+      [['org', 'ls', ORG], 'expected exactly 0 positional arguments, got 1', 'practi org ls'],
+      [['org', 'show', ORG, 'x'], 'expected at most 1 positional argument, got 2', 'practi org show <org>'],
+      [['org', 'role', ORG, 'bob', 'admin', 'x'], 'expected at most 3 positional arguments, got 4', 'practi org role <org> <account> <member|admin>'],
+      [['org', 'accept', 'inv-1', 'x'], 'expected at most 1 positional argument, got 2', 'practi org accept <id>'],
+    ] as const) {
+      const r = await pop(home, [...args]);
+      expect(r.code, `${args.join(' ')}: stdout=${r.stdout}`).toBe(64);
+      const body = json(r.stdout).error;
+      expect(body.message).toContain(message);
+      expect(body.usage).toBe(usage);
+    }
+    expect(mock.requests.length).toBe(before);
+  });
+});
+
 describe('ls --remote <组织>：账号查无回落组织接口', () => {
   it('账号 404 → 组织接口（带 Bearer）：行与“我的”同形状，owner_kind=org，缺的字段不出键', async () => {
     const home = await hubHome();

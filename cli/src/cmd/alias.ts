@@ -211,6 +211,9 @@ export async function runAlias(opts: AliasOpts): Promise<number> {
     case 'delete': {
       // 删别名不做本地名字预检——查无此名由 hub 的 E_ALIAS_NOT_FOUND 分
       const name = normalizeName(opts.positional[0] ?? '');
+      if (name === '') {
+        throw new UsageError('give the alias name to delete', DELETE_USAGE);
+      }
       // 2026-12-17 删别名要验本人手机的短信码（照 account rename 的两步老办法）：不带 --code
       // 只发码（POST …/delete-code，不删），agent 向人要码后带 --code 重跑；--delete-content
       // 让名下实践与实践集一并删（缺省 content=move 照旧回主名）

@@ -353,7 +353,7 @@ practi account avatar <file>              # upload this identity's profile pictu
 
 Credentials are stored **per account**: `accounts/<name>.json` in the config home, `accounts/current.json` marks the current one. `practi --as <account> <command>` uses another stored identity for one command (`PRACTI_TOKEN` overrides everything; retired access keys (prak_…) and stored AK identities are rejected at use with exit 2 — sign in again with `practi login`). When several identities exist and none is current, the error object lists the stored accounts and `hint` says `practi --as <account> <command>`.
 
-Eight scopes exist: `practice:read`, `practice:write`, `practice:delete` (**dangerous** — deleting instances), `notification:read`, `ticket:read`, `ticket:write`, `profile:write`, `org:manage` (manage the organizations you administer — invites, roles, rename, profile, visibility; transfers and dissolutions stay web-only). The dangerous one (`practice:delete`) is never granted by default; ask for it explicitly:
+Eight scopes exist: `practice:read`, `practice:write`, `practice:delete` (**dangerous** — deleting instances), `notification:read`, `ticket:read`, `ticket:write`, `profile:write`, `org:manage` (manage the organizations you administer — invites, roles, rename, profile, publish permissions; transfers and dissolutions stay web-only). The dangerous one (`practice:delete`) is never granted by default; ask for it explicitly:
 
 ```bash
 practi login --scopes "practice:read practice:write practice:delete notification:read ticket:read ticket:write profile:write"
@@ -481,7 +481,7 @@ practi collection move <[owner/]collection> <[owner/]practice|#N> --to <N>
 
 ## Organizations and collaboration
 
-An **organization** (`/o/<name>`) can own practices and collections. Members (owner/admin/member) create into it with `--org <org>` on the four creation commands: `push` (first push only — the landing is set then), `new --file`, `fork` and `collection new`. The reply's `owner` is the organization's current name and `owner_kind` says `org` (successful outputs carry it when the hub sends it); `clone`, `pull`, `push`, `set` and `collection add` work on an organization's instances by the same `<owner>/<name>` coordinates as accounts — no new flags there. Content under an organization carries **no alias signature**: `--org` together with a non-main signature (`--alias`, `PRACTI_ALIAS` or the `practi alias use` record) is a usage error (exit 64, nothing is sent). `practi ls --remote <org>` lists an organization's practices (login required: when the name is no account, the listing falls back from accounts to organizations; unknown org and private non-member are the same 404 `E_ORG_NOT_FOUND`).
+An **organization** (`/o/<name>`) can own practices and collections. Members (owner/admin/member) create into it with `--org <org>` on the four creation commands: `push` (first push only — the landing is set then), `new --file`, `fork` and `collection new`. The reply's `owner` is the organization's current name and `owner_kind` says `org` (successful outputs carry it when the hub sends it); `clone`, `pull`, `push`, `set` and `collection add` work on an organization's instances by the same `<owner>/<name>` coordinates as accounts — no new flags there. Content under an organization carries **no alias signature**: `--org` together with a non-main signature (`--alias`, `PRACTI_ALIAS` or the `practi alias use` record) is a usage error (exit 64, nothing is sent). `practi ls --remote <org>` lists an organization's practices (login required: when the name is no account, the listing falls back from accounts to organizations; an unknown org is 404 `E_ORG_NOT_FOUND` (organizations have no private state — a write into one that exists but you are not a member of is 403 `E_FORBIDDEN`).
 
 ```bash
 practi org ls                              # the organizations you belong to, with your role in
@@ -522,14 +522,17 @@ practi transfer [<owner>/<name>] --to <org> --yes
                                            # copy follows (local_owner_updated says so)
 ```
 
-Only two governance actions are **web-only: the transfer of the organization itself and its dissolution** — `practi org transfer` / `practi org dissolve` answer `E_WEB_ONLY` with the organization's settings page (`<hub>/o/<org>?tab=settings`) in `details.web_url`, because an API token cannot do them. Renaming and the settings (profile, visibility) run from the command line — a token with the `org:manage` scope (in the default login set) does them via the hub's API:
+Only two governance actions are **web-only: the transfer of the organization itself and its dissolution** — `practi org transfer` / `practi org dissolve` answer `E_WEB_ONLY` with the organization's settings page (`<hub>/o/<org>?tab=settings`) in `details.web_url`, because an API token cannot do them. Renaming and the settings (profile, publish permissions) run from the command line — a token with the `org:manage` scope (in the default login set) does them via the hub's API:
 
 ```bash
 practi org rename <org> <new-name>         # rename it — the old /o/<org> address
                                            # 307-redirects to the new name
-practi org set <org> [--bio <text>] [--visibility public|private]
+practi org set <org> [--bio <text>] [--permissions public,anonymous|none]
                                            # edit the profile (bio ≤200 chars, ""
-                                           # clears) and the visibility
+                                           # clears) and what the organization may
+                                           # publish: a comma list of public, anonymous
+                                           # — or none (private content only); the
+                                           # whole set is replaced, owner only
 ```
 
 ## Aliases (signing names for agents)

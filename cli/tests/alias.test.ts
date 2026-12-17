@@ -624,6 +624,18 @@ describe('practi alias list / create / rename / delete', () => {
     expect(requests.length).toBe(before);
   });
 
+  it('delete：别名名为空 → 64 E_USAGE 带 usage，请求都不发（不发到 /aliases//delete-code）', async () => {
+    const home = await hubHome();
+    const before = requests.length;
+    const r = await pop(home, ['alias', 'delete', '']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(64);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_USAGE');
+    expect(body.message).toContain('give the alias name to delete');
+    expect(body.usage).toBe('practi alias delete <name> [--code <code>] [--delete-content]');
+    expect(requests.length).toBe(before);
+  });
+
   it('delete：hub 回 400 smsCodeInvalid（错码）→ 退出 1、hint 指回重新发码', async () => {
     const home = await hubHome();
     const r = await pop(home, ['alias', 'delete', 'bot', '--code', '000000']);

@@ -223,6 +223,25 @@ describe('collaborator 命令组', () => {
     ]);
   });
 
+  it('位置参数多一段（invite 的角色写成第三段等）→ 64 E_USAGE、零请求（2026-12-17 发版前审查）', async () => {
+    const home = await hubHome();
+    const before = mock.requests.length;
+    for (const [args, message, usage] of [
+      [['collaborator', 'invite', 'alice/deploy', 'bob', 'editor'], 'expected at most 2 positional arguments, got 3', 'practi collaborator invite <owner>/<name> <account> [--role viewer|editor]'],
+      [['collaborator', 'role', 'alice/deploy', 'bob', 'editor', 'x'], 'expected at most 3 positional arguments, got 4', 'practi collaborator role <owner>/<name> <account> <viewer|editor>'],
+      [['collaborator', 'invitations', 'x'], 'expected exactly 0 positional arguments, got 1', 'practi collaborator invitations'],
+    ] as const) {
+      const r = await pop(home, [...args]);
+      expect(r.code, `${args.join(' ')}: stdout=${r.stdout}`).toBe(64);
+      const body = json(r.stdout).error;
+      expect(body.code).toBe('E_USAGE');
+      expect(body.message).toContain(message);
+      expect(body.usage).toBe(usage);
+    }
+    expect(mock.requests.length).toBe(before);
+    expect(mock.invites).toEqual([]); // 原先第三段被忽略，会按默认 viewer 把邀请发出去
+  });
+
   it('本地预检：地址不是两段 <owner>/<name> → 64；账号名不合规 → 64；都零请求', async () => {
     const home = await hubHome();
     for (const args of [

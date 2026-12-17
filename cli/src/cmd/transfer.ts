@@ -116,7 +116,7 @@ export async function runTransfer(opts: TransferOpts): Promise<number> {
     const here = local ?? findRepoFromCwd(process.cwd());
     if (
       here !== null &&
-      here.chain.name === name &&
+      here.chain.name.toLowerCase() === name.toLowerCase() &&
       here.chain.owner !== null &&
       here.chain.owner.toLowerCase() === owner.toLowerCase()
     ) {

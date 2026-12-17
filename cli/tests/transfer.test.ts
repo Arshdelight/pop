@@ -172,6 +172,18 @@ describe('transfer', () => {
     expect(json(r.stdout)).toEqual({ ok: true, owner: ORG_CURRENT, name: 'p', ref: `${ORG_CURRENT}/p`, owner_kind: 'org', local_owner_updated: true });
   });
 
+  it('坐标的大小写与本地副本不同（Tester/P）：照常成功，本地副本照旧跟进（文档说不分大小写）', async () => {
+    const home = await hubHome(true);
+    const repo = await pushedPractice(home);
+    const mixed = `${ME[0]!.toUpperCase()}${ME.slice(1)}/P`;
+    const r = await runIn(repo, home, ['transfer', mixed, '--to', ORG, '--yes']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(mock.transfers).toEqual([{ org: ORG, confirm: mixed }]);
+    expect(chainOf(repo).owner).toBe(ORG_CURRENT);
+    expect(json(r.stdout)).toMatchObject({ local_owner_updated: true });
+    expect(r.stderr).not.toContain('no matching local copy');
+  });
+
   it('坐标显式给出、当前目录不是那个实践 → local_owner_updated: false，stderr 提示别处的副本要手改', async () => {
     const home = await hubHome(true);
     const elsewhere = tempDataDir(); // 不是实践文件夹
