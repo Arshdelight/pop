@@ -1,8 +1,8 @@
 import { PracticeError } from './errors.js';
 import { computeNodeHash } from './hash.js';
 import {
-  MAX_NODE_DEPTH, OPS, extractMediaRefs, isHashFormat, isRecord, jsonValueViolation, parseAttachmentItem, presentString,
-  rejectUnknownKeys,
+  MAX_NODE_DEPTH, OPS, extractMediaRefs, isHashFormat, isRecord, jsonValueViolation, parseAttachmentItem,
+  parseOriginField, presentString, rejectUnknownKeys,
   type ActionNode, type Attachment, type FlowItem, type LoopConfig, type Op,
   type PNode, type PracticeNode,
 } from './model.js';
@@ -11,7 +11,7 @@ import { saveNode } from './store.js';
 
 /** Document-form node fields (§1/§2). Anything else is rejected, not dropped (§8). */
 const NODE_FIELDS = [
-  'name', 'type', 'description', 'notice', 'license', 'metadata', 'content',
+  'name', 'type', 'description', 'notice', 'license', 'metadata', 'origin', 'content',
   'attachments', 'inputs', 'outputs', 'children', 'op', 'loop',
 ] as const;
 
@@ -23,6 +23,8 @@ export interface Planned {
   notice?: string;
   license?: string;
   metadata?: Record<string, unknown>;
+  /** 改写型来路（POP 3.0.0，§2.1）：校验＋规范化（去重＋码点排序）后的数组，空数组落为缺省 */
+  origin?: string[];
   content: string;
   isPractice: boolean;
   op: Op;
@@ -127,6 +129,7 @@ export function plan(ctx: PlanCtx, raw: unknown, nodePath: string, depth = 0): P
   const notice = presentString(raw.notice, `${nodePath}.notice`);
   const license = presentString(raw.license, `${nodePath}.license`);
   const metadata = parseMetadataField(raw.metadata, nodePath);
+  const origin = parseOriginField(raw.origin, `${nodePath}.origin`);
   const content = presentString(raw.content, `${nodePath}.content`) ?? '';
 
   if (raw.children === undefined) {
@@ -143,6 +146,7 @@ export function plan(ctx: PlanCtx, raw: unknown, nodePath: string, depth = 0): P
       notice,
       license,
       metadata,
+      origin,
       content,
       isPractice: false,
       op: 'seq',
@@ -197,6 +201,7 @@ export function plan(ctx: PlanCtx, raw: unknown, nodePath: string, depth = 0): P
     notice,
     license,
     metadata,
+    origin,
     content,
     isPractice: true,
     op: op as Op,
@@ -278,6 +283,7 @@ export function buildPlannedNode(p: Planned): { node: PNode; hash: string } {
     if (p.notice !== undefined) action.notice = p.notice; // 可选字段从不物化（§1 规则 2）
     if (p.license !== undefined) action.license = p.license;
     if (p.metadata !== undefined && Object.keys(p.metadata).length > 0) action.metadata = p.metadata;
+    if (p.origin !== undefined) action.origin = p.origin; // POP 3.0.0：已规范化（parseOriginField）
     if (p.attachments.length > 0) action.attachments = p.attachments;
     if (p.inputs.length > 0) action.inputs = p.inputs;
     if (p.outputs.length > 0) action.outputs = p.outputs;
@@ -297,6 +303,7 @@ export function buildPlannedNode(p: Planned): { node: PNode; hash: string } {
     if (p.notice !== undefined) practice.notice = p.notice; // 可选字段从不物化（§1 规则 2）
     if (p.license !== undefined) practice.license = p.license;
     if (p.metadata !== undefined && Object.keys(p.metadata).length > 0) practice.metadata = p.metadata;
+    if (p.origin !== undefined) practice.origin = p.origin; // POP 3.0.0：已规范化（parseOriginField）
     if (p.loop !== undefined) practice.loop = p.loop;
     node = practice;
   }

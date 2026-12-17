@@ -137,6 +137,7 @@ export function nodeToMarkdown(node: PNode): string {
   if (node.notice !== undefined) fm.notice = node.notice;
   if (node.license !== undefined) fm.license = node.license;
   if (node.metadata !== undefined && Object.keys(node.metadata).length > 0) fm.metadata = node.metadata;
+  if (node.origin !== undefined && node.origin.length > 0) fm.origin = node.origin;
   if (node.type === 'action') {
     if (node.attachments !== undefined && node.attachments.length > 0) fm.attachments = node.attachments;
     if (node.inputs !== undefined) fm.inputs = node.inputs;

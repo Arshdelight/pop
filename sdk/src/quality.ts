@@ -1,3 +1,4 @@
+import { computeStrippedHash } from './hash.js';
 import type { PNode, PracticeNode } from './model.js';
 
 /**
@@ -56,6 +57,29 @@ export const DEFAULT_QUALITY_THRESHOLDS: QualityThresholds = {
  * 而不是数字大小。中英文破折号都认。
  */
 const TIMESTAMP_CHAPTER_RE = /\d+:\d+\s*[–—-]\s*\d+:\d+/;
+
+/**
+ * 易变值启发式（W_METADATA_VOLATILE，POP 3.0.0；从紧——只报明显的，§6）：
+ *  - 时间戳样：ISO 8601 日期/时刻字符串；10 位秒级或 13 位毫秒级的整数
+ *  - 计数器样：键名本身在说它是个计数（count/total/views/…）且值是整数——裸整数
+ *    可能是合法的版本号，不凭值猜，凭键名确认
+ *  - 本地绝对路径：盘符开头，或 /home、/Users 这类常见系统目录开头
+ * 码是共享词汇、模式是实现策略（pop-spec §6 同款先例），别的实现可以校准得更宽。
+ */
+const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/;
+const EPOCH_LIKE_RE = /^(?:\d{10}|\d{13})$/;
+const LOCAL_PATH_RE = /^(?:[A-Za-z]:[\\/]|[\\/](?:home|Users|root|var|tmp|mnt|media|opt|srv)(?:[\\/]|$))/;
+const COUNTER_KEY_RE = /count|counter|total|views|visits|hits|downloads|likes|stars|runs|uses/i;
+
+function volatileMetadataKey(n: PNode): string | undefined {
+  const md = n.metadata;
+  if (md === undefined) return undefined;
+  for (const [k, v] of Object.entries(md)) {
+    if (typeof v === 'string' && (ISO_TIMESTAMP_RE.test(v) || LOCAL_PATH_RE.test(v))) return k;
+    if (typeof v === 'number' && Number.isInteger(v) && (EPOCH_LIKE_RE.test(String(v)) || COUNTER_KEY_RE.test(k))) return k;
+  }
+  return undefined;
+}
 
 /** 行首的代码围栏（可带语言标注）；行内的 `` `x` `` 不算——它本来就是散文的一部分 */
 const CODE_FENCE_RE = /^\s*(?:```|~~~)/;
@@ -227,6 +251,30 @@ export function qualityWarnings(
           hash: h,
           name: n.name,
           message: 'this name carries no information — name it after what it actually does',
+        });
+      }
+      // W_ORIGIN_REDUNDANT（POP 3.0.0）：stripped hash 命中 origin 里某个元素——内容未改，
+      // 无效声明。原样副本就是父节点本身（同哈希），应去掉 origin 让它「是」那个节点（§1 规则 5）
+      if (n.origin !== undefined && n.origin.length > 0) {
+        const stripped = computeStrippedHash(n);
+        if (n.origin.includes(stripped)) {
+          pushNode({
+            code: 'W_ORIGIN_REDUNDANT',
+            hash: h,
+            name: n.name,
+            message: 'origin names a node byte-identical to this one (the stripped hash matches an origin element) — a verbatim copy should drop the origin and simply be the parent node',
+          });
+        }
+      }
+      // W_METADATA_VOLATILE（POP 3.0.0）：metadata 的每个值都是身份的一部分，易变数据会
+      // 每次写入都搅动哈希（§2.1）；启发式从紧，只报明显的（见上方正则的注释）
+      const volKey = volatileMetadataKey(n);
+      if (volKey !== undefined) {
+        pushNode({
+          code: 'W_METADATA_VOLATILE',
+          hash: h,
+          name: n.name,
+          message: `metadata["${volKey}"] looks volatile (a timestamp, a counter, or a local path) — every metadata value is part of identity and will churn the hash on each write`,
         });
       }
     }
