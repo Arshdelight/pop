@@ -4,6 +4,7 @@ import net from 'node:net';
 import tls from 'node:tls';
 import type { Duplex } from 'node:stream';
 import { execFileSync } from 'node:child_process';
+import { CLI_VERSION } from './version.js';
 
 /**
  * 带代理的 HTTP 取件 —— 一个真实的坑，不是一个防御性抽象。
@@ -16,10 +17,14 @@ import { execFileSync } from 'node:child_process';
  *
  * 所以这里自己实现：解析代理（环境变量优先 → Windows 注册表回落），
  * https 走 CONNECT 隧道，http 走绝对 URI 直送代理。没有代理时原样交给全局 fetch
- * （那条路径行为完全不变，重定向等仍由 undici 处理）。
+ * （重定向等仍由 undici 处理）。
  */
 
-const UA = 'practi (+https://github.com/Arshdelight/pop)';
+/**
+ * 两条网络路径（代理与直连）统一带 UA `practi/<版本> (+<仓库地址>)`（2026-12-18）：直连
+ * 原来是 Node 缺省 UA，hub 的流量统计会把 practi 归成 `node`。调用方的 headers 可以覆盖。
+ */
+const UA = `practi/${CLI_VERSION} (+https://github.com/Arshdelight/pop)`;
 
 export interface ProxySettings {
   /** `host:port` 或 `http=h:p;https=h:p` 形态 */
@@ -330,7 +335,7 @@ export async function fetchUrl(url: string, opts: FetchUrlOptions = {}): Promise
   if (proxy === null) {
     const res = await fetch(url, {
       method,
-      ...(opts.headers !== undefined ? { headers: opts.headers } : {}),
+      headers: { 'user-agent': UA, ...(opts.headers ?? {}) },
       ...(opts.body !== undefined ? { body: opts.body as BodyInit } : {}),
       redirect: 'follow',
       ...(opts.timeoutMs !== undefined ? { signal: AbortSignal.timeout(opts.timeoutMs) } : {}),

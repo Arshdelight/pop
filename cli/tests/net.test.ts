@@ -260,3 +260,51 @@ describe('connectTunnel', () => {
     ).rejects.toThrow(/unreachable/);
   });
 });
+
+/* ── UA（2026-12-18）：两条路径统一带 practi/<版本> (+<仓库地址>) —— 直连原来是 Node 缺省
+ * UA，hub 的流量统计会把 practi 归成 node。调用方的 headers 可以覆盖。 */
+
+describe('fetchUrl user agent', () => {
+  it('direct path sends the practi UA (not the undici default)', async () => {
+    let ua: string | undefined;
+    const server = http.createServer((req, res) => {
+      ua = req.headers['user-agent'];
+      res.writeHead(200);
+      res.end('ok');
+    });
+    const port = await listen(server);
+    const r = await fetchUrl(`http://127.0.0.1:${port}/ua`, { proxy: { env: {}, systemProxy: null } });
+    expect(r.ok).toBe(true);
+    expect(ua).toMatch(/^practi\/\d+\.\d+\.\d+ \(\+https:\/\/github\.com\/Arshdelight\/pop\)$/);
+  });
+
+  it('proxied path sends the same UA on the request to the proxy', async () => {
+    let ua: string | undefined;
+    const proxy = http.createServer((req, res) => {
+      ua = req.headers['user-agent'];
+      // 只记录不转发：断言点是请求头，不是链路
+      res.writeHead(200);
+      res.end('ok');
+    });
+    const port = await listen(proxy);
+    await fetchUrl(`http://hub.test:${port}/via`, {
+      proxy: { env: { HTTP_PROXY: `http://127.0.0.1:${port}` }, systemProxy: null },
+    });
+    expect(ua).toMatch(/^practi\/\d+\.\d+\.\d+ \(\+https:\/\/github\.com\/Arshdelight\/pop\)$/);
+  });
+
+  it('caller headers can override the UA', async () => {
+    let ua: string | undefined;
+    const server = http.createServer((req, res) => {
+      ua = req.headers['user-agent'];
+      res.writeHead(200);
+      res.end('ok');
+    });
+    const port = await listen(server);
+    await fetchUrl(`http://127.0.0.1:${port}/ua`, {
+      proxy: { env: {}, systemProxy: null },
+      headers: { 'user-agent': 'custom/1.0' },
+    });
+    expect(ua).toBe('custom/1.0');
+  });
+});
