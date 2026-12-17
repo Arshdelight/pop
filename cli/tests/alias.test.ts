@@ -19,10 +19,15 @@ import {
 
 /**
  * practi alias（2026-12-11 别名署名，替代退役的 sub-account）：
- * - list/create/rename/delete：本地假 hub 打桩 /api/v1/aliases 四方法，记下每个请求的
+ * - list/create/rename/set/delete：本地假 hub 打桩 /api/v1/aliases 各方法，记下每个请求的
  *   方法、路径、体与 Bearer；create/rename 的新名本地预检（超长/坏字符 64 不发请求），
  *   发送前经 @arshdelight/pop-sdk/names 的 normalizeName 归一（2026-12-14 命名放开：
- *   任何语言的文字与数字＋组合符号，中段 -_）；delete 在应答对象上追加 warnings。
+ *   任何语言的文字与数字＋组合符号，中段 -_）；delete 两步（2026-12-17 敏感操作验短信码，
+ *   照 account rename：不带 --code 只 POST …/delete-code 不删，带码才 DELETE 且体里有 code；
+ *   --delete-content 让名下内容一并删、应答键换 purged），在应答对象上追加 warnings；
+ *   set 改发布权限与简介（2026-12-16 body { permissions } 整组替换；2026-12-17 起可加
+ *   --bio，两键至少给一个、同一个 PATCH 只带给出的键）；avatar 传/删别名自己的头像
+ *   （2026-12-17：multipart POST / DELETE，本地拦扩展名/空文件/超 5MB，stdout＝hub 应答原样）。
  * - use：纯本地，signature.json 落盘形状直接断言；env 身份无法归键报 E_LOCAL。
  * - 署名三级选法（--alias > PRACTI_ALIAS > 本机记录）经创建型命令的 body.alias 与
  *   `me` 的 identity.signature 断言；push 首推撞名回退按署名段。
@@ -50,8 +55,16 @@ interface MockAlias {
   collectionCount: number;
 }
 
-/** 收到的全部请求（方法、路径、体、Bearer）——断言请求形状与「零请求」用 */
-let requests: { method: string; path: string; body: Record<string, unknown>; bearer: string }[];
+/** 收到的全部请求（方法、路径、体、Bearer；raw 与 contentType 供 multipart 断言用）——
+ *  断言请求形状与「零请求」用 */
+let requests: {
+  method: string;
+  path: string;
+  body: Record<string, unknown>;
+  bearer: string;
+  raw: Buffer;
+  contentType: string | null;
+}[];
 let aliases: MockAlias[];
 /** 别人的别名（真 hub：建别名 409 E_ALIAS_NAME_TAKEN 拒建；带署名的写请求 403 E_ALIAS_FORBIDDEN） */
 let foreignAliases: string[];
@@ -130,10 +143,10 @@ function ownerOf(alias: unknown): string {
   return typeof alias === 'string' && alias !== '' ? alias.toLowerCase() : ME;
 }
 
-async function readBody(req: http.IncomingMessage): Promise<string> {
+async function readBody(req: http.IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = [];
   for await (const chunk of req) chunks.push(chunk as Buffer);
-  return Buffer.concat(chunks).toString('utf8');
+  return Buffer.concat(chunks);
 }
 
 beforeAll(async () => {
@@ -141,7 +154,8 @@ beforeAll(async () => {
   baseUrl = `http://127.0.0.1:${port}`;
   server = http.createServer((req, res) => {
     void (async () => {
-      const bodyText = req.method === 'GET' || req.method === 'DELETE' ? '' : await readBody(req);
+      const raw = req.method === 'GET' ? Buffer.alloc(0) : await readBody(req);
+      const bodyText = raw.toString('utf8');
       const p = (req.url ?? '').split('?')[0];
       let body: Record<string, unknown> = {};
       if (bodyText) {
@@ -152,7 +166,14 @@ beforeAll(async () => {
         }
       }
       const bearer = (req.headers.authorization ?? '').replace(/^Bearer\s+/i, '');
-      requests.push({ method: req.method ?? '', path: p, body, bearer });
+      requests.push({
+        method: req.method ?? '',
+        path: p,
+        body,
+        bearer,
+        raw,
+        contentType: typeof req.headers['content-type'] === 'string' ? (req.headers['content-type'] as string) : null,
+      });
 
       if (nextError !== null) {
         const fail = nextError;
@@ -201,11 +222,51 @@ beforeAll(async () => {
         return;
       }
       const ren = /^\/api\/v1\/aliases\/([^/]+)$/.exec(p);
+      // delete 的第一步（2026-12-17）：发码——200 { phone }（掩码），照真 hub 的形状
+      const codeReq = /^\/api\/v1\/aliases\/([^/]+)\/delete-code$/.exec(p);
+      if (codeReq !== null && req.method === 'POST') {
+        if (!aliases.some((a) => a.name === decodeURIComponent(codeReq[1]!))) {
+          respond(res, 404, { code: 'E_ALIAS_NOT_FOUND', message: `no alias named "${decodeURIComponent(codeReq[1]!)}"` });
+          return;
+        }
+        respond(res, 200, { phone: '139****6677' });
+        return;
+      }
+      // 别名头像（2026-12-17）：POST 回 { avatar_url }、DELETE 幂等回 { avatar_url: null }，
+      // 查无此名同 PATCH/DELETE 的 404 E_ALIAS_NOT_FOUND；multipart 不按 JSON 解释
+      const avatarReq = /^\/api\/v1\/aliases\/([^/]+)\/avatar$/.exec(p);
+      if (avatarReq !== null && (req.method === 'POST' || req.method === 'DELETE')) {
+        const name = decodeURIComponent(avatarReq[1]!);
+        if (!aliases.some((a) => a.name === name)) {
+          respond(res, 404, { code: 'E_ALIAS_NOT_FOUND', message: `no alias named "${name}"` });
+          return;
+        }
+        if (req.method === 'POST') {
+          respond(res, 200, { avatar_url: `${baseUrl}/avatars/${name}.webp` });
+        } else {
+          respond(res, 200, { avatar_url: null });
+        }
+        return;
+      }
       if (ren !== null && req.method === 'PATCH') {
         const old = decodeURIComponent(ren[1]!);
         const row = aliases.find((a) => a.name === old);
         if (row === undefined) {
           respond(res, 404, { code: 'E_ALIAS_NOT_FOUND', message: `no alias named "${old}"` });
+          return;
+        }
+        // alias set（2026-12-16 发布权限）：body 带 permissions——整组替换，回显现名与两布尔
+        if (body.permissions !== undefined) {
+          respond(res, 200, {
+            name: old,
+            permissions: body.permissions,
+            ...(body.bio !== undefined ? { bio: body.bio === '' ? null : body.bio } : {}),
+          });
+          return;
+        }
+        // alias set --bio（2026-12-17 别名自己的简介）：回 { name, bio }（空串＝已清除，null）
+        if (body.bio !== undefined) {
+          respond(res, 200, { name: old, bio: body.bio === '' ? null : body.bio });
           return;
         }
         const newName = typeof body.name === 'string' ? body.name.toLowerCase() : '';
@@ -224,8 +285,17 @@ beforeAll(async () => {
           respond(res, 404, { code: 'E_ALIAS_NOT_FOUND', message: `no alias named "${name}"` });
           return;
         }
+        // 2026-12-17 起删除要验码：码不对/没带都是 400 smsCodeInvalid（真 hub 同款）
+        if (body.code !== '123456') {
+          respond(res, 400, { code: 'smsCodeInvalid', message: 'wrong or expired code' });
+          return;
+        }
         aliases = aliases.filter((a) => a.name !== name);
-        respond(res, 200, { name, deleted: true, reverted: { instances: row.instanceCount, collections: row.collectionCount } });
+        if (body.content === 'delete') {
+          respond(res, 200, { name, deleted: true, content: 'delete', purged: { instances: row.instanceCount, collections: row.collectionCount } });
+        } else {
+          respond(res, 200, { name, deleted: true, content: 'move', reverted: { instances: row.instanceCount, collections: row.collectionCount } });
+        }
         return;
       }
       // ── me ──
@@ -484,13 +554,16 @@ describe('practi alias list / create / rename / delete', () => {
     expect(json(same.stdout).error.code).toBe('E_ALIAS_NAME_SAME');
   });
 
-  it('delete：200 应答原样＋warnings 一条（文案含主名与 no longer resolve）', async () => {
+  it('delete 带 --code：DELETE 体里有 code；200 应答原样＋warnings 一条（文案含主名与 no longer resolve）', async () => {
     const home = await hubHome();
-    const r = await pop(home, ['alias', 'delete', 'bot']);
+    const r = await pop(home, ['alias', 'delete', 'bot', '--code', '123456']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests.at(-1)).toMatchObject({ method: 'DELETE', path: '/api/v1/aliases/bot' });
+    expect(requests.at(-1)!.body).toEqual({ code: '123456' });
     expect(json(r.stdout)).toEqual({
       name: 'bot',
       deleted: true,
+      content: 'move',
       reverted: { instances: 2, collections: 1 },
       warnings: [
         "content under 'bot/…' now lives in the main account namespace — update published references from 'bot/<practice>' to 'liz/<practice>'; old /u/bot/… addresses no longer resolve",
@@ -500,26 +573,338 @@ describe('practi alias list / create / rename / delete', () => {
     expect(json(r.stdout).warnings[0]).toContain('liz');
   });
 
+  it('delete 不带 --code：只 POST delete-code 不删、零 DELETE；stdout 三键、stderr 有重跑命令', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['alias', 'delete', 'bot']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ method: 'POST', path: '/api/v1/aliases/bot/delete-code', bearer: 'mock-access' });
+    expect(requests[0]!.body).toEqual({});
+    expect(json(r.stdout)).toEqual({ name: 'bot', codeRequested: true, phone: '139****6677' });
+    expect(r.stderr).toContain('rerun with: practi alias delete bot --code <code>');
+    expect(aliases.some((a) => a.name === 'bot')).toBe(true);
+  });
+
+  it('delete 不带 --code 只带 --delete-content 也成立：只发码，重跑提示里带开关', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['alias', 'delete', 'bot', '--delete-content']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.method).toBe('POST');
+    expect(requests[0]!.path).toBe('/api/v1/aliases/bot/delete-code');
+    expect(r.stderr).toContain('rerun with: practi alias delete bot --code <code> --delete-content');
+  });
+
+  it('delete 带 --code ＋ --delete-content：体恰为 { code, content: "delete" }；stdout 是 purged 形状、warnings 换那条', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['alias', 'delete', 'bot', '--code', '123456', '--delete-content']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests.at(-1)!.body).toEqual({ code: '123456', content: 'delete' });
+    expect(json(r.stdout)).toEqual({
+      name: 'bot',
+      deleted: true,
+      content: 'delete',
+      purged: { instances: 2, collections: 1 },
+      warnings: [
+        "content under 'bot/…' was deleted along with the alias; old /u/bot/… addresses no longer resolve",
+      ],
+    });
+  });
+
+  it('delete：--code 不是 6 位数字 → 64 E_USAGE 带 usage；请求都不发', async () => {
+    const home = await hubHome();
+    const before = requests.length;
+    for (const bad of ['abc', '12345', '1234567', '12a456']) {
+      const r = await pop(home, ['alias', 'delete', 'bot', '--code', bad]);
+      expect(r.code, bad).toBe(64);
+      const body = json(r.stdout).error;
+      expect(body.code).toBe('E_USAGE');
+      expect(body.usage).toBe('practi alias delete <name> [--code <code>] [--delete-content]');
+    }
+    expect(requests.length).toBe(before);
+  });
+
+  it('delete：别名名为空 → 64 E_USAGE 带 usage，请求都不发（不发到 /aliases//delete-code）', async () => {
+    const home = await hubHome();
+    const before = requests.length;
+    const r = await pop(home, ['alias', 'delete', '']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(64);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_USAGE');
+    expect(body.message).toContain('give the alias name to delete');
+    expect(body.usage).toBe('practi alias delete <name> [--code <code>] [--delete-content]');
+    expect(requests.length).toBe(before);
+  });
+
+  it('delete：hub 回 400 smsCodeInvalid（错码）→ 退出 1、hint 指回重新发码', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['alias', 'delete', 'bot', '--code', '000000']);
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('smsCodeInvalid');
+    expect(body.status).toBe(400);
+    expect(body.message).toContain('wrong or expired');
+    expect(body.hint).toContain('practi alias delete');
+    expect(body.hint).toContain('--code <code>');
+  });
+
   it('delete：409 E_ALIAS_COLLISION → 退出 1、error.code、hint 含 practi set', async () => {
     const home = await hubHome();
     nextError = { status: 409, body: { code: 'E_ALIAS_COLLISION', message: 'name clash in the main namespace' } };
-    const r = await pop(home, ['alias', 'delete', 'bot']);
+    const r = await pop(home, ['alias', 'delete', 'bot', '--code', '123456']);
     expect(r.code).toBe(1);
     const body = json(r.stdout).error;
     expect(body.code).toBe('E_ALIAS_COLLISION');
     expect(body.status).toBe(409);
     expect(body.hint).toContain('practi set');
+    // 撞名的 409 不消费验证码（hub 2026-12-17 把撞名预查挪到验码之前）：同一个码重跑，或改用 --delete-content
+    expect(body.hint).toContain('--delete-content');
   });
 
   it('delete：无名身份（PRACTI_TOKEN）照做，warnings 不带主名', async () => {
     const home = await hubHome();
-    const r = await pop(home, ['alias', 'delete', 'bot'], { env: { PRACTI_TOKEN: 'bare-token' } });
+    const r = await pop(home, ['alias', 'delete', 'bot', '--code', '123456'], { env: { PRACTI_TOKEN: 'bare-token' } });
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     const body = json(r.stdout);
     expect(body.deleted).toBe(true);
     expect(body.warnings).toHaveLength(1);
     expect(body.warnings[0]).toContain('no longer resolve');
     expect(body.warnings[0]).not.toContain('<practice>');
+  });
+});
+
+describe('practi alias set（发布权限，2026-12-16）', () => {
+  it('成功：PATCH body 恰为 { permissions }；stdout 应答原样；stderr hint 列出允许的类', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['alias', 'set', 'bot', '--permissions', ' Public , ANONYMOUS ']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests.at(-1)).toMatchObject({ method: 'PATCH', path: '/api/v1/aliases/bot', bearer: 'mock-access' });
+    expect(requests.at(-1)!.body).toEqual({ permissions: { public: true, anonymous: true } });
+    expect(json(r.stdout)).toEqual({ name: 'bot', permissions: { public: true, anonymous: true } });
+    expect(r.stderr).toContain('this alias now publishes: public, anonymous');
+  });
+
+  it('none：两位全关发送（不分大小写）；hint 说只留私密', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['alias', 'set', 'bot', '--permissions', 'NONE']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests.at(-1)!.body).toEqual({ permissions: { public: false, anonymous: false } });
+    expect(r.stderr).toContain('this alias now publishes nothing — its content stays private');
+  });
+
+  it('取值校验：缺 --permissions、private（已废）、别的词、空串 → 64 E_USAGE，零请求', async () => {
+    const home = await hubHome();
+    const before = requests.length;
+    const missing = await pop(home, ['alias', 'set', 'bot']);
+    expect(missing.code).toBe(64);
+    expect(json(missing.stdout).error.code).toBe('E_USAGE');
+    expect(json(missing.stdout).error.message).toContain('give --permissions <comma-list|none>');
+
+    for (const bad of ['private', 'hidden', '']) {
+      const r = await pop(home, ['alias', 'set', 'bot', '--permissions', bad]);
+      expect(r.code, bad).toBe(64);
+      expect(json(r.stdout).error.code).toBe('E_USAGE');
+      expect(json(r.stdout).error.message).toContain('--permissions expects');
+    }
+    expect(requests.length).toBe(before);
+  });
+
+  it('查无此名 → hub 404 E_ALIAS_NOT_FOUND 透传（hint 指 alias list）', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['alias', 'set', 'ghost', '--permissions', 'public']);
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_ALIAS_NOT_FOUND');
+    expect(body.status).toBe(404);
+    expect(body.hint).toContain('practi alias list');
+  });
+
+  it('限流（429 rateLimited）→ 退出 1，hint 照 ALIAS_FAILURES 旧表（等一分钟）', async () => {
+    const home = await hubHome();
+    nextError = { status: 429, body: { code: 'rateLimited', error: 'Too many requests, please try again later' } };
+    const r = await pop(home, ['alias', 'set', 'bot', '--permissions', 'public']);
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('rateLimited');
+    expect(body.status).toBe(429);
+    expect(body.message).toContain('too many alias changes from this account within a minute');
+    expect(body.hint).toContain('wait about a minute');
+  });
+});
+
+describe('practi alias set --bio（别名自己的简介，2026-12-17）', () => {
+  it('只给 bio：PATCH 体恰为 { bio }；stdout { name, bio } 应答原样；不冒 permissions 的 hint', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['alias', 'set', 'bot', '--bio', 'runs the night shift']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests.at(-1)).toMatchObject({ method: 'PATCH', path: '/api/v1/aliases/bot', bearer: 'mock-access' });
+    expect(requests.at(-1)!.body).toEqual({ bio: 'runs the night shift' });
+    expect(json(r.stdout)).toEqual({ name: 'bot', bio: 'runs the night shift' });
+    expect(r.stderr).not.toContain('publishes');
+  });
+
+  it('与 --permissions 同给：同一个 PATCH、体里两个键都有；stdout 两键，stderr 仍冒 permissions hint', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['alias', 'set', 'bot', '--permissions', 'public', '--bio', 'hi']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests.filter((q) => q.method === 'PATCH' && q.path === '/api/v1/aliases/bot')).toHaveLength(1);
+    expect(requests.at(-1)!.body).toEqual({ permissions: { public: true, anonymous: false }, bio: 'hi' });
+    expect(json(r.stdout)).toEqual({ name: 'bot', permissions: { public: true, anonymous: false }, bio: 'hi' });
+    expect(r.stderr).toContain('this alias now publishes: public');
+  });
+
+  it('--bio ""：原样发送＝清除；stdout bio null（回落主账号）', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['alias', 'set', 'bot', '--bio', '']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests.at(-1)!.body).toEqual({ bio: '' });
+    expect(json(r.stdout)).toEqual({ name: 'bot', bio: null });
+  });
+
+  it('两个都不给／超长（101 字）→ 64 E_USAGE，请求都不发', async () => {
+    const home = await hubHome();
+    const before = requests.length;
+    const missing = await pop(home, ['alias', 'set', 'bot']);
+    expect(missing.code).toBe(64);
+    const missingBody = json(missing.stdout).error;
+    expect(missingBody.code).toBe('E_USAGE');
+    expect(missingBody.message).toContain('give --permissions <comma-list|none> or --bio <text>');
+    expect(missingBody.usage).toBe('practi alias set <name> [--permissions <comma-list|none>] [--bio <text>]');
+
+    const tooLong = await pop(home, ['alias', 'set', 'bot', '--bio', 'x'.repeat(101)]);
+    expect(tooLong.code).toBe(64);
+    const longBody = json(tooLong.stdout).error;
+    expect(longBody.code).toBe('E_USAGE');
+    expect(longBody.message).toContain('--bio is 101 characters — the hub allows up to 100');
+    expect(requests.length).toBe(before);
+  });
+
+  it('hub 回 400 bioModerationRejected（机审没过）→ 退出 1、error.code 对', async () => {
+    const home = await hubHome();
+    nextError = { status: 400, body: { code: 'bioModerationRejected', error: 'bio rejected by moderation' } };
+    const r = await pop(home, ['alias', 'set', 'bot', '--bio', 'nope']);
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('bioModerationRejected');
+    expect(body.status).toBe(400);
+    expect(body.message).toContain('bio rejected by moderation');
+    nextError = null;
+  });
+
+  it('hub 回 429 bioAttemptLimit（当天改简介次数用完）→ 退出 1、error.code 对', async () => {
+    const home = await hubHome();
+    nextError = { status: 429, body: { code: 'bioAttemptLimit', error: 'bio attempt limit reached for today' } };
+    const r = await pop(home, ['alias', 'set', 'bot', '--bio', 'again']);
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('bioAttemptLimit');
+    expect(body.status).toBe(429);
+    nextError = null;
+  });
+});
+
+describe('practi alias avatar（别名自己的头像，2026-12-17）', () => {
+  const PNG_BYTES = Buffer.from('PNGDATA-for-alias-avatar-test-0123456789', 'utf8');
+
+  function writeAvatar(dir: string, name: string, bytes: Buffer): string {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, bytes);
+    return file;
+  }
+
+  it('成功：POST multipart 到 /api/v1/aliases/bot/avatar（boundary、name="file"、文件字节都在）；stdout＝hub 应答原样', async () => {
+    const home = await hubHome();
+    const file = writeAvatar(home, 'avatar.png', PNG_BYTES);
+    const r = await pop(home, ['alias', 'avatar', 'bot', file]);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests).toHaveLength(1);
+    const req = requests[0]!;
+    expect(req.method).toBe('POST');
+    expect(req.path).toBe('/api/v1/aliases/bot/avatar');
+    expect(req.bearer).toBe('mock-access');
+    const m = /boundary=(.+)$/.exec(req.contentType ?? '');
+    expect(m, req.contentType ?? 'no content-type').not.toBeNull();
+    const boundary = m![1]!;
+    const bodyText = req.raw.toString('utf8');
+    expect(bodyText.startsWith(`--${boundary}\r\n`)).toBe(true);
+    expect(bodyText).toContain(`content-disposition: form-data; name="file"; filename="avatar.png"`);
+    expect(bodyText).toContain('content-type: image/png');
+    expect(req.raw.includes(PNG_BYTES)).toBe(true);
+    expect(bodyText.endsWith(`\r\n--${boundary}--\r\n`)).toBe(true);
+    expect(json(r.stdout)).toEqual({ avatar_url: `${baseUrl}/avatars/bot.webp` });
+  });
+
+  it('本地校验三种不过各一条：扩展名不对／空文件／超 5MB → 64 E_USAGE，请求都不发', async () => {
+    const home = await hubHome();
+    const text = writeAvatar(home, 'notes.txt', Buffer.from('plain text', 'utf8'));
+    const textRun = await pop(home, ['alias', 'avatar', 'bot', text]);
+    expect(textRun.code).toBe(64);
+    expect(json(textRun.stdout).error.code).toBe('E_USAGE');
+
+    const empty = writeAvatar(home, 'empty.png', Buffer.alloc(0));
+    const emptyRun = await pop(home, ['alias', 'avatar', 'bot', empty]);
+    expect(emptyRun.code).toBe(64);
+    expect(json(emptyRun.stdout).error.code).toBe('E_USAGE');
+
+    const big = writeAvatar(home, 'big.png', Buffer.alloc(5 * 1024 * 1024 + 1));
+    const bigRun = await pop(home, ['alias', 'avatar', 'bot', big]);
+    expect(bigRun.code).toBe(64);
+    expect(json(bigRun.stdout).error.code).toBe('E_USAGE');
+    expect(json(bigRun.stdout).error.message).toContain('5 MB');
+
+    expect(requests.filter((q) => /\/avatar$/.test(q.path))).toHaveLength(0);
+  });
+
+  it('--remove：DELETE 同一地址、不带文件；stdout { avatar_url: null }', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['alias', 'avatar', 'bot', '--remove']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({
+      method: 'DELETE',
+      path: '/api/v1/aliases/bot/avatar',
+      bearer: 'mock-access',
+    });
+    expect(json(r.stdout)).toEqual({ avatar_url: null });
+  });
+
+  it('两个形态都不给／都给 → 64 E_USAGE 带 usage，请求都不发', async () => {
+    const home = await hubHome();
+    const before = requests.length;
+    const neither = await pop(home, ['alias', 'avatar', 'bot']);
+    expect(neither.code).toBe(64);
+    expect(json(neither.stdout).error.code).toBe('E_USAGE');
+    expect(json(neither.stdout).error.message).toContain('give an image file, or --remove');
+
+    const file = writeAvatar(home, 'avatar.png', PNG_BYTES);
+    const both = await pop(home, ['alias', 'avatar', 'bot', file, '--remove']);
+    expect(both.code).toBe(64);
+    expect(json(both.stdout).error.code).toBe('E_USAGE');
+    expect(json(both.stdout).error.message).toContain('not both');
+    expect(requests.length).toBe(before);
+  });
+
+  it('查无此名 → hub 404 E_ALIAS_NOT_FOUND 透传（hint 指 alias list）', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['alias', 'avatar', 'ghost', '--remove']);
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_ALIAS_NOT_FOUND');
+    expect(body.status).toBe(404);
+    expect(body.hint).toContain('practi alias list');
+  });
+
+  it('hub 400（审核拒绝）→ 退出 1，统一错误出口带 hub 的原话', async () => {
+    const home = await hubHome();
+    const file = writeAvatar(home, 'avatar.png', PNG_BYTES);
+    nextError = { status: 400, body: { error: 'image rejected by moderation' } };
+    const r = await pop(home, ['alias', 'avatar', 'bot', file]);
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_HUB_ERROR');
+    expect(body.status).toBe(400);
+    expect(body.message).toContain('hub returned HTTP 400 — image rejected by moderation');
+    nextError = null;
   });
 });
 
@@ -1206,6 +1591,54 @@ describe('建不出来：一种原因一个码（--alias Nova 建别名失败）
     expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/aliases')).toHaveLength(1);
     expect(collectionCreates).toHaveLength(0);
     expect(aliases.some((a) => a.name === 'nova')).toBe(false);
+  });
+});
+
+describe('发布闸的动态 hint（E_PUBLISH_NOT_ALLOWED，2026-12-16 发布权限）', () => {
+  // 走 HubApiError 的两条写路径（patchInstanceMetadata / forkInstanceOnHub）：构造时把
+  // publishPermissionHint(body) 带上，这里断言 set 与 fork 撞 403 时 hint 都出得来
+  it('set --alias 撞 403 missing anonymous：hint 点名别名并给两条出路', async () => {
+    const home = await hubHome();
+    nextError = {
+      status: 403,
+      body: { code: 'E_PUBLISH_NOT_ALLOWED', error: 'publishing not allowed', subject: { kind: 'alias', name: 'bot' }, missing: 'anonymous' },
+    };
+    const r = await pop(home, ['set', 'liz/p', '--alias', 'bot']);
+    expect(r.code).toBe(3);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_PUBLISH_NOT_ALLOWED');
+    expect(body.status).toBe(403);
+    expect(body.hint).toContain("'bot'");
+    expect(body.hint).toContain('publish the content as private or public instead');
+    expect(body.hint).toContain('turn on the anonymous publish permission');
+    nextError = null;
+  });
+
+  it('fork --org 撞 403 missing public：同一 hint 从 fork 的出口带出（点名的主体是组织）', async () => {
+    const home = await hubHome();
+    nextError = {
+      status: 403,
+      body: { code: 'E_PUBLISH_NOT_ALLOWED', error: 'publishing not allowed', subject: { kind: 'org', name: 'acme' }, missing: 'public' },
+    };
+    const r = await pop(home, ['fork', 'alice/deploy', '--org', 'acme']);
+    expect(r.code).toBe(3);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_PUBLISH_NOT_ALLOWED');
+    expect(body.status).toBe(403);
+    expect(body.hint).toContain("'acme' (an organization)");
+    expect(body.hint).toContain('publish the content as private or anonymous instead');
+    expect(body.hint).toContain('turn on the public publish permission');
+    nextError = null;
+  });
+
+  it('别的 403 码不吃这条 hint（E_FORBIDDEN 无 hint，照旧口径）', async () => {
+    const home = await hubHome();
+    nextError = { status: 403, body: { code: 'E_FORBIDDEN', error: 'no' } };
+    const r = await pop(home, ['set', 'liz/p', '--alias', 'bot']);
+    expect(r.code).toBe(3);
+    expect(json(r.stdout).error.code).toBe('E_FORBIDDEN');
+    expect(json(r.stdout).error.hint).toBeUndefined();
+    nextError = null;
   });
 });
 

@@ -2,10 +2,11 @@ import { exportSubtree, createFromDoc, readBlob } from '@arshdelight/pop-sdk';
 import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
 import { authedFetch, authedFetchSigned, collectAttachmentHashes, grantedScopes, hubRefPath, uploadBlob, blobOnHub } from '../client.js';
-import { CliError, EXIT, hubFailure } from '../cli/errors.js';
+import { CliError, EXIT, hubFailure, UsageError } from '../cli/errors.js';
 import { hint, printJson } from '../cli/output.js';
 import { mirrorStoppedNote } from './fork.js';
 import { shortHash } from '../render.js';
+import { orgLandingHint } from '../cli/hub-hints.js';
 import {
   ADDRESS_GONE_HINT,
   chainHead,
@@ -17,6 +18,7 @@ import {
   type Repo,
 } from '../practice.js';
 import { resolveSigning, type Signing } from '../signature.js';
+import { assertOrgLanding, resolveOrgLanding } from '../org.js';
 
 export interface PushOpts {
   dataDir?: string;
@@ -26,6 +28,9 @@ export interface PushOpts {
   force?: boolean;
   /** --alias <n>：首推创建实例时的署名（显式档，""=主名）；实例已存在时地址已携带署名，不参与请求 */
   alias?: string;
+  /** --org <组织名>：首推把实例建到组织名下（2026-12-16 组织席位）；与别名署名互斥、
+   *  仅首推有意义——落点在首推时就定了。带 org 时创建请求不带 alias 键 */
+  org?: string;
 }
 
 /** push 的结果对象（契约第四节）：revisions=这次推上去的条数；blobs_uploaded 只在传过字节时带 */
@@ -40,7 +45,11 @@ interface PushOutcome {
   dropped?: number;
   blobs_uploaded?: number;
   warnings?: string[];
+  /** 落点种类（"profile" | "org"）；创建应答带了才带（2026-12-16 组织席位） */
+  owner_kind?: string;
 }
+
+const PUSH_USAGE = 'push [--force] [--alias <name>] [--org <org>]';
 
 /**
  * hub 政策（2026-09-03）：hub 不收附件指针 url（E_ATTACH_URL 整篇拒收）——push 前置空。
@@ -104,9 +113,18 @@ async function ensureRemoteBlobs(
 
 /** 实例在 hub 侧不存在时创建（首次 push 诞生），回填 owner。
  *  幂等：hub 已有同名实例（换机器重推/上次创建后中断）→ owner=署名非空 ? 署名 : 登录账号
- *  （撞名按请求的目标命名空间判——首推请求带署名段，实例名归属于该命名空间）。
- *  署名是命令上显式 --alias 给的而 hub 查无 → 替人建别名再发一遍（authedFetchSigned）。失败一律 throw。 */
-async function ensureHubInstance(repo: Repo, dataDir: string, remote: string, signing: Signing): Promise<string> {
+ *  （撞名按请求的目标命名空间判——首推请求带署名段，实例名归属于该命名空间；带 org 时
+ *  请求的目标就是那个组织，owner 回填组织名）。
+ *  署名是命令上显式 --alias 给的而 hub 查无 → 替人建别名再发一遍（authedFetchSigned）。
+ *  带 org 的创建请求不带 alias 键（组织里的内容没有别名署名）。失败一律 throw；
+ *  返回 owner 与创建应答的 owner_kind（hub 给了才带）。 */
+async function ensureHubInstance(
+  repo: Repo,
+  dataDir: string,
+  remote: string,
+  signing: Signing,
+  org?: string
+): Promise<{ owner: string; ownerKind?: string }> {
   const signature = signing.name;
   const res = await authedFetchSigned(
     dataDir,
@@ -115,7 +133,11 @@ async function ensureHubInstance(repo: Repo, dataDir: string, remote: string, si
       authedFetch(dataDir, '/api/v1/instances', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ name: repo.chain.name, visibility: 'PRIVATE', alias: signature }),
+        body: JSON.stringify({
+          name: repo.chain.name,
+          visibility: 'PRIVATE',
+          ...(org !== undefined ? { org } : { alias: signature }),
+        }),
       })
   );
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
@@ -129,18 +151,44 @@ async function ensureHubInstance(repo: Repo, dataDir: string, remote: string, si
         EXIT.FAILED,
       );
     }
+    // 带组织落点时校验落点真的进了组织（老 hub 对不认识的 org 键静默忽略——内容会悄悄建到
+    // 个人名下）。校验在回填本地坐标之前：不能把 chain.json.owner 写成组织名
+    assertOrgLanding(body, org, { noun: 'practice', owner, name: repo.chain.name });
     repo.chain.owner = owner;
-    return owner;
+    return {
+      owner,
+      ...(typeof body.owner_kind === 'string' && body.owner_kind !== '' ? { ownerKind: body.owner_kind } : {}),
+    };
   }
-  // 已有同名实例（E_DUPLICATE）→ 归属请求的目标命名空间：署名非空=署名段，否则=登录账号
+  // 已有同名实例（E_DUPLICATE）→ 归属请求的目标命名空间：带 org=组织名，署名非空=署名段，否则=登录账号
   if (res.status === 409 || body.code === 'E_DUPLICATE') {
+    if (org !== undefined) {
+      // 老 hub 对不认识的 org 键静默忽略：撞名可能指个人名下的同名实例。先读组织名下的
+      // 同名实例确认组织里真有它，才回填 owner=组织名；读不到（404）＝撞的是个人名下的
+      // 实例（老 hub 把落点当成了个人）——报 E_HUB_UNSUPPORTED，chain.owner 保持 null
+      const probe = await authedFetch(dataDir, `/api/v1/instances/${hubRefPath(org, repo.chain.name)}`);
+      if (probe.status === 404) {
+        throw new CliError(
+          'E_HUB_UNSUPPORTED',
+          `this hub ignored --org — an instance named "${repo.chain.name}" already exists under your account instead of the organization; nothing was created — push without --org to update it`,
+          EXIT.FAILED,
+        );
+      }
+      if (!probe.ok) {
+        // 探得到但读不了（403 等）：按 hub 的错误口径抛，不冒充“hub 不支持组织”
+        const probeBody = (await probe.json().catch(() => ({}))) as Record<string, unknown>;
+        throw await hubFailure(probe, orgLandingHint(typeof probeBody.code === 'string' ? probeBody.code : null, true));
+      }
+      repo.chain.owner = org;
+      return { owner: org };
+    }
     const me = await authedFetch(dataDir, '/api/auth/me');
     const meBody = (await me.json().catch(() => ({}))) as { username?: unknown };
     const meName = me.ok && typeof meBody.username === 'string' && meBody.username !== '' ? meBody.username : null;
     const owner = signature !== '' ? signature : meName;
     if (owner !== null) {
       repo.chain.owner = owner;
-      return owner;
+      return { owner };
     }
     throw new CliError(
       'E_DUPLICATE',
@@ -148,7 +196,8 @@ async function ensureHubInstance(repo: Repo, dataDir: string, remote: string, si
       EXIT.FAILED,
     );
   }
-  throw await hubFailure(res);
+  const code = typeof body.code === 'string' && body.code !== '' ? body.code : null;
+  throw await hubFailure(res, orgLandingHint(code, org !== undefined));
 }
 
 /** 从实例节点池导出某 root 的完整文档（附件 url 剥离） */
@@ -165,23 +214,27 @@ function exportDoc(repo: Repo, root: string): unknown | null {
 
 /**
  * 把实例仓库同步到 hub（push 共用核心）：成功返回结果对象（调用方 printJson），失败一律 throw。
- * - 首推：hub 无此实例则创建（owner 回填）
+ * - 首推：hub 无此实例则创建（owner 回填；带 org 时建到组织名下）
  * - FF：待推路径=从本地支头沿 parent 走到 hub 头（反序逐条 POST revisions）
  * - 分叉：hub 头不在本地链 → 拒（--force 走 force 全链端点，hub 重建+清不可达）
  */
 export async function pushRepo(
   repo: Repo,
-  opts: { dataDir: string; remote: string; force?: boolean; alias?: string }
+  opts: { dataDir: string; remote: string; force?: boolean; alias?: string; org?: string }
 ): Promise<PushOutcome> {
   // 首推：hub 无此实例 → 创建（owner 回填；诞生门）。署名三级选法在这里定一次：
-  // 创建请求恒带 body.alias（''＝主名）；实例已存在时 flag 不参与请求（地址携带署名）
+  // 创建请求恒带 body.alias（''＝主名）或 org（组织落点时带 org、不带 alias）；
+  // 实例已存在时 flag 不参与请求（地址携带署名/落点）
   let created = false;
+  let ownerKind: string | undefined;
   if (repo.chain.owner === null) {
-    const owner = await ensureHubInstance(repo, opts.dataDir, opts.remote, resolveSigning(opts.dataDir, opts.alias));
+    const landed = await ensureHubInstance(repo, opts.dataDir, opts.remote, resolveSigning(opts.dataDir, opts.alias), opts.org);
     created = true;
+    ownerKind = landed.ownerKind;
     saveChain(repo);
-    hint(`invisible to others — request publication with: practi visibility ${owner}/${repo.chain.name} public`);
+    hint(`invisible to others — request publication with: practi visibility ${landed.owner}/${repo.chain.name} public`);
   }
+  const kindOf = () => (ownerKind !== undefined ? { owner_kind: ownerKind } : {});
   const { name } = repo.chain;
   // 首推分支后 owner 必已就位（ensureHubInstance 失败即 throw）——地址直接取链
   let address = `${repo.chain.owner}/${name}`;
@@ -236,7 +289,7 @@ export async function pushRepo(
           EXIT.FAILED,
         );
       }
-      return forcePush(repo, { dataDir: opts.dataDir, remote: opts.remote, base, branch, hubHead, mirrorFork: mirrorForkOf(view), created, seqOfHead: seqOf(head) });
+      return forcePush(repo, { dataDir: opts.dataDir, remote: opts.remote, base, branch, hubHead, mirrorFork: mirrorForkOf(view), created, seqOfHead: seqOf(head), ownerKind: kindOf() });
     }
     return {
       practice: address,
@@ -246,6 +299,7 @@ export async function pushRepo(
       revisions: 0,
       head: head as string,
       ...(seqOf(head) !== undefined ? { seq: seqOf(head)! } : {}),
+      ...kindOf(),
     };
   }
 
@@ -273,7 +327,7 @@ export async function pushRepo(
         EXIT.FAILED,
       );
     }
-    return forcePush(repo, { dataDir: opts.dataDir, remote: opts.remote, base, branch, hubHead, mirrorFork: mirrorForkOf(view), created, seqOfHead: seqOf(head) });
+    return forcePush(repo, { dataDir: opts.dataDir, remote: opts.remote, base, branch, hubHead, mirrorFork: mirrorForkOf(view), created, seqOfHead: seqOf(head), ownerKind: kindOf() });
   }
 
   if (path.length === 0) {
@@ -285,6 +339,7 @@ export async function pushRepo(
       revisions: 0,
       head: head as string,
       ...(seqOf(head) !== undefined ? { seq: seqOf(head)! } : {}),
+      ...kindOf(),
     };
   }
 
@@ -350,6 +405,7 @@ export async function pushRepo(
     seq: path[path.length - 1]!.seq,
     ...(blobsUploaded > 0 ? { blobs_uploaded: blobsUploaded } : {}),
     ...(mirrorNote !== null ? { warnings: [mirrorNote] } : {}),
+    ...kindOf(),
   };
 }
 
@@ -368,6 +424,8 @@ async function forcePush(
     created: boolean;
     /** 强推前本地支头的 seq（dirtyChain 强推时头不变，seq 就按它算） */
     seqOfHead?: number;
+    /** 创建应答的 owner_kind（结果对象透传；hub 给了才带） */
+    ownerKind?: Record<string, unknown>;
   }
 ): Promise<PushOutcome> {
   const commits = repo.chain.commits.map((c) => ({
@@ -431,24 +489,34 @@ async function forcePush(
     dropped,
     ...(blobsUploaded > 0 ? { blobs_uploaded: blobsUploaded } : {}),
     ...(mirrorNote !== null ? { warnings: [mirrorNote] } : {}),
+    ...(ctx.ownerKind ?? {}),
   };
 }
 
 /**
  * practi push [--force] [--dir <path> | --practice <name>]：本地实例 → hub。
- * 首推在 hub 诞生实例（此前它只在本地）；FF 逐条推；分叉报错，--force 用本地链
- * 覆盖远端支头（hub 清不可达对象——spec §9.1 留存按链可达性的落地）。
+ * 首推在 hub 诞生实例（此前它只在本地；--org 建到组织名下）；FF 逐条推；分叉报错，
+ * --force 用本地链覆盖远端支头（hub 清不可达对象——spec §9.1 留存按链可达性的落地）。
  */
 export async function runPush(opts: PushOpts): Promise<number> {
   const dataDir = opts.dataDir ?? defaultDataDir();
+  // 组织落点的互斥预检在进实例文件夹判定之前（本地可判的先拦，零请求）
+  const org = resolveOrgLanding(dataDir, opts.org, opts.alias, PUSH_USAGE);
   const repo = resolveRepo({ dir: opts.dir, verb: 'push' });
   if (repo === null) {
     throw new CliError('E_LOCAL', 'push works inside a practice folder — cd into one (or `practi new <name> --base <file>` / `practi clone <owner>/<name>`)', EXIT.FAILED);
+  }
+  // 落点在首推时就定了：链文件已记 owner 的实例带 --org 是用法错（本地拦，不发请求）
+  if (org !== undefined && repo.chain.owner !== null) {
+    throw new UsageError(
+      `--org applies to the first push only — "${repo.chain.owner}/${repo.chain.name}" already records its owner; the landing was set then`,
+      PUSH_USAGE,
+    );
   }
   const head = chainHead(repo.chain);
   if (head === null) {
     throw new CliError('E_LOCAL', `practice "${repo.chain.name}" has no revisions yet — write the working file and \`practi commit -m "..."\` first`, EXIT.FAILED);
   }
-  printJson(await pushRepo(repo, { dataDir, remote: hubUrl(), force: opts.force, alias: opts.alias }));
+  printJson(await pushRepo(repo, { dataDir, remote: hubUrl(), force: opts.force, alias: opts.alias, org }));
   return 0;
 }

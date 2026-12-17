@@ -116,8 +116,9 @@ const SET_USAGE = 'account set [--bio <text>]';
 /** hub 网页端同款上限（2026-12-08 issue #6）：bio ≤100 字符。长度按 JS 字符串 length
  *  （与 hub 的 zod .max() 同口径），不按字素簇数。--display-name 已退役（2026-12-14 hub 把
  *  用户名与昵称统一成账号名一个属性，PATCH /api/auth/profile 带 username 键回 400
- *  nicknameRetired；见 hub 仓 docs/discussion/2026-12-14-merge-username-nickname.md）。 */
-const BIO_MAX = 100;
+ *  nicknameRetired；见 hub 仓 docs/discussion/2026-12-14-merge-username-nickname.md）。
+ *  导出给 alias set 的 --bio 用（同一上限，别复制）。 */
+export const BIO_MAX = 100;
 
 /**
  * practi account set [--bio …]（2026-12-08 issue #6）：改**当前身份**的账号签名——
@@ -150,10 +151,11 @@ export interface AccountAvatarOpts {
 }
 
 const AVATAR_USAGE = 'account avatar <file>';
-/** hub 网页端同款上限：原图 5MB（字节真伪由 hub 用 sharp 探测，本地只看扩展名） */
-const AVATAR_MAX_BYTES = 5 * 1024 * 1024;
+/** hub 网页端同款上限：原图 5MB（字节真伪由 hub 用 sharp 探测，本地只看扩展名）。
+ *  MIME 表与 buildMultipart 导出给 alias avatar 用（与账号头像同一条流水线，别复制） */
+export const AVATAR_MAX_BYTES = 5 * 1024 * 1024;
 
-const AVATAR_MIME: Record<string, string> = {
+export const AVATAR_MIME: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
@@ -163,7 +165,7 @@ const AVATAR_MIME: Record<string, string> = {
 
 /** 自己拼 multipart（不引新依赖）：boundary 随机生成，出现在文件字节里就换一个（多段
  *  解析会被它截断） */
-function buildMultipart(filename: string, mime: string, bytes: Buffer): { boundary: string; body: Buffer } {
+export function buildMultipart(filename: string, mime: string, bytes: Buffer): { boundary: string; body: Buffer } {
   let boundary = `----practi-${randomUUID()}`;
   while (bytes.includes(boundary)) boundary = `----practi-${randomUUID()}`;
   const head = Buffer.from(

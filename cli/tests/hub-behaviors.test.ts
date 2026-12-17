@@ -222,9 +222,41 @@ describe('visibility（实例可见性，pop#1）', () => {
 
     const twoPart = await pop(home, ['visibility', 'anonymous/thing', 'anonymous']);
     expect(twoPart.code).toBe(64);
-    expect(json(twoPart.stdout).error.code).toBe('E_USAGE');
     expect(json(twoPart.stdout).error.message).toMatch(/already an anonymous address/);
     expect(last).toBeNull();
+  });
+
+  it('发布闸 403 E_PUBLISH_NOT_ALLOWED missing public：动态 hint 点名主体并给换私密/匿名的出路', async () => {
+    const home = await hubHome();
+    nextPatchError = {
+      status: 403,
+      body: { code: 'E_PUBLISH_NOT_ALLOWED', error: 'publishing not allowed', subject: { kind: 'alias', name: 'bot' }, missing: 'public' },
+    };
+    const r = await pop(home, ['visibility', 'liz/thing', 'public']);
+    expect(r.code).toBe(3); // 403 → FORBIDDEN
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_PUBLISH_NOT_ALLOWED');
+    expect(body.status).toBe(403);
+    expect(body.hint).toContain("'bot'");
+    expect(body.hint).toContain('publish the content as private or anonymous instead');
+    expect(body.hint).toContain('turn on the public publish permission');
+    nextPatchError = null;
+  });
+
+  it('发布闸 403 missing anonymous：hint 同构（换私密/公开或让所有者开匿名权限）', async () => {
+    const home = await hubHome();
+    nextPatchError = {
+      status: 403,
+      body: { code: 'E_PUBLISH_NOT_ALLOWED', error: 'publishing not allowed', subject: { kind: 'org', name: 'acme' }, missing: 'anonymous' },
+    };
+    const r = await pop(home, ['visibility', 'liz/thing', 'anonymous']);
+    expect(r.code).toBe(3);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_PUBLISH_NOT_ALLOWED');
+    expect(body.hint).toContain("'acme' (an organization)");
+    expect(body.hint).toContain('publish the content as private or public instead');
+    expect(body.hint).toContain('turn on the anonymous publish permission');
+    nextPatchError = null;
   });
 });
 

@@ -3,7 +3,9 @@ import { hubUrl } from '../cli/hub.js';
 import { hasIdentity } from '../cli/identity.js';
 import {
   fetchAccountPractices,
+  fetchMyCollaborations,
   fetchMyInstances,
+  fetchOrgInstances,
   fetchPublicInstances,
   fetchPublicNodes,
   HubUnreachableError,
@@ -30,7 +32,8 @@ const key = (r: RemoteInstance): string => r.ref;
 
 /** 一行的机器形态。hub 给了 fork 三键才写 fork／forked_from／mirror——旧版 hub 不给
  *  （isFork 为 null）就不写，不知道 ≠ 不是 fork；给了 false 照写（确定不是 fork）。
- *  我的实例（owner 视角）恒给三键，所以 ls --remote 的形状不变 */
+ *  我的实例（owner 视角）恒给三键，所以 ls --remote 的形状不变。revisions 与 owner_kind
+ *  同款“hub 给了才写”（2026-12-16 组织席位：owner_kind＝profile/org；组织实例行可能没有版本数） */
 function jsonRow(r: RemoteInstance): Record<string, unknown> {
   const row: Record<string, unknown> = {
     owner: r.owner,
@@ -39,7 +42,7 @@ function jsonRow(r: RemoteInstance): Record<string, unknown> {
     visibility: r.visibility,
     title: r.title,
     description: r.excerpt,
-    revisions: r.revisions,
+    ...(r.revisions !== null ? { revisions: r.revisions } : {}),
   };
   if (r.isFork !== null) {
     row.fork = r.isFork;
@@ -47,6 +50,7 @@ function jsonRow(r: RemoteInstance): Record<string, unknown> {
     row.mirror = r.mirror === true;
   }
   row.updated = r.updatedAt;
+  if (r.ownerKind !== null) row.owner_kind = r.ownerKind;
   return row;
 }
 
@@ -81,27 +85,73 @@ export interface LsRemoteAccountOpts {
   owner: string;
 }
 
-/** practi ls --remote <owner>：某个账号的公开实践（匿名可读，不需要登录）。不带 owner 的 --remote
- *  列自己的，另走 runLsRemote */
+/** practi ls --remote <owner>：某个账号的公开实践（匿名可读，不需要登录）。账号查无且已登录
+ *  时再问组织（GET /api/v1/orgs/<owner>/instances 要登录；2026-12-16 组织席位）——坐标
+ *  owner/name 对账号与组织通用，组织行的 owner_kind 是 "org"；两条都查无才报查无。未登录
+ *  查无时 hint 点明组织要登录。不带 owner 的 --remote 列自己的，另走 runLsRemote */
 export async function runLsRemoteAccount(opts: LsRemoteAccountOpts): Promise<number> {
   const remote = hubUrl();
   const rows = await reachable(remote, () => fetchAccountPractices(remote, opts.owner));
-  if (rows === null) {
-    throw new CliError('E_NOT_FOUND', `no account named "${opts.owner}" on the hub`, EXIT.FAILED);
+  if (rows !== null) {
+    if (rows.length === 0) {
+      hint(`${opts.owner} has no public practices on the hub`);
+    }
+    printJson(
+      rows.map((r) => ({
+        owner: r.owner,
+        name: r.name,
+        title: r.title,
+        description: r.description,
+        updated: r.updated,
+        ...(r.isFork !== null ? { fork: r.isFork, forked_from: r.forkedFrom, mirror: r.mirror === true } : {}),
+        owner_kind: 'profile',
+      }))
+    );
+    return 0;
   }
+  // 账号查无：组织实例接口要登录——未登录到此为止（hint 点明组织），已登录再问组织。
+  // 报错说“账号或组织”：这个坐标两边都查过了
+  const home = opts.dataDir ?? defaultDataDir();
+  if (!hasIdentity(home)) {
+    throw new CliError(
+      'E_NOT_FOUND',
+      `no account or organization named "${opts.owner}" on the hub`,
+      EXIT.FAILED,
+      undefined,
+      undefined,
+      `if "${opts.owner}" is an organization, listing its practices needs a sign-in — run \`practi login\` first`,
+    );
+  }
+  const orgRows = await reachable(remote, () => fetchOrgInstances(home, remote, opts.owner));
+  if (orgRows === null) {
+    throw new CliError('E_NOT_FOUND', `no account or organization named "${opts.owner}" on the hub`, EXIT.FAILED);
+  }
+  if (orgRows.length === 0) {
+    hint(`${opts.owner} has no practices on the hub`);
+  }
+  printJson(orgRows.map(jsonRow));
+  return 0;
+}
+
+export interface LsSharedOpts {
+  dataDir?: string;
+}
+
+/** practi ls --shared：我协作的实例（GET /api/auth/me 的 collaborations，2026-12-16 组织席位）。
+ *  不逐个再取详情；按 ref 排序；行形状 { ref, owner, name, role, owner_kind }（role 与
+ *  owner_kind 照 hub，缺了给 null）。未登录在 authedFetch 的身份解析处拦下（退出 2）。 */
+export async function runLsShared(opts: LsSharedOpts): Promise<number> {
+  const home = opts.dataDir ?? defaultDataDir();
+  const rows = await reachable(hubUrl(), () => fetchMyCollaborations(home));
   if (rows.length === 0) {
-    hint(`${opts.owner} has no public practices on the hub`);
+    hint('no collaborations — instances you are a member of (organizations included) show up here');
   }
-  printJson(
-    rows.map((r) => ({
-      owner: r.owner,
-      name: r.name,
-      title: r.title,
-      description: r.description,
-      updated: r.updated,
-      ...(r.isFork !== null ? { fork: r.isFork, forked_from: r.forkedFrom, mirror: r.mirror === true } : {}),
-    }))
-  );
+  printJson({
+    results: rows
+      .slice()
+      .sort((a, b) => a.ref.localeCompare(b.ref))
+      .map((r) => ({ ref: r.ref, owner: r.owner, name: r.name, role: r.role, owner_kind: r.ownerKind })),
+  });
   return 0;
 }
 

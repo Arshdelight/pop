@@ -43,11 +43,12 @@ export interface LoginOpts {
   noOpen?: boolean;
   /** 保留兼容旧调用，不再做事——现在每次登录都是“给这个账号换一份凭据”，不需要先退出 */
   reauth?: boolean;
-  /** 申请的范围（原始串：空格或逗号分隔；缺省=六项非危险范围） */
+  /** 申请的范围（原始串：空格或逗号分隔；缺省=全部非危险范围） */
   scopes?: string;
 }
 
-/** 登录范围：没给就是默认六项；给了就拆开、去重、按 KNOWN_SCOPES 的顺序排；有不认识的报用法错 */
+/** 登录范围：没给就是默认的非危险范围（KNOWN_SCOPES 去掉 practice:delete）；给了就拆开、去重、
+ *  按 KNOWN_SCOPES 的顺序排；有不认识的报用法错 */
 export function resolveScopes(raw: string | undefined): string[] {
   if (raw === undefined || raw.trim() === '') return [...DEFAULT_LOGIN_SCOPES];
   const picked = [...new Set(raw.split(/[\s,]+/).filter((s) => s !== ''))];
@@ -75,7 +76,7 @@ async function usernameForToken(hub: string, accessToken: string): Promise<strin
 
 /**
  * practi login [--scopes …] [--no-open]：OAuth 2.1 Authorization Code + PKCE（loopback 回调）
- * 登录 practihub。默认申请六项非危险范围；申请超出已登记客户端的登记范围时重新登记客户端
+ * 登录 practihub。默认申请全部非危险范围；申请超出已登记客户端的登记范围时重新登记客户端
  * （新 client_id 覆盖记进登记文件）。成功后凭据落在该账号名下（accounts/<账号名>.json）
  * 并成为当前身份。多身份下再登录是正常操作（没有 already logged in 一说）。
  * 升级衔接：盘上还有旧的单文件凭据（practi.auth.json）时，登录顺手把它迁入新布局——

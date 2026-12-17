@@ -13,6 +13,11 @@ function aliasRun(action: AliasAction) {
       dataDir: str(args.values['data-dir']),
       action,
       positional: args.positionals,
+      permissions: args.values.permissions as string | undefined,
+      bio: args.values.bio as string | undefined,
+      avatarRemove: args.values.remove === true,
+      code: args.values.code as string | undefined,
+      deleteContent: args.values['delete-content'] === true,
     });
 }
 
@@ -23,7 +28,7 @@ export const accountCommands: CommandSpec[] = [
     usage: ['login [--scopes <a b …>] [--no-open]'],
     summary: 'OAuth sign-in to the hub — credentials are stored per account',
     notes: [
-      'default scopes are the six non-dangerous ones; only `practice:delete` must be asked for explicitly.',
+      'default scopes are the non-dangerous ones; only `practice:delete` must be asked for explicitly.',
       'Logs in one account; credentials are stored per account and it becomes the current identity.',
       '--no-open prints the authorization URL to stderr (one JSON line) instead of opening a browser.',
     ],
@@ -168,13 +173,13 @@ export const accountCommands: CommandSpec[] = [
   },
   {
     name: 'alias',
-    usage: ['alias <list|create|rename|delete|use>'],
+    usage: ['alias <list|create|rename|set|avatar|delete|use>'],
     summary: 'manage the signing names (aliases) your account publishes content under',
     subcommands: [
       {
         name: 'list',
         usage: ['alias list'],
-        summary: 'your aliases, with per-alias content counts',
+        summary: 'your aliases, with publish permissions, bio/avatar and per-alias content counts',
         run: aliasRun('list'),
       },
       {
@@ -192,9 +197,51 @@ export const accountCommands: CommandSpec[] = [
         run: aliasRun('rename'),
       },
       {
+        name: 'set',
+        usage: ['alias set <name> [--permissions <comma-list|none>] [--bio <text>]'],
+        summary: 'change what the alias may publish and set its profile bio — its content keeps its current state either way',
+        notes: [
+          'give at least one of --permissions / --bio; both go out in one PATCH.',
+          'an empty --bio string clears the alias\'s bio (it then falls back to the main account\'s); up to 100 characters.',
+        ],
+        options: { permissions: { type: 'string' as const }, bio: { type: 'string' as const } },
+        optionNotes: {
+          permissions:
+            'what the alias may publish: a comma list of public (real-name), anonymous — or none for private content only; the whole set is replaced',
+          bio: 'the alias\'s profile bio, up to 100 characters; "" clears it',
+        },
+        positionals: { min: 1, max: 1 },
+        run: aliasRun('set'),
+      },
+      {
+        name: 'avatar',
+        usage: ['alias avatar <name> <file>', 'alias avatar <name> --remove'],
+        summary:
+          'upload the alias\'s own profile picture (png, jpeg, webp or gif, up to 5 MB) — or --remove to drop it and fall back to the main account\'s',
+        notes: [
+          'an alias without its own avatar shows the main account\'s picture; removing an unset avatar succeeds (idempotent).',
+        ],
+        options: { remove: { type: 'boolean' as const } },
+        optionNotes: {
+          remove: 'drop the alias\'s own avatar (falls back to the main account\'s); a file and --remove are mutually exclusive',
+        },
+        positionals: { min: 1, max: 2 },
+        run: aliasRun('avatar'),
+      },
+      {
         name: 'delete',
-        usage: ['alias delete <name>'],
-        summary: 'delete an alias — its content reverts to the main account name automatically',
+        usage: ['alias delete <name> [--code <code>] [--delete-content]'],
+        summary:
+          'delete an alias — without --code it only sends an SMS code to your phone, with --code it deletes; its content reverts to the main account name unless --delete-content',
+        notes: [
+          'the code is sent to your account\'s phone and is valid for 5 minutes; rerun with --code <code> to delete.',
+          '--delete-content removes the practices and collections under the alias along with it (default: they revert to the main account name); old /u/<alias>/… addresses stop resolving either way.',
+        ],
+        options: { code: { type: 'string' as const }, 'delete-content': { type: 'boolean' as const } },
+        optionNotes: {
+          code: 'the 6-digit code from the SMS',
+          'delete-content': 'delete the alias\'s practices and collections along with it, instead of reverting them to the main account name',
+        },
         positionals: { min: 1, max: 1 },
         run: aliasRun('delete'),
       },

@@ -9,7 +9,7 @@ import { afterAll, beforeEach, beforeAll, describe, expect, it } from 'vitest';
 import { init, json, pop, restoreHubUrl, tempDataDir, useHubUrl, type PopResult } from './helpers.js';
 
 /**
- * practi login（2026-12-06 身份分账版）：默认六项非危险范围；申请超出登记范围时重新登记；
+ * practi login（2026-12-06 身份分账版）：默认非危险范围（2026-12-16 起含 org:manage）；申请超出登记范围时重新登记；
  * 登录成功凭据落在 accounts/<账号名>.json 并成为当前身份；旧的单文件凭据在登录时迁走。
  * 本地 mock hub 打桩 OAuth 端点 + GET /api/auth/me（按 Bearer 令牌认账号）；浏览器一步由
  * 测试扮演：从 --no-open 打到 stderr 的单行 JSON { authorize_url } 里取 redirect_uri 与
@@ -21,8 +21,8 @@ const TSX_LOADER = pathToFileURL(require.resolve('tsx')).href;
 const CLI_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const CLI_ENTRY = path.join(CLI_ROOT, 'src', 'index.ts');
 const SCOPES = 'practice:read practice:write practice:delete';
-const DEFAULT_SIX = [
-  'practice:read', 'practice:write', 'notification:read', 'ticket:read', 'ticket:write', 'profile:write',
+const DEFAULT_SCOPES = [
+  'practice:read', 'practice:write', 'notification:read', 'ticket:read', 'ticket:write', 'profile:write', 'org:manage',
 ];
 
 /* ── mock hub ── */
@@ -378,11 +378,11 @@ describe('practi login（身份分账版）', () => {
     const home = freshHome(hub.baseUrl);
     const rs = await driveLogin(home);
     expect(rs.code).toBe(0);
-    expect(hub.lastRegisterBody?.scope?.split(/\s+/).sort()).toEqual([...DEFAULT_SIX].sort());
+    expect(hub.lastRegisterBody?.scope?.split(/\s+/).sort()).toEqual([...DEFAULT_SCOPES].sort());
     const urlScope = (new URL(rs.authorizeUrl).searchParams.get('scope') ?? '').split(/\s+/).filter((s) => s !== '');
-    expect(urlScope.sort()).toEqual([...DEFAULT_SIX].sort());
-    // 实际拿到的范围 = mock hub 按登记给的（默认六项）
-    expect(json(rs.stdout).scopes.sort()).toEqual([...DEFAULT_SIX].sort());
+    expect(urlScope.sort()).toEqual([...DEFAULT_SCOPES].sort());
+    // 实际拿到的范围 = mock hub 按登记给的（默认非危险范围）
+    expect(json(rs.stdout).scopes.sort()).toEqual([...DEFAULT_SCOPES].sort());
   });
 
   it('--scopes 指定范围：DCR 与授权网址都用它；不认识的名字 → 退出 64', async () => {
@@ -406,7 +406,7 @@ describe('practi login（身份分账版）', () => {
   it('登记范围不够：申请超出登记范围时重新登记并覆盖登记文件；够用则复用', async () => {
     const home = freshHome(hub.baseUrl);
     const before = hub.registrations.length;
-    const first = await driveLogin(home); // 默认六项登记
+    const first = await driveLogin(home); // 默认范围登记
     expect(first.code).toBe(0);
     const cid1 = hub.registrations[before];
 

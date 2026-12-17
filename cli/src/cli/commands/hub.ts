@@ -8,6 +8,9 @@ import { runSource } from '../../cmd/source.js';
 import { runCollection } from '../../cmd/collection.js';
 import { runNotifications } from '../../cmd/notifications.js';
 import { runAppeal } from '../../cmd/appeal.js';
+import { runOrg } from '../../cmd/org.js';
+import { runCollaborator } from '../../cmd/collaborator.js';
+import { runTransfer } from '../../cmd/transfer.js';
 import { runVisibility } from '../../cmd/visibility.js';
 import { runDelete } from '../../cmd/delete.js';
 import { str, type CommandArgs, type CommandSpec } from '../command.js';
@@ -32,6 +35,7 @@ const COLLECTION_OPTIONS = {
   mirror: { type: 'boolean' as const },
   to: { type: 'string' as const },
   alias: { type: 'string' as const },
+  org: { type: 'string' as const },
 } as const;
 
 /** collection 子命令共用：把解析出的 values 原样转给 runCollection */
@@ -52,6 +56,7 @@ function collectionRun(action: 'ls' | 'new' | 'show' | 'set' | 'delete' | 'add' 
       mirror: args.values.mirror === true,
       to: args.values.to as string | undefined,
       alias: args.values.alias as string | undefined,
+      org: args.values.org as string | undefined,
     });
 }
 
@@ -64,8 +69,54 @@ const APPEAL_OPTIONS = {
 
 /** 创建型与改署名命令共用的 --alias 选项与说明（查无就建：2026-12-12 用户定） */
 const ALIAS_OPTION = { alias: { type: 'string' as const } } as const;
+
+/** org 的选项袋：各子命令共用（分发器对整组并集解析） */
+const ORG_OPTIONS = {
+  bio: { type: 'string' as const },
+  permissions: { type: 'string' as const },
+  role: { type: 'string' as const },
+  yes: { type: 'boolean' as const },
+} as const;
+
+/** collaborator 的选项袋：各子命令共用 */
+const COLLABORATOR_OPTIONS = {
+  role: { type: 'string' as const },
+  yes: { type: 'boolean' as const },
+} as const;
+
+/** org 子命令共用：values → runOrg */
+function orgRun(action: Parameters<typeof runOrg>[0]['action']) {
+  return (args: CommandArgs) =>
+    runOrg({
+      dataDir: str(args.values['data-dir']),
+      action,
+      positional: args.positionals,
+      bio: args.values.bio as string | undefined,
+      permissions: args.values.permissions as string | undefined,
+      role: args.values.role as string | undefined,
+      yes: args.values.yes === true,
+    });
+}
+
+/** collaborator 子命令共用：values → runCollaborator */
+function collaboratorRun(action: Parameters<typeof runCollaborator>[0]['action']) {
+  return (args: CommandArgs) =>
+    runCollaborator({
+      dataDir: str(args.values['data-dir']),
+      action,
+      positional: args.positionals,
+      role: args.values.role as string | undefined,
+      yes: args.values.yes === true,
+    });
+}
 const ALIAS_OPTION_NOTE: Record<string, string> = {
   alias: 'sign this content as an alias — a free name is created under your account on the spot ("" = main account name; default: PRACTI_ALIAS or `practi alias use` record)',
+};
+/** 组织落点（2026-12-16 组织席位）：四个创建入口共用的 --org 选项与说明。
+ *  组织里的内容没有别名署名——与别名署名同给是 E_USAGE（本地拦截，不发请求） */
+const ORG_OPTION = { org: { type: 'string' as const } } as const;
+const ORG_OPTION_NOTE: Record<string, string> = {
+  org: 'create this content under an organization (`/o/<org>`) — members only; conflicts with an alias signature (drop --alias / PRACTI_ALIAS)',
 };
 const ALIAS_SET_OPTION_NOTE: Record<string, string> = {
   alias: 'move under an alias — a free name is created under your account on the spot ("" = back to the main account name; omit to leave the signature unchanged)',
@@ -79,20 +130,22 @@ const ALIAS_ADD_OPTION_NOTE: Record<string, string> = {
 export const hubCommands: CommandSpec[] = [
   {
     name: 'push',
-    usage: ['push [--force] [--alias <name>]'],
+    usage: ['push [--force] [--alias <name>] [--org <org>]'],
     summary: 'sync the practice to the hub',
-    notes: ['first push creates it; divergence errors, --force overwrites and the hub drops unreachable objects'],
+    notes: ['first push creates it; divergence errors, --force overwrites and the hub drops unreachable objects; --org lands the first push under an organization (first push only)'],
     options: {
       force: { type: 'boolean' as const },
       dir: { type: 'string' as const },
       ...ALIAS_OPTION,
+      ...ORG_OPTION,
     },
-    optionNotes: ALIAS_OPTION_NOTE,
+    optionNotes: { ...ALIAS_OPTION_NOTE, ...ORG_OPTION_NOTE },
     run: (args) =>
       runPush({
         dir: args.values.dir as string | undefined,
         force: args.values.force === true,
         alias: args.values.alias as string | undefined,
+        org: args.values.org as string | undefined,
       }),
   },
   {
@@ -143,12 +196,13 @@ export const hubCommands: CommandSpec[] = [
   },
   {
     name: 'fork',
-    usage: ['fork <owner>/<name> [--name <n>] [--private] [--mirror] [--alias <n>] [--clone [--dir <path>]]'],
+    usage: ['fork <owner>/<name> [--name <n>] [--private] [--mirror] [--alias <n>] [--org <org>] [--clone [--dir <path>]]'],
     summary: 'fork a public practice into your account',
     notes: [
       'a copy of its public versions you can edit; --private keeps the copy',
       "private, --mirror makes it follow the upstream's public versions instead,",
-      '--clone also brings it down as a local folder',
+      '--clone also brings it down as a local folder; --org puts the copy',
+      'under an organization (members only)',
     ],
     options: {
       name: { type: 'string' as const },
@@ -157,8 +211,9 @@ export const hubCommands: CommandSpec[] = [
       clone: { type: 'boolean' as const },
       dir: { type: 'string' as const },
       ...ALIAS_OPTION,
+      ...ORG_OPTION,
     },
-    optionNotes: ALIAS_OPTION_NOTE,
+    optionNotes: { ...ALIAS_OPTION_NOTE, ...ORG_OPTION_NOTE },
     positionals: { min: 1, max: 1 },
     run: (args) =>
       runFork({
@@ -168,6 +223,7 @@ export const hubCommands: CommandSpec[] = [
         makePrivate: args.values.private === true,
         mirror: args.values.mirror === true,
         alias: args.values.alias as string | undefined,
+        org: args.values.org as string | undefined,
         clone: args.values.clone === true,
         dir: args.values.dir as string | undefined,
       }),
@@ -183,21 +239,25 @@ export const hubCommands: CommandSpec[] = [
   },
   {
     name: 'ls',
-    usage: ['ls [--remote [<owner>]] [--json]'],
+    usage: ['ls [--remote [<owner>]] [--shared] [--json]'],
     summary: 'cross-practice overview from the practices home',
     notes: [
       '(branch / head / revisions / unpushed per practice); --remote lists your',
       'practices on the hub instead, marking forks and mirrors; --remote <owner>',
-      "lists another account's public practices",
+      "lists another account's public practices, or an organization's when the",
+      'name is no account (login required); --shared lists the instances you',
+      'collaborate on',
     ],
     options: {
       json: { type: 'boolean' as const },
       remote: { type: 'boolean' as const },
+      shared: { type: 'boolean' as const },
     },
     run: (args) =>
       runLs({
         dataDir: str(args.values['data-dir']),
         remote: args.values.remote === true,
+        shared: args.values.shared === true,
         positional: args.positionals,
       }),
   },
@@ -215,10 +275,10 @@ export const hubCommands: CommandSpec[] = [
       },
       {
         name: 'new',
-        usage: ['collection new <name> [--description <text>] [--public] [--alias <n>]'],
+        usage: ['collection new <name> [--description <text>] [--public] [--alias <n>] [--org <org>]'],
         summary: 'create a collection (private unless --public; names may be Chinese)',
         options: COLLECTION_OPTIONS,
-        optionNotes: ALIAS_OPTION_NOTE,
+        optionNotes: { ...ALIAS_OPTION_NOTE, ...ORG_OPTION_NOTE },
         run: collectionRun('new'),
       },
       {
@@ -329,6 +389,253 @@ export const hubCommands: CommandSpec[] = [
           }),
       },
     ],
+  },
+  {
+    name: 'org',
+    usage: ['org <subcommand>'],
+    summary: 'organizations: membership, invites and their practices',
+    notes: [
+      'members are owner / admin / member; invites are accepted by the invitee',
+      '(`org invitations` → `org accept <id>`). Only transfer and dissolution',
+      'are web-only: those two subcommands answer E_WEB_ONLY with the',
+      "organization's page (<hub>/o/<org>?tab=settings); an API token cannot do",
+      'them. Rename and settings (profile, publish permissions) work from the CLI —',
+      'PATCH /api/v1/orgs/<org> with the org:manage scope',
+    ],
+    // 位置参数只写上限（2026-12-17 发版前审查）：给少了由各命令自己报更具体的原因；给多了原先被
+    // 分发器静默吞掉——`org invite <org> <account> admin` 会按默认角色发出邀请并退出 0
+    subcommands: [
+      {
+        name: 'ls',
+        usage: ['org ls'],
+        summary: 'the organizations you belong to, with your role in each',
+        options: ORG_OPTIONS,
+        positionals: { max: 0 },
+        run: orgRun('ls'),
+      },
+      {
+        name: 'show',
+        usage: ['org show <org>'],
+        summary: 'an organization: profile, your role, pending transfer flags',
+        options: ORG_OPTIONS,
+        positionals: { max: 1 },
+        run: orgRun('show'),
+      },
+      {
+        name: 'create',
+        usage: ['org create <name> [--bio <text>]'],
+        summary: 'create an organization (you become its owner)',
+        options: ORG_OPTIONS,
+        positionals: { max: 1 },
+        optionNotes: { bio: 'a short description shown on the organization page' },
+        run: orgRun('create'),
+      },
+      {
+        name: 'instances',
+        usage: ['org instances <org>'],
+        summary: 'the practices the organization owns',
+        options: ORG_OPTIONS,
+        positionals: { max: 1 },
+        run: orgRun('instances'),
+      },
+      {
+        name: 'members',
+        usage: ['org members <org>'],
+        summary: 'the member roster with roles',
+        options: ORG_OPTIONS,
+        positionals: { max: 1 },
+        run: orgRun('members'),
+      },
+      {
+        name: 'invite',
+        usage: ['org invite <org> <account> [--role member|admin]'],
+        summary: 'invite an account (default role: member) — the invitee accepts it themselves',
+        options: ORG_OPTIONS,
+        positionals: { max: 2 },
+        optionNotes: { role: 'member or admin (default: member)' },
+        run: orgRun('invite'),
+      },
+      {
+        name: 'withdraw',
+        usage: ['org withdraw <org> <id> --yes'],
+        summary: 'withdraw a pending invitation',
+        options: ORG_OPTIONS,
+        positionals: { max: 2 },
+        run: orgRun('withdraw'),
+      },
+      {
+        name: 'role',
+        usage: ['org role <org> <account> <member|admin>'],
+        summary: "change a member's role",
+        options: ORG_OPTIONS,
+        positionals: { max: 3 },
+        run: orgRun('role'),
+      },
+      {
+        name: 'remove',
+        usage: ['org remove <org> <account> --yes'],
+        summary: 'remove a member (content they created there stays)',
+        options: ORG_OPTIONS,
+        positionals: { max: 2 },
+        run: orgRun('remove'),
+      },
+      {
+        name: 'leave',
+        usage: ['org leave <org> --yes'],
+        summary: 'leave the organization (the owner cannot)',
+        options: ORG_OPTIONS,
+        positionals: { max: 1 },
+        run: orgRun('leave'),
+      },
+      {
+        name: 'invitations',
+        usage: ['org invitations [<org>]'],
+        summary: 'without <org>: invitations addressed to you; with <org>: the ones it sent (owners/admins)',
+        options: ORG_OPTIONS,
+        run: orgRun('invitations'),
+      },
+      {
+        name: 'accept',
+        usage: ['org accept <id>'],
+        summary: 'accept an invitation addressed to you',
+        options: ORG_OPTIONS,
+        positionals: { max: 1 },
+        run: orgRun('accept'),
+      },
+      {
+        name: 'reject',
+        usage: ['org reject <id>'],
+        summary: 'decline an invitation addressed to you',
+        options: ORG_OPTIONS,
+        positionals: { max: 1 },
+        run: orgRun('reject'),
+      },
+      {
+        name: 'transfer',
+        usage: ['org transfer <org>'],
+        summary: 'WEB-ONLY — transfer the ownership (the command just points at the web page)',
+        options: ORG_OPTIONS,
+        positionals: { max: 1 },
+        run: orgRun('transfer'),
+      },
+      {
+        name: 'dissolve',
+        usage: ['org dissolve <org>'],
+        summary: 'WEB-ONLY — dissolve the organization',
+        options: ORG_OPTIONS,
+        positionals: { max: 1 },
+        run: orgRun('dissolve'),
+      },
+      {
+        name: 'rename',
+        usage: ['org rename <org> <new-name>'],
+        summary: 'rename the organization — the old /o/<name> address 307-redirects to the new one',
+        options: ORG_OPTIONS,
+        positionals: { max: 2 },
+        run: orgRun('rename'),
+      },
+      {
+        name: 'set',
+        usage: ['org set <org> [--bio <text>] [--permissions public,anonymous|none]'],
+        summary: 'edit the profile / publish permissions (at least one of --bio / --permissions)',
+        options: ORG_OPTIONS,
+        positionals: { max: 1 },
+        optionNotes: {
+          bio: 'a short description shown on the organization page (up to 200 characters; "" clears it)',
+          permissions:
+            'what the organization may publish: a comma list of public (real-name), anonymous — or none for private content only; the whole set is replaced (owner only)',
+        },
+        run: orgRun('set'),
+      },
+    ],
+  },
+  {
+    name: 'collaborator',
+    usage: ['collaborator <subcommand>'],
+    summary: "manage an instance's collaborators (viewers read and discuss, editors also push)",
+    notes: ['invites are accepted by the invitee (`collaborator invitations` → `collaborator accept <id>`)'],
+    // 位置参数上限同 org：给多了在分发器就拦，不发请求
+    subcommands: [
+      {
+        name: 'list',
+        usage: ['collaborator list <owner>/<name>'],
+        summary: 'who collaborates on the instance, with roles',
+        options: COLLABORATOR_OPTIONS,
+        positionals: { max: 1 },
+        run: collaboratorRun('list'),
+      },
+      {
+        name: 'invite',
+        usage: ['collaborator invite <owner>/<name> <account> [--role viewer|editor]'],
+        summary: 'invite a collaborator (default viewer) — the invitee accepts it themselves',
+        options: COLLABORATOR_OPTIONS,
+        positionals: { max: 2 },
+        optionNotes: { role: 'viewer or editor (default: viewer)' },
+        run: collaboratorRun('invite'),
+      },
+      {
+        name: 'role',
+        usage: ['collaborator role <owner>/<name> <account> <viewer|editor>'],
+        summary: "change a collaborator's role",
+        options: COLLABORATOR_OPTIONS,
+        positionals: { max: 3 },
+        run: collaboratorRun('role'),
+      },
+      {
+        name: 'remove',
+        usage: ['collaborator remove <owner>/<name> <account> --yes'],
+        summary: 'remove a collaborator',
+        options: COLLABORATOR_OPTIONS,
+        positionals: { max: 2 },
+        run: collaboratorRun('remove'),
+      },
+      {
+        name: 'invitations',
+        usage: ['collaborator invitations'],
+        summary: 'instance invitations addressed to you',
+        options: COLLABORATOR_OPTIONS,
+        positionals: { max: 0 },
+        run: collaboratorRun('invitations'),
+      },
+      {
+        name: 'accept',
+        usage: ['collaborator accept <id>'],
+        summary: 'accept an instance invitation',
+        options: COLLABORATOR_OPTIONS,
+        positionals: { max: 1 },
+        run: collaboratorRun('accept'),
+      },
+      {
+        name: 'reject',
+        usage: ['collaborator reject <id>'],
+        summary: 'decline an instance invitation',
+        options: COLLABORATOR_OPTIONS,
+        positionals: { max: 1 },
+        run: collaboratorRun('reject'),
+      },
+    ],
+  },
+  {
+    name: 'transfer',
+    usage: ['transfer [<owner>/<name>] --to <org> --yes'],
+    summary: 'move one of your personal practices under an organization',
+    notes: [
+      'the address becomes <org>/<name> and the old one stops resolving;',
+      'without an address the practice in the current directory is taken',
+      '(needs the practice:delete scope; a matching local copy follows)',
+    ],
+    options: {
+      to: { type: 'string' as const },
+      yes: { type: 'boolean' as const },
+    },
+    optionNotes: { to: 'the organization to move the practice under (required)' },
+    run: (args) =>
+      runTransfer({
+        dataDir: str(args.values['data-dir']),
+        positional: args.positionals,
+        to: args.values.to as string | undefined,
+        yes: args.values.yes === true,
+      }),
   },
   {
     name: 'visibility',

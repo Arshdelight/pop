@@ -387,7 +387,7 @@ describe('practi fork：POST /forks 的请求体与输出', () => {
     expect(bare.code).toBe(64);
     expect(json(bare.stdout).error.code).toBe('E_USAGE');
     expect(json(bare.stdout).error.message).toContain("a fork copies someone else's practice — give its full address: `practi fork <owner>/<name>`");
-    expect(json(bare.stdout).error.usage).toBe('practi fork <owner>/<name> [--name <n>] [--private] [--mirror] [--alias <n>] [--clone [--dir <path>]]');
+    expect(json(bare.stdout).error.usage).toBe('practi fork <owner>/<name> [--name <n>] [--private] [--mirror] [--alias <n>] [--org <org>] [--clone [--dir <path>]]');
 
     const branchy = await pop(home, ['fork', 'alice/deploy@main']);
     expect(branchy.code).toBe(64);

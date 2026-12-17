@@ -654,7 +654,7 @@ describe('practi collection new', () => {
     const body = json(r.stdout);
     expect(body.error.code).toBe('E_USAGE');
     expect(body.error.message).toContain('give just the name');
-    expect(body.error.usage).toBe('practi collection new <name> [--description <text>] [--public] [--alias <n>]');
+    expect(body.error.usage).toBe('practi collection new <name> [--description <text>] [--public] [--alias <n>] [--org <org>]');
     expect(requests).toEqual([]);
   });
 
@@ -665,7 +665,7 @@ describe('practi collection new', () => {
     expect(r.code).toBe(64);
     const body = json(r.stdout);
     expect(body.error.code).toBe('E_USAGE');
-    expect(body.error.usage).toBe('practi collection new <name> [--description <text>] [--public] [--alias <n>]');
+    expect(body.error.usage).toBe('practi collection new <name> [--description <text>] [--public] [--alias <n>] [--org <org>]');
   });
 
   it('五种错误码各给规格里的提示（hint），退出码按 HTTP 状态', async () => {
