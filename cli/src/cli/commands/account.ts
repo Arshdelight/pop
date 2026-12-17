@@ -14,6 +14,8 @@ function aliasRun(action: AliasAction) {
       action,
       positional: args.positionals,
       permissions: args.values.permissions as string | undefined,
+      bio: args.values.bio as string | undefined,
+      avatarRemove: args.values.remove === true,
       code: args.values.code as string | undefined,
       deleteContent: args.values['delete-content'] === true,
     });
@@ -171,13 +173,13 @@ export const accountCommands: CommandSpec[] = [
   },
   {
     name: 'alias',
-    usage: ['alias <list|create|rename|set|delete|use>'],
+    usage: ['alias <list|create|rename|set|avatar|delete|use>'],
     summary: 'manage the signing names (aliases) your account publishes content under',
     subcommands: [
       {
         name: 'list',
         usage: ['alias list'],
-        summary: 'your aliases, with publish permissions and per-alias content counts',
+        summary: 'your aliases, with publish permissions, bio/avatar and per-alias content counts',
         run: aliasRun('list'),
       },
       {
@@ -196,15 +198,35 @@ export const accountCommands: CommandSpec[] = [
       },
       {
         name: 'set',
-        usage: ['alias set <name> --permissions <comma-list|none>'],
-        summary: 'change what the alias may publish — its content keeps its current state either way',
-        options: { permissions: { type: 'string' as const } },
+        usage: ['alias set <name> [--permissions <comma-list|none>] [--bio <text>]'],
+        summary: 'change what the alias may publish and set its profile bio — its content keeps its current state either way',
+        notes: [
+          'give at least one of --permissions / --bio; both go out in one PATCH.',
+          'an empty --bio string clears the alias\'s bio (it then falls back to the main account\'s); up to 100 characters.',
+        ],
+        options: { permissions: { type: 'string' as const }, bio: { type: 'string' as const } },
         optionNotes: {
           permissions:
             'what the alias may publish: a comma list of public (real-name), anonymous — or none for private content only; the whole set is replaced',
+          bio: 'the alias\'s profile bio, up to 100 characters; "" clears it',
         },
         positionals: { min: 1, max: 1 },
         run: aliasRun('set'),
+      },
+      {
+        name: 'avatar',
+        usage: ['alias avatar <name> <file>', 'alias avatar <name> --remove'],
+        summary:
+          'upload the alias\'s own profile picture (png, jpeg, webp or gif, up to 5 MB) — or --remove to drop it and fall back to the main account\'s',
+        notes: [
+          'an alias without its own avatar shows the main account\'s picture; removing an unset avatar succeeds (idempotent).',
+        ],
+        options: { remove: { type: 'boolean' as const } },
+        optionNotes: {
+          remove: 'drop the alias\'s own avatar (falls back to the main account\'s); a file and --remove are mutually exclusive',
+        },
+        positionals: { min: 1, max: 2 },
+        run: aliasRun('avatar'),
       },
       {
         name: 'delete',

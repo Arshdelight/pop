@@ -1,4 +1,6 @@
-import { authedFetch, grantedScopes, requireIdentity } from '../client.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { authedFetch, authedRequest, grantedScopes, requireIdentity } from '../client.js';
 import { defaultDataDir } from '../state.js';
 import { hasIdentity, NotLoggedInError } from '../cli/identity.js';
 import { hubUrl } from '../cli/hub.js';
@@ -7,12 +9,14 @@ import { HUB_HINTS, ALIAS_FAILURES } from '../cli/hub-hints.js';
 import { parsePublishPermissions, publishKindsOf } from '../cli/permissions.js';
 import { hint, printJson } from '../cli/output.js';
 import { writeSignature } from '../signature.js';
+// 头像上传与账号头像同一条流水线（上限、MIME 表、multipart 拼法共用 account.ts 这一份，别复制）
+import { AVATAR_MIME, AVATAR_MAX_BYTES, BIO_MAX, buildMultipart } from './account.js';
 // 别名/账号名的本地预检用 SDK 的名字规则（@arshdelight/pop-sdk/names，2026-12-14
 // 命名放开：任何语言的文字与数字＋组合符号，中段可有连字符/下划线，1-20 码点）——
 // 规则唯一真相在 SDK，hub 同源；发送前 normalizeName 归一（trim→NFKC→小写），入库值即归一值
 import { ACCOUNT_NAME_MAX, normalizeName, validateNameInput } from '@arshdelight/pop-sdk/names';
 
-export type AliasAction = 'list' | 'create' | 'rename' | 'set' | 'delete' | 'use';
+export type AliasAction = 'list' | 'create' | 'rename' | 'set' | 'avatar' | 'delete' | 'use';
 
 export interface AliasOpts {
   dataDir?: string;
@@ -20,6 +24,10 @@ export interface AliasOpts {
   positional: string[];
   /** set：--permissions（public/anonymous 的逗号列表或 none，与 org set 共用一份校验） */
   permissions?: string;
+  /** set：--bio（别名自己的简介；空串＝清除、回落主账号的简介） */
+  bio?: string;
+  /** avatar：--remove（删别名自己的头像，回落主账号的；与文件两形态互斥） */
+  avatarRemove?: boolean;
   /** delete：--code（本账号手机收到的 6 位验证码）；不带＝只发码（照 12-07 account rename 的老办法） */
   code?: string;
   /** delete：--delete-content（名下实践与实践集一并删，缺省照旧回主名） */
@@ -29,7 +37,8 @@ export interface AliasOpts {
 const LIST_USAGE = 'alias list';
 const CREATE_USAGE = 'alias create <name>';
 const RENAME_USAGE = 'alias rename <old> <new>';
-const SET_USAGE = 'alias set <name> --permissions <comma-list|none>';
+const SET_USAGE = 'alias set <name> [--permissions <comma-list|none>] [--bio <text>]';
+const AVATAR_USAGE = 'alias avatar <name> <file> | alias avatar <name> --remove';
 const DELETE_USAGE = 'alias delete <name> [--code <code>] [--delete-content]';
 const USE_USAGE = 'alias use <name>';
 
@@ -76,12 +85,14 @@ async function aliasRequest(
 }
 
 /**
- * practi alias：别名（署名命名空间）的六个子命令。list/create/rename/set/delete 连 hub
- * （需登录；范围由 hub 分），use 纯本地（把当前署名写进 signature 存储，与 `account use`
+ * practi alias：别名（署名命名空间）的七个子命令。list/create/rename/set/avatar/delete 连
+ * hub（需登录；范围由 hub 分），use 纯本地（把当前署名写进 signature 存储，与 `account use`
  * 同款不做存在性校验——敲错由下次创建/改署名的 hub E_ALIAS_NOT_FOUND＋hint 暴露）。
- * set 改发布权限（2026-12-16）：PATCH body { permissions } 整组替换。delete 两步
- * （2026-12-17 敏感操作验短信码）：不带 --code 只发码（POST …/delete-code），带 --code 才
- * DELETE（body { code, content? }，content=delete 连名下内容一起删、缺省回主名）。
+ * set 改发布权限与简介（2026-12-16 发布权限；2026-12-17 别名自己的 bio）：PATCH 体只带给
+ * 出的键，--permissions 与 --bio 至少给一个。delete 两步（2026-12-17 敏感操作验短信码）：
+ * 不带 --code 只发码（POST …/delete-code），带 --code 才 DELETE（body { code, content? }，
+ * content=delete 连名下内容一起删、缺省回主名）。avatar 传/删别名自己的头像（照
+ * account avatar 的做法：本地校验 → multipart POST；--remove 走 DELETE，幂等）。
  * 成功 stdout＝hub 应答原样（delete 另在同一个对象上加 warnings，契约总则 6）；失败一律
  * throw（统一错误出口）。
  */
@@ -104,21 +115,97 @@ export async function runAlias(opts: AliasOpts): Promise<number> {
       return 0;
     }
     case 'set': {
-      // 改发布权限（2026-12-16 发布权限）：PATCH body { permissions } 整组替换（与 org set
-      // 同构，取值校验共用 parsePublishPermissions）；--permissions 是唯一可改的字段，缺了
-      // 就没有可发的请求。只有别名主人能改自己的别名——查无/限流等照 aliasRequest 既有出口
+      // 改发布权限与简介（2026-12-16 发布权限；2026-12-17 别名自己的 bio）：PATCH 体只带
+      // 给出的键（--permissions 归一整组替换，与 org set 同构共用 parsePublishPermissions；
+      // --bio "" 原样发送＝清除、回落主账号的简介）。两个选项至少给一个；--bio 超长本地拦
+      // （上限与 hub 的 zod 同口径，照 account set 的 BIO_MAX），请求都不发。只有别名主人
+      // 能改自己的别名——查无/限流/机审等照 aliasRequest 既有出口
       const name = checkName(opts.positional[0] ?? '', SET_USAGE);
-      if (opts.permissions === undefined) {
-        throw new UsageError('give --permissions <comma-list|none> — nothing to change', SET_USAGE);
+      if (opts.permissions === undefined && opts.bio === undefined) {
+        throw new UsageError('give --permissions <comma-list|none> or --bio <text> — nothing to change', SET_USAGE);
       }
-      const permissions = parsePublishPermissions(opts.permissions, SET_USAGE);
-      printJson(await aliasRequest(dataDir, 'PATCH', `/api/v1/aliases/${encodeURIComponent(name)}`, { permissions }));
-      const kinds = publishKindsOf(permissions);
-      hint(
-        kinds !== ''
-          ? `this alias now publishes: ${kinds}`
-          : 'this alias now publishes nothing — its content stays private',
-      );
+      if (opts.bio !== undefined && opts.bio.length > BIO_MAX) {
+        throw new UsageError(`--bio is ${opts.bio.length} characters — the hub allows up to ${BIO_MAX}`, SET_USAGE);
+      }
+      const body: Record<string, unknown> = {};
+      if (opts.permissions !== undefined) body.permissions = parsePublishPermissions(opts.permissions, SET_USAGE);
+      if (opts.bio !== undefined) body.bio = opts.bio;
+      printJson(await aliasRequest(dataDir, 'PATCH', `/api/v1/aliases/${encodeURIComponent(name)}`, body));
+      if (body.permissions !== undefined) {
+        // 后果提示只在改了发布权限时给（照 org set --bio 的做法：改 bio 不另起一行）
+        const kinds = publishKindsOf(body.permissions as { public: boolean; anonymous: boolean });
+        hint(
+          kinds !== ''
+            ? `this alias now publishes: ${kinds}`
+            : 'this alias now publishes nothing — its content stays private',
+        );
+      }
+      return 0;
+    }
+    case 'avatar': {
+      // 别名自己的头像（2026-12-17）：照 account avatar 的做法——本地拦扩展名/读不到/空
+      // 文件/超 5MB，手工拼 multipart POST；--remove 走 DELETE（幂等，null＝没设、沿用主
+      // 账号的头像）。两个形态互斥，都不给 → UsageError；成功 stdout＝hub 应答原样
+      // （{ avatar_url }），失败一律统一错误出口（查无 404 E_ALIAS_NOT_FOUND 等）
+      const name = checkName(opts.positional[0] ?? '', AVATAR_USAGE);
+      const file = opts.positional[1];
+      if (opts.avatarRemove === true && file !== undefined) {
+        throw new UsageError('give a file or --remove, not both', AVATAR_USAGE);
+      }
+      if (opts.avatarRemove !== true && file === undefined) {
+        throw new UsageError('give an image file, or --remove to drop the alias avatar', AVATAR_USAGE);
+      }
+      if (opts.avatarRemove === true) {
+        printJson(await aliasRequest(dataDir, 'DELETE', `/api/v1/aliases/${encodeURIComponent(name)}/avatar`));
+        return 0;
+      }
+      const mime = AVATAR_MIME[path.extname(file!).toLowerCase()];
+      if (mime === undefined) {
+        throw new UsageError(`unsupported file type — use png, jpeg, webp or gif, got "${path.basename(file!)}"`, AVATAR_USAGE);
+      }
+      let bytes: Buffer;
+      try {
+        bytes = fs.readFileSync(file!);
+      } catch (e) {
+        throw new UsageError(`file cannot be read: ${(e as Error).message}`, AVATAR_USAGE);
+      }
+      if (bytes.length === 0) {
+        throw new UsageError('the file is empty', AVATAR_USAGE);
+      }
+      if (bytes.length > AVATAR_MAX_BYTES) {
+        throw new UsageError(`file is ${bytes.length} bytes — the hub allows up to ${AVATAR_MAX_BYTES} (5 MB)`, AVATAR_USAGE);
+      }
+      const { boundary, body } = buildMultipart(path.basename(file!), mime, bytes);
+      const res = await authedRequest(dataDir, `/api/v1/aliases/${encodeURIComponent(name)}/avatar`, {
+        method: 'POST',
+        headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+        body,
+      });
+      const text = res.bytes.toString('utf8');
+      if (!res.ok) {
+        // 非 2xx 统一错误出口：hub 的 code、status、message；别名错误码的专项 hint 照
+        // aliasRequest 既有口径（ALIAS_FAILURES/HUB_HINTS 表）
+        let errorBody: Record<string, unknown> = {};
+        try {
+          errorBody = JSON.parse(text) as Record<string, unknown>;
+        } catch {
+          errorBody = {};
+        }
+        const code = typeof errorBody.code === 'string' ? errorBody.code : '';
+        const known = ALIAS_FAILURES[code];
+        throw await hubFailure(
+          { status: res.status, json: async () => errorBody },
+          known?.hint ?? HUB_HINTS[code],
+          grantedScopes(dataDir),
+        );
+      }
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        parsed = {};
+      }
+      printJson(parsed);
       return 0;
     }
     case 'delete': {

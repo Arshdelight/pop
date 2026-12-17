@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { COMMANDS } from '../src/cli/table.js';
 import { init, json, pop, tempDataDir } from './helpers.js';
@@ -141,9 +143,12 @@ describe('practi dispatch: 命令表、帮助、用法错', () => {
     }
   });
 
-  it('alias 五子命令可达：未登录时各自落到命令本体（E_NOT_LOGGED_IN、退出 2），不是未知命令', async () => {
+  it('alias 七子命令可达：未登录时各自落到命令本体（E_NOT_LOGGED_IN、退出 2），不是未知命令', async () => {
     const dir = tempDataDir();
     await init(dir);
+    // avatar 的文件形态要过得去本地预检：先放一个真实扩展名的非空图片文件
+    const avatarFile = path.join(dir, 'avatar.png');
+    fs.writeFileSync(avatarFile, Buffer.from('PNGDATA-for-dispatch-test', 'utf8'));
     const cases: string[][] = [
       ['alias', 'list'],
       ['alias', 'create', 'my-agent'],
@@ -153,6 +158,11 @@ describe('practi dispatch: 命令表、帮助、用法错', () => {
       ['alias', 'delete', 'my-agent', '--code', '123456'],
       ['alias', 'delete', 'my-agent', '--code', '123456', '--delete-content'],
       ['alias', 'use', 'my-agent'],
+      // 2026-12-17：set 的 --bio 与 avatar 子命令（两种形态）要接得上
+      ['alias', 'set', 'my-agent', '--bio', 'hello'],
+      ['alias', 'set', 'my-agent', '--permissions', 'public', '--bio', 'hello'],
+      ['alias', 'avatar', 'my-agent', avatarFile],
+      ['alias', 'avatar', 'my-agent', '--remove'],
     ];
     for (const args of cases) {
       const r = await pop(dir, args);

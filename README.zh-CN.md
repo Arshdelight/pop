@@ -208,9 +208,14 @@ npm install -g @arshdelight/practi
   practi alias list
   practi alias create <name>
   practi alias rename <old> <new>
+  practi alias set <name> [--permissions <comma-list|none>] [--bio <text>]
+  practi alias avatar <name> <file>|--remove
   practi alias delete <name> [--code <code>] [--delete-content]
   practi alias use <name>
-                                管理本账户的别名（发布内容时的署名）；delete 要验本
+                                管理本账户的别名（发布内容时的署名）；set 改别名
+                                的发布权限（public／anonymous——或 none）与它自己的
+                                简介（≤100 字符，空串＝清除），avatar 传／删别名自己
+                                的头像（没设时回落主账号的），delete 要验本
                                 人手机的短信码（不带 --code 只发码），名下内容回主
                                 名（--delete-content 则一并删掉），use 记下本机默认
                                 署名（纯本地）

@@ -15,7 +15,7 @@ export const HUB_HINTS: Record<string, string> = {
   E_ALIAS_NOT_FOUND:
     'no alias with that name under this account — run `practi alias list` to see the current names',
   E_ALIAS_COLLISION:
-    'some practice names exist under both the main namespace and this alias — rename one side first (`practi set <main-account>/<name> --name <new-name>` or `practi collection set … --name …`), then delete the alias',
+    'some practice names exist under both the main namespace and this alias — rename one side first (`practi set <main-account>/<name> --name <new-name>` or `practi collection set … --name …`) and rerun with the same --code, or rerun with --delete-content to delete that content instead (the code stays valid)',
 };
 
 /**
