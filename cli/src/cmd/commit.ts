@@ -1,19 +1,21 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createFromDoc, loadWorkspace, validateWorkspace, type Workspace } from '@arshdelight/pop-sdk';
-import { appendChainCommit, chainHead, openPool, resolveRepo, saveChain, type ChainCommit, type Repo } from '../practice.js';
+import { createFromDoc, exportSubtree, loadWorkspace, nodeFilePath, parseDocument, validateWorkspace, type PNode, type ParsedDocument, type Workspace } from '@arshdelight/pop-sdk';
+import { appendChainCommit, chainHead, openPool, resolveRepo, saveChain, writeWorkingFile, type ChainCommit, type Repo } from '../practice.js';
 import { printQualityHints, issuesToDetails } from '../quality.js';
 import { shortHash } from '../render.js';
 import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
-import { authedFetch, fetchDirectInstance, grantedScopes, hubRefPath, HubApiError, normalizeHashRef, type ApiReply, type DirectInstanceView } from '../client.js';
+import { authedFetch, fetchDirectInstance, fetchDirectRevision, grantedScopes, hubRefPath, HubApiError, normalizeHashRef, type ApiReply, type DirectInstanceView } from '../client.js';
 import { CliError, EXIT, UsageError, hubFailure } from '../cli/errors.js';
+import { originRejectedHint } from '../cli/hub-hints.js';
 import { printJson } from '../cli/output.js';
 import { missingBlobsOf, stripAttachmentUrls } from './push.js';
 import { cloneRefString, parseCloneRef } from './clone.js';
 import { mirrorStoppedNote } from './fork.js';
 import { subtreeFiles } from '../workspace.js';
+import { autoOrigin, docHasOrigin } from '../origin.js';
 
 export interface CommitOpts {
   positional: string[];
@@ -26,6 +28,8 @@ export interface CommitOpts {
   base?: string;
   /** 远程模式：--force 用这一份文档替换整条链（之前的版本不可达） */
   force?: boolean;
+  /** --no-origin：不做同名 diff，不给改过的节点写 origin（POP 3.0.0 §2.1 的 opt-out） */
+  noOrigin?: boolean;
   dir?: string;
   /** 配置家（远程模式读凭据与 remote）；本地模式不用 */
   dataDir?: string;
@@ -37,10 +41,14 @@ function practiceName(chain: Repo['chain']): string {
 }
 
 /**
- * practi commit [-m <msg>] [--amend]：快照工作文件 → 当前支新修订（本地，不碰网络）。
+ * practi commit [-m <msg>] [--amend] [--no-origin]：快照工作文件 → 当前支新修订（本地，不碰网络）。
  * - 工作文件与 head 相同 → action "none"；说明缺省用 pop 名
  * - --amend：替换支头而非追加（git 同款）；内容相同只给 -m = 改说明
  * - 已推送的链被 amend 后与 hub 分叉，push 时对账报错，--force 覆盖
+ * - 自动写 origin（POP 3.0.0 §2.1，--no-origin 关掉）：对本修订与父修订做树 diff（--amend 用
+ *   被替换 head 的父修订做基准），按「同名判定、宁可少写不错写」给改了的节点写
+ *   `origin: [旧节点哈希]`（见 origin.ts）；首修订不写；写入走 stderr 一行，工作文件回写成
+ *   最终树（工作文件必须继续与 head 一致）。stdout 契约不变
  * 位置参数带 `<owner>/<name>`（含 `@branch`）= 不经本地文件夹直接写 hub（--file 给文档）。
  * 成功 printJson 结果对象；失败一律 throw（统一错误出口）。
  */
@@ -76,14 +84,43 @@ export async function runCommit(opts: CommitOpts): Promise<number> {
 
   const ws = openPool(repo);
   // createFromDoc 抛的 PracticeError（E_SCHEMA 等，带 hint）原样上抛——reportFatal 出 JSON
-  const root = createFromDoc(ws, doc as Record<string, unknown>).root;
+  const authored = createFromDoc(ws, doc as Record<string, unknown>);
+  const authoredRoot = authored.root;
 
+  // --amend 的 head/tip 前置检查提前——自动 origin 的 diff 基准是被替换 head 的父修订
+  let amendTip: ChainCommit | null = null;
   if (opts.amend === true) {
     const head = chainHead(chain);
     const tip = chain.commits.find((c) => c.root === head);
     if (head === null || !tip) {
       throw new CliError('E_LOCAL', 'the practice has no revisions to amend', EXIT.FAILED);
     }
+    amendTip = tip;
+  }
+
+  let root = authoredRoot;
+  if (opts.noOrigin !== true) {
+    const messageOnly = opts.amend === true && authoredRoot === amendTip!.root; // 纯说明性 amend 不动内容
+    const baseRoot = opts.amend === true ? (messageOnly ? null : amendTip!.parent) : chainHead(chain);
+    if (baseRoot !== null && baseRoot !== authoredRoot) {
+      const pool = loadWorkspace(repo.poolDir);
+      if (pool.nodes.has(baseRoot)) {
+        const res = autoOrigin({ baseNodes: pool.nodes, baseRoot, newNodes: pool.nodes, newRoot: authoredRoot, persist: repo.poolDir });
+        if (res.written > 0) {
+          root = res.root;
+          console.error(`origin written to ${res.written} node(s)`);
+          // 工作文件回写成最终树：head 由此带上 origin，authored（无 origin）会一直被判 dirty
+          writeWorkingFile(repo, root);
+          // authored 树里被 origin 版取代的节点文件成了孤儿（不在链上、不在最终树）——
+          // 只删本次 createFromDoc 落盘的、链上任何根与最终树都够不到的，池不积垃圾
+          pruneAuthoredOrphans(repo, authored.created, root);
+        }
+      }
+    }
+  }
+
+  if (opts.amend === true) {
+    const tip = amendTip!;
     const oldRoot = tip.root;
     tip.root = root;
     if (opts.message !== undefined) tip.message = opts.message;
@@ -108,13 +145,13 @@ export async function runCommit(opts: CommitOpts): Promise<number> {
     return 0;
   }
 
-  if (root === chainHead(chain)) {
+  if (authoredRoot === chainHead(chain) || root === chainHead(chain)) {
     printJson({
       practice: practiceName(chain),
       branch: chain.current,
       action: 'none',
-      root_hash: root,
-      message: `nothing to commit — working file matches ${chain.name}@${chain.current} (${shortHash(root)})`,
+      root_hash: chainHead(chain) as string,
+      message: `nothing to commit — working file matches ${chain.name}@${chain.current} (${shortHash(chainHead(chain) as string)})`,
     });
     return 0;
   }
@@ -148,9 +185,56 @@ function rollbackCommit(repo: Repo, commit: ChainCommit): void {
   saveChain(repo);
 }
 
+/**
+ * 自动写 origin 的扫尾：authored（无 origin）树里被取代的节点文件成了池里的孤儿——
+ * 不在任何修订根的子树上、show 的前缀解析会撞到它们、lint 的池计数也会虚高。
+ * 只删**本次 createFromDoc 落盘**的哈希且链上任何根（全部修订＋支指针）与最终树都够不到的；
+ * 其余一律不碰（其它支/别的修订可能引用同内容）。删除失败静默（留下也只是垃圾，不碍事）。
+ */
+function pruneAuthoredOrphans(repo: Repo, created: string[], finalRoot: string): void {
+  if (created.length === 0) return;
+  let keep: Set<string>;
+  try {
+    const ws = loadWorkspace(repo.poolDir);
+    keep = new Set<string>();
+    const collect = (rootHash: string, into: Set<string>): void => {
+      const walk = (h: string): void => {
+        if (into.has(h)) return;
+        into.add(h);
+        const n: PNode | undefined = ws.nodes.get(h);
+        if (n !== undefined && n.type === 'practice') n.children.forEach((c) => walk(c.hash));
+      };
+      walk(rootHash);
+    };
+    for (const r of repo.chain.commits.map((c) => c.root)) collect(r, keep);
+    for (const r of Object.values(repo.chain.branches)) if (r !== null) collect(r, keep);
+    collect(finalRoot, keep);
+  } catch {
+    return; // 池读不了就不扫尾——宁留垃圾不可误删
+  }
+  for (const h of created) {
+    if (keep.has(h)) continue;
+    try {
+      fs.rmSync(nodeFilePath(repo.poolDir, h), { force: true });
+    } catch {
+      // 留在池里无害
+    }
+  }
+}
+
 /** usage 进错误对象（reportFatal 补 "usage: practi " 前缀后与旧的 stderr 用法行同形） */
 const DIRECT_USAGE =
-  'commit <owner>/<name>[@branch] --file <path|-> [-m <msg>] [--base <hash|vN>] [--amend] [--force]   |   practi commit [-m <msg>] [--amend]   (local)';
+  'commit <owner>/<name>[@branch] --file <path|-> [-m <msg>] [--base <hash|vN>] [--amend] [--force] [--no-origin]   |   practi commit [-m <msg>] [--amend] [--no-origin]   (local)';
+
+/** parseDocument 的宽容包装：带 {hash} pin 的文档解析不了（E_DANGLING，纯导入要求自含）→
+ *  null——自动 origin 宁可少写，不因此挡提交 */
+function tryParseDoc(doc: unknown): ParsedDocument | null {
+  try {
+    return parseDocument(doc);
+  } catch {
+    return null;
+  }
+}
 
 /** 读文档文件（- 读 stdin）+ 临时 workspace 跑与本地 commit 同一套校验。失败抛
  *  CliError/PracticeError（临时目录就地删掉）。成功返回根哈希、workspace（成功后打
@@ -220,7 +304,9 @@ async function commitRemote(opts: CommitOpts): Promise<number> {
   const base = `/api/v1/instances/${hubRefPath(owner, name, parsed.seq)}`;
 
   const staged = stageRemoteDoc(opts.file);
-  const { root, ws, document, dispose } = staged;
+  const { root: authoredRoot, ws, dispose } = staged;
+  let document = staged.document;
+  let root = authoredRoot;
   try {
     const message = opts.message ?? (typeof document.name === 'string' ? document.name : '');
 
@@ -296,13 +382,51 @@ async function commitRemote(opts: CommitOpts): Promise<number> {
     }
 
     // 文档的根与支头相同 → nothing to commit，零写请求
+    if (authoredRoot === head) {
+      printJson({
+        practice: address,
+        branch,
+        action: 'none',
+        root_hash: authoredRoot,
+        message: `nothing to commit — the document matches ${ref} v${headRev?.seq ?? 0} (${shortHash(authoredRoot)})`,
+      });
+      return 0;
+    }
+
+    // 自动写 origin（POP 3.0.0，与本地 commit 同一套规则，origin.ts）：diff 基准＝父修订——
+    // 追加是支头（--base 已本地核对等于支头），--amend 是被替换 head 的父修订；--force 替换
+    // 整条链（parent=null）不写；纯说明性 amend（文档就是支头）不动内容。基准文档取不到
+    // （旧版 hub、带 {hash} pin 的文档纯导入解析不了）→ 宁可少写，不写 origin，提交照常
+    if (opts.noOrigin !== true && opts.force !== true) {
+      const messageOnly = opts.amend === true && authoredRoot === head;
+      const baseHash = opts.amend === true ? (messageOnly ? null : headRev?.parent_hash ?? null) : head;
+      if (baseHash !== null && baseHash !== authoredRoot) {
+        try {
+          const baseDoc = await fetchDirectRevision(dataDir, remote, owner, name, parsed.seq, baseHash);
+          const baseParsed = tryParseDoc(baseDoc.document);
+          const newParsed = tryParseDoc(document);
+          if (baseParsed !== null && newParsed !== null) {
+            const res = autoOrigin({ baseNodes: baseParsed.nodeHashes, baseRoot: baseParsed.rootHash, newNodes: newParsed.nodeHashes, newRoot: newParsed.rootHash });
+            if (res.written > 0 && res.root !== head) {
+              root = res.root;
+              document = exportSubtree(res.nodes.get(res.root)!, res.nodes);
+              console.error(`origin written to ${res.written} node(s)`);
+            }
+          }
+        } catch {
+          // 基准读取/解析失败：不写 origin（宁可少写不错写），提交照常
+        }
+      }
+    }
+
+    // 应用 origin 后与支头相同 → 工作文件缺的只是 origin，nothing to commit，零写请求
     if (root === head) {
       printJson({
         practice: address,
         branch,
         action: 'none',
-        root_hash: root,
-        message: `nothing to commit — the document matches ${ref} v${headRev?.seq ?? 0} (${shortHash(root)})`,
+        root_hash: head,
+        message: `nothing to commit — the document matches ${ref} v${headRev?.seq ?? 0} (${shortHash(head)})`,
       });
       return 0;
     }
@@ -331,7 +455,7 @@ async function commitRemote(opts: CommitOpts): Promise<number> {
           `upload each one with \`practi blob add ${address} <file-or-url>\`, then commit again`,
         );
       }
-      throw await hubFailure(res, undefined, grantedScopes(dataDir));
+      throw await hubFailure(res, originRejectedHint(body, document), grantedScopes(dataDir));
     };
 
     if (opts.amend === true) {
