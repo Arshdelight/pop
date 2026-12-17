@@ -1,6 +1,6 @@
 # POP — Protocol of Practice
 
-> This document normatively defines POP, **version 2.2.0**. Versioning, tooling and history: see the [README](README.md). The SDK ships this file (`readSpec()`) so consumers render the exact spec they implement — no network fetch.
+> This document normatively defines POP, **version 3.0.0**. Versioning, tooling and history: see the [README](README.md). The SDK ships this file (`readSpec()`) so consumers render the exact spec they implement — no network fetch.
 
 ## 1. Writing POP
 
@@ -37,15 +37,15 @@ Nodes carry no ids — a node's content hash is its only address (§3). `name` i
 Rules:
 
 1. **Type by inference**: `children` present → practice, absent → action (explicit `type` must match the inference)
-2. **Defaults**: `op` → `"seq"`; `content` → `""`. Optional fields are never materialized, and **empty ≡ absent**: an optional field set to an empty array, or to an empty/whitespace-only string, is treated exactly like the absent field — for the hash (§3.2) and for the canonical form (§9). This applies to fields that are **legal for the node type**; the derived-view fields (`attachments`/`inputs`/`outputs`) on a practice are rejected regardless of value (§2.3)
+2. **Defaults**: `op` → `"seq"`; `content` → `""`. Optional fields are never materialized, and **empty ≡ absent**: an optional field set to an empty array, or to an empty/whitespace-only string, is treated exactly like the absent field — for the hash (§3.2) and for the canonical form (§9); an `origin` array is canonicalized (deduplicated, code-point sorted) in the canonical form (§9). This applies to fields that are **legal for the node type**; the derived-view fields (`attachments`/`inputs`/`outputs`) on a practice are rejected regardless of value (§2.3)
 3. **children inline recursively** — a child is a full same-shaped object; one JSON = one tree. A child may also be a **ChildRef** (`{ hash }`, §2.3) — a reference to an already-stored POP, resolved by the importing implementation into a full subtree at store time (§9). Inline and ChildRef are interchangeable: both contribute the child's own hash to the parent (§3.2), so the two forms produce the same root hash. The same child hash may appear more than once (**twins** are legal — content sharing has no identity cost)
 4. **`from`** carries the producing node's hash — any node of this document, or any node of the importing node library (§4). Document form also accepts `"@<name>"` — authoring sugar: the importer resolves the label against this document's **inline** nodes of that name and stores the hash instead (resolution failures are `E_SCHEMA`, §6; twins share a hash and resolve unambiguously). The stored form always carries hashes
-5. **The document carries no history.** A document is a pure content snapshot: revision history and refinement lineage are repository-layer records (§9.1), never document fields. **Full round-trip fidelity** is a hard requirement: any subtree exported as a document and re-imported elsewhere keeps every field, with hash byte-identical
+5. **The document carries no history — a node may carry its origin.** Revision history is a repository-layer record (§9.1), never a document field. What a node may additionally carry is its **origin** (`origin`, §2.1/§2.3): hashes of the node(s) this content was **changed from**, declared by the author, participating in the hash (§3.2). Origin is provenance, not history — it says where the content came from, never when, never by whom — and it is a declaration, not a reference: it binds nothing and is format-checked only (§6). Origin marks **derivation, not reuse**: a verbatim copy of a node is that node (same hash, no origin written); only content changed in the act of deriving carries one. **Full round-trip fidelity** is a hard requirement: any subtree exported as a document and re-imported elsewhere keeps every field, with hash byte-identical
 
 Principles, binding for every implementation:
 
 - **A document format, not a workflow engine.** No runtime, no evaluation. Anything requiring judgment (until-predicates, material specs, flow matching) is human-readable text; judgment rests with a person or an agent.
-- **Identity is content, and a reference is content too** (§3). A ChildRef or `from` pins a hash; the addressed content is immutable, so a reference can never go stale *while its target is stored* — whether and how long referenced content is kept stored is repository-layer policy (§9.1), never a property of the document. Editing a node produces a *new* node under a new hash, and old references keep addressing the old content (the git model; there is no drift and no repinning)
+- **Identity is content, and a reference is content too** (§3). A ChildRef or `from` pins a hash; the addressed content is immutable, so a reference can never go stale *while its target is stored* — whether and how long referenced content is kept stored is repository-layer policy (§9.1), never a property of the document. Editing a node produces a *new* node under a new hash, and old references keep addressing the old content (the git model; there is no drift and no repinning). A declared origin is content too — it participates in the hash like any field, which is exactly why tools must never write one for verbatim reuse (§2.1)
 - **Nominal matching, no inference.** `inputs.from` names the producing node's hash; alignment is by flow name, with no type algebra.
 - **Prose before fields.** Anything that needs no machine semantics belongs in `content` (waiting times, acceptance prose, context). A field exists only when structure earns its place — keep the writing surface minimal.
 - **Evolution adds optional fields.** Absent fields do not participate in hashing, so existing identities never change without cause (§8).
@@ -62,7 +62,8 @@ Principles, binding for every implementation:
 | `notice` | string | no | Caveats and pitfalls attached to this node: what tends to go wrong here, and what to do instead. Prose like `content`, with a role of its own so readers and renderers can surface it apart from the instructions. Omit it when there is nothing to warn about; whitespace-only ≡ absent |
 | `content` | string | yes (defaults to `""` in document form) | Body: details, narrative |
 | `license` | string | no | Reuse terms — a license name or a bundled license file reference; empty ≡ absent |
-| `metadata` | `{ [k: string]: JSON value }` | no | Extension bag: vendor-specific properties; keys should be `x-<vendor>-<name>`; values are arbitrary JSON participating in the hash as-is; empty ≡ absent |
+| `metadata` | `{ [k: string]: JSON value }` | no | Extension bag: vendor-specific properties; keys should be `x-<vendor>-<name>`; values are arbitrary JSON participating in the hash as-is; empty ≡ absent. Tooling must not write **volatile data** (timestamps, counters, local paths) into `metadata` — every value is part of identity (§3.2); implementations *may* warn (`W_METADATA_VOLATILE`, §6) |
+| `origin` | `string[]` | no | **Derivation provenance** (3.0.0): hashes (`sha256:` full form) of the node(s) this content was **changed from** — the author's declared lineage. Written only when the content was derived **by modification**; a verbatim copy *is* the original node (same hash) and carries none (§1 rule 5). Elements are **format-checked only, never existence-checked** (§6) — a parent may live on another hub, have been reclaimed, or be un-pushed. ≥1 element when present; empty ≡ absent (§1 rule 2); the array participates in the hash **order-independently** (§3.2). On a practice, only derivation of the practice's **own** fields (op/content/notice/description) warrants an origin — descendant-only changes do not (§2.3) |
 | `attachments` | `Attachment[]` | no | Blob pointers (§5); empty array ≡ absent |
 | `inputs` | `FlowItem[]` | no | Consumed flows — **need vs wiring**: `name`+`spec` declare the need (any producer satisfying them qualifies); `from` optionally wires *this* composition to one specific producer (`"@name"` sugar, §1 rule 4) |
 | `outputs` | `FlowItem[]` | no | Produced flows — **the step's acceptance criteria**: a step is successful when its declared outputs are produced (`from` not allowed) |
@@ -85,6 +86,7 @@ Attachment = { name: string; hash: string; mime?: string; size?: integer ≥0; u
 | Field | Type | Required | Meaning |
 |---|---|---|---|
 | `type` / `name` / `description` / `notice` / `content` / `license` / `metadata` | as action | | |
+| `origin` | `string[]` | no | Derivation provenance (3.0.0) — as §2.1 |
 | `op` | `Op` | yes (defaults to `"seq"` in document form) | Composition operator |
 | `children` | `ChildRef[]` | yes, ≥1 | Containment pins |
 | `loop` | `LoopConfig` | no | Only with op=loop |
@@ -100,6 +102,7 @@ Constraints:
 
 - `attachments` / `inputs` / `outputs` are **leaf-only**; on a practice they are a schema error (they are derived aggregate views, §7)
 - `loop` config only on op=loop. Per-iteration semantics are descriptive: count marks repetition ×N, until marks an open predicate — never evaluated, totals never invented
+- `origin` on a practice: as §2.1, written only when the practice's **own composition or prose** is derived from another node; a practice whose change is limited to its descendants stays origin-free — lineage lives on the changed descendant
 - A node library may form a DAG; a document may repeat a child hash (twins, §1 rule 3); containment cycles are structurally impossible (§4.1)
 
 ## 3. Identity: content hash
@@ -134,6 +137,12 @@ payload:
     notice?      — if present and non-empty (either node type)
     license?     — if present and non-empty
     metadata?    — if present and non-empty (values participate as-is)
+    origin?                       — if present and non-empty (either node type);
+                                    elements deduplicated and sorted by Unicode
+                                    code point before hashing — origin is a SET
+                                    of parents: two writings of the same set are
+                                    the same node (order carries no meaning, cf.
+                                    object keys in §3.1)
     action:
       attachments?                   — if present and non-empty; each pointer contributes name/hash/mime/size only — url (§5) is stripped and does not participate
       inputs? / outputs?             — if present and non-empty
@@ -155,6 +164,8 @@ Invariants (test vectors in Appendix A):
 - Child order participates (seq is ordered); see §3.4 for the computational model
 - Attachment **pointers** participate in the node hash; attachment **bytes** do not (§5). A pointer's `url` does not participate — the url may change without changing identity; verification of url-hosted bytes is by the pointer's `hash` (fetch → recompute sha256 → compare)
 - Format is always `sha256:` + 64 lowercase hex digits
+
+**Stripped hash** (3.0.0, informative): the node hash of an origin-carrying node computed **without** its `origin` field — i.e. the hash of the same node as if it were original. It is a derived value, not a second identity: implementations may expose it (`computeStrippedHash(node)`; for an origin-free node it equals the node's own hash) and hubs may index it alongside the node hash (§9.1), so that lookups and lineage queries can match a node **both** as itself and as an origin-carrying derivative of the same content. A node with no `origin` has exactly one hash.
 
 ### 3.3 Content-addressing semantics
 
@@ -226,12 +237,12 @@ Then pour along the wall.
 | `E_DANGLING` | a children pin or ChildRef names a hash absent from the node library / not stored on the hub (§9) |
 | `E_FLOW_FROM` | inputs.from carries a hash that names no node in scope (the only flow field validated for dangling) |
 | `E_OP` / `E_LOOP` | `E_OP`: an op value outside {seq, par, choice, loop, set}. `E_LOOP`: a loop config that is malformed, or carried on a non-loop op |
-| `E_HASH_FORMAT` | Malformed hash (a ChildRef, children pin, or from that is not `sha256:` + 64 lowercase hex, of any JSON type; a document-form from may instead be an `@label`, §1 rule 4) |
+| `E_HASH_FORMAT` | Malformed hash (a ChildRef, children pin, from, **or `origin` element** that is not `sha256:` + 64 lowercase hex, of any JSON type; a document-form from may instead be an `@label`, §1 rule 4) |
 | `E_NODE_CORRUPT` | A stored node no longer hashes to its own address (hand-edit/tamper; editing a node produces a new hash — the old address keeps its old content) |
 | `E_BLOB_MISSING` / `E_BLOB_CORRUPT` | Blob absent / content or size disagrees with the pointer |
 | `E_MEDIA_REF` | Inline media reference names a target that is not exactly an entry of the node's attachment list (http(s) URL targets included — external references are not valid grammar, v1.1.0) |
 
-History and lineage pointers (commit parents, refinement edges) live in repository layers (§9.1) — outside the document, hence outside this validation surface.
+Commit parents and refinement edges (repository-layer history, §9.1) still live outside the document, hence outside this validation surface. A declared `origin` is different: it is **document content** (§1 rule 5) and travels with the hash — validated for format only (above), never for existence: an origin may name content absent from every store (another hub, reclaimed, un-pushed) and stays valid.
 
 Codes beyond this table (e.g. `E_AMBIGUOUS`, `E_NOT_FOUND` for hash-prefix addressing) are implementation-local: the node library's storage and addressing are implementation-defined (§4).
 
@@ -251,6 +262,8 @@ A hash-form `from` may name a node that contains an earlier version of the wirin
 | `W_DUP_NAME` | one tree names two nodes identically (this is also what makes `@name` export fall back to hash pins, §1 rule 4) |
 | `W_VAGUE_NAME` | a `name` that carries no information (a placeholder or a bare number) |
 | `W_DESC_MISSING` | a practice root with no `description` — the field discovery leans on most (§7) |
+| `W_ORIGIN_REDUNDANT` | a node declares an `origin` element whose content is byte-identical to the node itself (compare via the stripped hash, §3.2, when the parent is locally resolvable) — a verbatim copy should drop the origin and simply *be* the parent node; tools *should* refuse to auto-write such an origin |
+| `W_METADATA_VOLATILE` | `metadata` carries a value that looks volatile (timestamp-like, counter-like, or a local path) — it is part of identity and will churn the hash on every write (§2.1) |
 
 The thresholds behind these codes are implementation policy, exactly as resource guards are: **the codes are the shared vocabulary, the numbers are local** (an implementation is expected to calibrate them against real corpora, and to report nothing it cannot justify as an outlier). A `W_*` never participates in a hash (§3.2), never enters a stored node, and never changes an exit code.
 
@@ -260,10 +273,11 @@ When a practice is read, steps / attachments / flow / **declared inputs & output
 
 - Dedup keys: attachments `hash+name` (same blob under different names = different uses, kept); declared flows `name+spec+declaring node`
 - **Declared flows are first-class view entries**: each action's `inputs` (needs) and `outputs` (productions, the acceptance criteria) ride along with the declaring node's hash — unwired inputs appear too, even though they generate no flow edge
-- **External inputs and final outputs are derived, never stored.** From the declared flows and the flow edges: a practice's *external inputs* are the declared inputs that no flow edge supplies **from inside the practice** (what must be prepared outside the practice — a need wired to a step outside the practice counts, since that step's product has to be brought in); its *final outputs* are the declared outputs that no flow edge consumes (what the practice yields — an output consumed only by steps outside the practice counts). Intermediate products — outputs consumed downstream, needs supplied upstream — are neither. "Inside" is relative to the read root: a subtree reads the same whether it is read on its own or as part of a larger document. An edge is matched to a declaration by flow name; when the wired node declares a single flow, the edge matches that flow by hash regardless of its name (a one-flow node is unambiguous). Renderers present the two lists as the practice's *what you need / what you get*
+- **External inputs and final outputs are derived, never stored.** From the declared flows and the flow edges: a practice's *external inputs* are the declared inputs that no flow edge supplies **from inside the practice** (what must be prepared outside the practice — a need wired to a step outside the practice counts, since that step's product has to be brought in); its *final outputs* are the declared outputs that no flow edge consumes (what the practice yields — an output consumed only by steps outside the practice counts). Intermediate products — outputs consumed downstream, needs supplied upstream — are neither. "Inside" is relative to the read root: a subtree reads the same whether it is read on its own or as part of a larger document. An edge is matched to a declaration by flow name; when the wired node declares a single flow, the edge matches that flow by hash regardless of its name (a one-flow node is unambiguous). Renderers present the two lists as the practice's *what you need / what you get*. When the subtree contains `choice` nodes, the two lists are **selection-relative** (normative, see *op semantics* below): computed along the selected branches only, and not presented while any choice on the reading path is undecided
 - **`notice` rides along like `content`**: the read root's `notice` on the view, each action's `notice` on its step entry
 - **Stale-pin annotation (non-normative)**: views and validators *should* annotate a `from` (or child pin) whose target has known refinements — refinement edges are repository-layer records (§9.1), so this annotation is available only where a hub has indexed them. Informational, never a validation error: informing, not forcing (pins keep addressing old content — git semantics)
-- op semantics: `seq` concatenates in order; `par` marks steps parallelizable; `choice` marks alternatives; `loop` marks repetition (count ×N, until "repeat until: \<predicate\>"); `set` is a directory view — one entry per direct child, **no recursive aggregation** (aggregating unrelated practices is noise)
+- op semantics: `seq` concatenates in order; `par` marks steps parallelizable; `choice` marks alternatives; `loop` marks repetition (count ×N, until "repeat until: \<predicate\>"); `set` is a directory view — one entry per direct child, **no recursive aggregation** (aggregating unrelated practices is noise). **Choice is resolved by a selection (normative)**: reading a practice through a `choice` node means **one** branch is taken. The derived *external inputs* and *final outputs* (above) are **selection-relative**: when the subtree below the read root contains choice nodes, the two lists are computed along the selected branches only — every choice on the reading path contributes exactly its selected branch. **While any such choice is undecided, the two lists must not be presented**: an undecided choice leaves the practice's interface undetermined, and substituting one (union, majority, first branch) is inference — the protocol does none (nominal matching, no inference, §1). Implementations *may* report what remains to be chosen (which choice nodes, which branches each offers). **The selection is reading context, like the read root**: never stored, never hashed, never part of the document (§1 rule 5) — the same subtree with the same selection yields the same view, and a document without choice nodes reads exactly as before
+- **Interface compatibility (informative)**: a practice's *external inputs* and *final outputs* (derived above, selection-relative) are its **interface**. Two versions of a practice with equal interfaces — same names and specs, compared as the derived sets **for the same selection** — are **substitutable**: a consumer holding the older one may adopt the newer without re-wiring. Substitutability is a reading-side judgment, never a document field: POP defines no declared interface, and the derived sets are deterministic given the tree and the selection, so any implementation reaches the same verdict for the same pair. Spec equality is literal string equality; near-miss specs are for a person or an agent to judge. **Inequality is only a flag, never a verdict**: unequal derived sets mean "someone should look"; comparisons across different selections are meaningless, and tool-side diffs localize what moved. Compatibility tooling lives with implementations, not in this protocol
 - Depth is normalized to the read root: the same subtree read at any granularity yields strictly equivalent views
 
 ## 8. Compatibility
@@ -292,6 +306,7 @@ Attachment **bytes are not transported**: attachments carry their content hash p
 Transport adds, beyond §4.1:
 
 - **Self-containment**: inputs.from may only target nodes inside the document (no external context in transit). A **ChildRef** child (`{ hash }`) is the one allowed external hook: the hub must resolve it against content it already stores — the hash exists → the child is expanded into a full subtree and the canonical tree is stored; the hash is missing → `E_DANGLING` (store the child POP first — through the write gate — then reference it). This preserves self-containment of the *stored* document while letting an author reuse stored content instead of re-inlining it
+- **Origin is not a reference**: an `origin` element is a node hash by format, but it is neither a ChildRef nor a `from` — transports and hubs must not resolve, expand, existence-gate, or cascade-delete it, and it contributes no containment or dependency edge. It is document content: it entered the hash at write time (§3.2) and travels with the stored tree, nothing more. (Gating it would turn "declaring one's sources" into "needing a hub's permission", and would break cross-hub lineage — §1 rule 5)
 - **Capability negotiation**: a server that does not support attachments must reject documents containing them (preventing hash forks), not strip the field
 - Stored content must be the **canonical tree** (parsed, defaults applied), cross-checkable against node hashes
 
@@ -303,10 +318,12 @@ Content addressing fixes *what* a document is; a hub additionally decides *who o
 - **Instances are single-owner repositories.** A practice instance is one user's repository for one practice lineage: it owns a commit chain (§1 rule 5), and its branches are pointers into that chain. The owner controls the instance's branches and history; accounts, authentication and transfer are hub policy.
 - **Children are first-class documents, inline or referenced.** Every child — an inline subtree or a `{ hash }` ChildRef (§2.3) — is stored under its own hash; a ChildRef resolves against already-stored content (missing → `E_DANGLING`) and never stores a second copy (content-addressed dedup). A child subtree may reference nodes outside itself (`inputs.from`, §1 rule 4): treat such references as dangling rather than rejecting the child — its identity is its hash, not flow-closure.
 - **Commit chain.** An instance's evolution is a chain of commits — `{ seq, root_hash, parent_hash?, message?, created_at }`, one row per stored version; `parent_hash` names the head the commit grew from (absent on the first commit). Pushing a document appends one commit and moves the branch pointer (§9); the document itself carries none of this — it is a pure snapshot (§1 rule 5). Branches are pointers into the chain: a fast-forward re-binds the pointer, a diverged merge appends a squash commit. Because the chain is instance-owned, history never depends on who else has seen the documents.
-- **Refinement indexing.** A practice instance may declare a `refines` edge — the root hash of the practice it improves (the fork relation of the practice world). The edge is **instance metadata, not a document field**: it lives beside the instance's history, may dangle, and is never validated by the document grammar. The hub keeps the reverse index (hash → the instances refining it), so anyone referencing a hash can discover that improvements of it exist. Publishing a refinement is optional — the edge is a lineage pointer, never enforced; several refinements of one hash form a candidate list, and ranking belongs to the trust layer, not the protocol. Annotation is advisory and never blocks validation.
+- **Refinement indexing.** A practice instance may declare a `refines` edge — the root hash of the practice it improves (the fork relation of the practice world). The edge is **instance metadata, not a document field**: it lives beside the instance's history, may dangle, and is never validated by the document grammar. The hub keeps the reverse index (hash → the instances refining it), so anyone referencing a hash can discover that improvements of it exist. Publishing a refinement is optional — the edge is a lineage pointer, never enforced; several refinements of one hash form a candidate list, and ranking belongs to the trust layer, not the protocol. Annotation is advisory and never blocks validation. Node-level `origin` (§1 rule 5) is a different record: content provenance declared inside the document, not an instance-level claim of improvement. The two coexist; a hub must not infer one from the other — "the content changed" does not mean "this practice improves that one".
+- **Lineage indexing.** Beyond the instance-level `refines` edge above, nodes may declare **origin** (§1 rule 5) — the content-level lineage. A hosted hub that wants to serve lineage queries should index each declared edge `(child_hash, parent_hash)` and resolve origin-carrying nodes by **both** the node hash and its stripped hash (§3.2), so lookups match derivatives and originals alike. Whether an origin declaration is *genuine* is a trust-layer question, outside the protocol: a hub may verify declarations against its own public records, but it must publish its verification criteria, and the criteria live in hub policy so they can evolve without touching this spec. Declared edges and inferred edges are different things: if a hub derives lineage edges of its own (e.g. a one-off offline migration over legacy content), it must label them as **inferred** and never present them as the author's declaration — a node without `origin` is original (§1 rule 5), and a hub must not silently overwrite that statement. Lineage traversal may be depth-capped (implementation policy).
 - **Retention.** Content addressing makes sharing free: nodes are stored once and reachable from many chains. Retention follows chain reachability — content survives while some instance's chain (or a stored document) reaches it; deleting an instance reclaims what only it referenced, and content shared with other instances survives. The cascade order is hub policy; validation (§4.1) is never a retention mechanism — a `E_DANGLING` answer means the target is genuinely absent, not that policy may reclaim it.
 - **Visibility.** Publication status is a hub application-layer policy, not part of the protocol: hubs decide what non-public means and who may read it.
 - **Blob retention.** Blob bytes are not transported (§9); they live client-side or at external urls. A hub that chooses to host blobs may let them outlive the documents that reference them; garbage collection is hub policy (§5) — such a hub should not delete a blob while any live document carries a pointer to it.
+- **The trust layer.** Author identity beyond the instance's owner, cryptographic signatures, execution proofs and timestamps are trust-layer records: they live beside the repository layer, never inside documents and never in the hash — a signed document would change identity with every signature. (Mainstream counterparts: W3C PROV, sigstore/in-toto.) A companion specification may define them; this protocol only fixes the boundary: documents stay pure content (§1 rule 5)
 
 ## Appendix A: Test vectors
 
@@ -394,3 +411,35 @@ hash = sha256:25d75b54fd0f28bcacb61644c325cb12c4c2df665e389d89d0410b9949455a41
 ```
 
 The same node with `"notice": "  "` hashes exactly as A1. A document that never carries `notice` hashes as it did before 2.2.0; one that carries it is rejected by implementations of 2.1.0 and earlier (`E_SCHEMA`, §8) until they are updated.
+
+**A10 `origin`** (3.0.0): A2's `Pour` derived by modification — content changed, `origin` declared. The parent hash is A2's; the vector also asserts the **stripped hash**: removing `origin` and re-hashing yields the hash of the bare derived node.
+
+```json
+{ "type": "action", "name": "Pour", "description": "Fill the cup",
+  "content": "Pour twice along the wall.",
+  "license": "CC-BY-4.0",
+  "metadata": { "x-demo": "teapot" },
+  "origin": ["sha256:7846bcba677a1585219647dfe6ba137cdaa9b4335a7b25c6991580e19ffe233f"],
+  "inputs": [{ "name": "hot water", "from": "sha256:f461f429ee82f6a3298aaac20adbfbec1c4d7c3aaf181dc24e653eaab75c3377" }],
+  "outputs": [{ "name": "cup of tea", "spec": "85°C" }] }
+```
+
+```
+hash          = sha256:6158b8ba75b0168f437b1e8d6dd53df39359655717b7cf788864057d8c156792
+stripped hash = sha256:98aa91257e5c06626d58f7ae6b5d50dfa3ab3319e92ae516cc1f833b490b0f93
+                (= the hash of the same node without `origin`)
+```
+
+**A11 `origin` is a set** (3.0.0): the order of `origin` elements does not affect the hash — same parents in any order is the same node (§3.2 sorts; cf. object keys, §3.1).
+
+```json
+{ "type": "action", "name": "Boil water", "content": "Heat until boiling.",
+  "origin": ["sha256:7846bcba677a1585219647dfe6ba137cdaa9b4335a7b25c6991580e19ffe233f", "sha256:f461f429ee82f6a3298aaac20adbfbec1c4d7c3aaf181dc24e653eaab75c3377"] }
+```
+
+```
+hash = sha256:f9444c3fa59df8e945a3e64f2843475d3a492e218dab12412c79c5604390877f
+       — identical for origin: [A1, A2] and origin: [A2, A1]
+```
+
+The same node with `"origin": []` hashes exactly as A1 (empty ≡ absent, §1 rule 2). A document that never carries `origin` hashes as it did before 3.0.0; one that carries it is rejected by implementations of 2.2.0 and earlier (`E_SCHEMA`, §8) until they are updated.
