@@ -5,6 +5,7 @@ import { runPull } from '../../cmd/pull.js';
 import { runClone } from '../../cmd/clone.js';
 import { runFork } from '../../cmd/fork.js';
 import { runSource } from '../../cmd/source.js';
+import { runOutdated } from '../../cmd/outdated.js';
 import { runCollection } from '../../cmd/collection.js';
 import { runNotifications } from '../../cmd/notifications.js';
 import { runAppeal } from '../../cmd/appeal.js';
@@ -236,6 +237,42 @@ export const hubCommands: CommandSpec[] = [
     options: { json: { type: 'boolean' as const } },
     run: (args) =>
       runSource({ dataDir: str(args.values['data-dir']), positional: args.positionals }),
+  },
+  {
+    name: 'outdated',
+    usage: ['outdated [<owner>/<name>[@branch] | <hash>] [--choose <node-hash>:<branch-hash>…]'],
+    summary: "find the leaves whose upstream authors published newer versions",
+    notes: [
+      'no argument = the head of the practice folder you are in;',
+      'leaf hashes and their declared origins go to the hub\'s lineage check',
+      '(batches of 50), and only upstream=true rows come back as updates:',
+      'direction "children" = a verbatim-reused leaf has a newer version,',
+      '"siblings" = the origin of a rewritten leaf got a newer child',
+      '',
+      'interface_compatible is a hint, not a gate: true = the derived',
+      '*what you need / what you get* lists are word-for-word equal (directly',
+      'substitutable), false = look before replacing; while a choice in the new',
+      'version is undecided the key is absent and the row carries choices_needed',
+      '(--choose <node-hash>:<branch-hash>, repeatable, prefixes ≥4 hex OK)',
+      '',
+      'apply an update: GET /api/v1/pop/<latest_hash>, replace the leaf verbatim,',
+      '`practi commit` (origin is written automatically), `practi push`',
+    ],
+    options: {
+      choose: { type: 'string' as const },
+      dir: { type: 'string' as const },
+    },
+    optionNotes: {
+      choose: '<node-hash>:<branch-hash> — derive the interface along this selection when comparing (repeatable)',
+    },
+    positionals: { max: 1 },
+    run: (args) =>
+      runOutdated({
+        positional: args.positionals,
+        choose: args.values.choose as string[] | undefined,
+        dir: args.values.dir as string | undefined,
+        dataDir: str(args.values['data-dir']),
+      }),
   },
   {
     name: 'ls',
