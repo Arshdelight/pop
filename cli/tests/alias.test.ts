@@ -22,7 +22,9 @@ import {
  * - list/create/rename/set/delete：本地假 hub 打桩 /api/v1/aliases 各方法，记下每个请求的
  *   方法、路径、体与 Bearer；create/rename 的新名本地预检（超长/坏字符 64 不发请求），
  *   发送前经 @arshdelight/pop-sdk/names 的 normalizeName 归一（2026-12-14 命名放开：
- *   任何语言的文字与数字＋组合符号，中段 -_）；delete 在应答对象上追加 warnings；
+ *   任何语言的文字与数字＋组合符号，中段 -_）；delete 两步（2026-12-17 敏感操作验短信码，
+ *   照 account rename：不带 --code 只 POST …/delete-code 不删，带码才 DELETE 且体里有 code；
+ *   --delete-content 让名下内容一并删、应答键换 purged），在应答对象上追加 warnings；
  *   set 改发布权限（2026-12-16，body { permissions } 整组替换）。
  * - use：纯本地，signature.json 落盘形状直接断言；env 身份无法归键报 E_LOCAL。
  * - 署名三级选法（--alias > PRACTI_ALIAS > 本机记录）经创建型命令的 body.alias 与
@@ -142,7 +144,7 @@ beforeAll(async () => {
   baseUrl = `http://127.0.0.1:${port}`;
   server = http.createServer((req, res) => {
     void (async () => {
-      const bodyText = req.method === 'GET' || req.method === 'DELETE' ? '' : await readBody(req);
+      const bodyText = req.method === 'GET' ? '' : await readBody(req);
       const p = (req.url ?? '').split('?')[0];
       let body: Record<string, unknown> = {};
       if (bodyText) {
@@ -202,6 +204,16 @@ beforeAll(async () => {
         return;
       }
       const ren = /^\/api\/v1\/aliases\/([^/]+)$/.exec(p);
+      // delete 的第一步（2026-12-17）：发码——200 { phone }（掩码），照真 hub 的形状
+      const codeReq = /^\/api\/v1\/aliases\/([^/]+)\/delete-code$/.exec(p);
+      if (codeReq !== null && req.method === 'POST') {
+        if (!aliases.some((a) => a.name === decodeURIComponent(codeReq[1]!))) {
+          respond(res, 404, { code: 'E_ALIAS_NOT_FOUND', message: `no alias named "${decodeURIComponent(codeReq[1]!)}"` });
+          return;
+        }
+        respond(res, 200, { phone: '139****6677' });
+        return;
+      }
       if (ren !== null && req.method === 'PATCH') {
         const old = decodeURIComponent(ren[1]!);
         const row = aliases.find((a) => a.name === old);
@@ -230,8 +242,17 @@ beforeAll(async () => {
           respond(res, 404, { code: 'E_ALIAS_NOT_FOUND', message: `no alias named "${name}"` });
           return;
         }
+        // 2026-12-17 起删除要验码：码不对/没带都是 400 smsCodeInvalid（真 hub 同款）
+        if (body.code !== '123456') {
+          respond(res, 400, { code: 'smsCodeInvalid', message: 'wrong or expired code' });
+          return;
+        }
         aliases = aliases.filter((a) => a.name !== name);
-        respond(res, 200, { name, deleted: true, reverted: { instances: row.instanceCount, collections: row.collectionCount } });
+        if (body.content === 'delete') {
+          respond(res, 200, { name, deleted: true, content: 'delete', purged: { instances: row.instanceCount, collections: row.collectionCount } });
+        } else {
+          respond(res, 200, { name, deleted: true, content: 'move', reverted: { instances: row.instanceCount, collections: row.collectionCount } });
+        }
         return;
       }
       // ── me ──
@@ -490,13 +511,16 @@ describe('practi alias list / create / rename / delete', () => {
     expect(json(same.stdout).error.code).toBe('E_ALIAS_NAME_SAME');
   });
 
-  it('delete：200 应答原样＋warnings 一条（文案含主名与 no longer resolve）', async () => {
+  it('delete 带 --code：DELETE 体里有 code；200 应答原样＋warnings 一条（文案含主名与 no longer resolve）', async () => {
     const home = await hubHome();
-    const r = await pop(home, ['alias', 'delete', 'bot']);
+    const r = await pop(home, ['alias', 'delete', 'bot', '--code', '123456']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests.at(-1)).toMatchObject({ method: 'DELETE', path: '/api/v1/aliases/bot' });
+    expect(requests.at(-1)!.body).toEqual({ code: '123456' });
     expect(json(r.stdout)).toEqual({
       name: 'bot',
       deleted: true,
+      content: 'move',
       reverted: { instances: 2, collections: 1 },
       warnings: [
         "content under 'bot/…' now lives in the main account namespace — update published references from 'bot/<practice>' to 'liz/<practice>'; old /u/bot/… addresses no longer resolve",
@@ -506,10 +530,73 @@ describe('practi alias list / create / rename / delete', () => {
     expect(json(r.stdout).warnings[0]).toContain('liz');
   });
 
+  it('delete 不带 --code：只 POST delete-code 不删、零 DELETE；stdout 三键、stderr 有重跑命令', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['alias', 'delete', 'bot']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ method: 'POST', path: '/api/v1/aliases/bot/delete-code', bearer: 'mock-access' });
+    expect(requests[0]!.body).toEqual({});
+    expect(json(r.stdout)).toEqual({ name: 'bot', codeRequested: true, phone: '139****6677' });
+    expect(r.stderr).toContain('rerun with: practi alias delete bot --code <code>');
+    expect(aliases.some((a) => a.name === 'bot')).toBe(true);
+  });
+
+  it('delete 不带 --code 只带 --delete-content 也成立：只发码，重跑提示里带开关', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['alias', 'delete', 'bot', '--delete-content']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.method).toBe('POST');
+    expect(requests[0]!.path).toBe('/api/v1/aliases/bot/delete-code');
+    expect(r.stderr).toContain('rerun with: practi alias delete bot --code <code> --delete-content');
+  });
+
+  it('delete 带 --code ＋ --delete-content：体恰为 { code, content: "delete" }；stdout 是 purged 形状、warnings 换那条', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['alias', 'delete', 'bot', '--code', '123456', '--delete-content']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(requests.at(-1)!.body).toEqual({ code: '123456', content: 'delete' });
+    expect(json(r.stdout)).toEqual({
+      name: 'bot',
+      deleted: true,
+      content: 'delete',
+      purged: { instances: 2, collections: 1 },
+      warnings: [
+        "content under 'bot/…' was deleted along with the alias; old /u/bot/… addresses no longer resolve",
+      ],
+    });
+  });
+
+  it('delete：--code 不是 6 位数字 → 64 E_USAGE 带 usage；请求都不发', async () => {
+    const home = await hubHome();
+    const before = requests.length;
+    for (const bad of ['abc', '12345', '1234567', '12a456']) {
+      const r = await pop(home, ['alias', 'delete', 'bot', '--code', bad]);
+      expect(r.code, bad).toBe(64);
+      const body = json(r.stdout).error;
+      expect(body.code).toBe('E_USAGE');
+      expect(body.usage).toBe('practi alias delete <name> [--code <code>] [--delete-content]');
+    }
+    expect(requests.length).toBe(before);
+  });
+
+  it('delete：hub 回 400 smsCodeInvalid（错码）→ 退出 1、hint 指回重新发码', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['alias', 'delete', 'bot', '--code', '000000']);
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('smsCodeInvalid');
+    expect(body.status).toBe(400);
+    expect(body.message).toContain('wrong or expired');
+    expect(body.hint).toContain('practi alias delete');
+    expect(body.hint).toContain('--code <code>');
+  });
+
   it('delete：409 E_ALIAS_COLLISION → 退出 1、error.code、hint 含 practi set', async () => {
     const home = await hubHome();
     nextError = { status: 409, body: { code: 'E_ALIAS_COLLISION', message: 'name clash in the main namespace' } };
-    const r = await pop(home, ['alias', 'delete', 'bot']);
+    const r = await pop(home, ['alias', 'delete', 'bot', '--code', '123456']);
     expect(r.code).toBe(1);
     const body = json(r.stdout).error;
     expect(body.code).toBe('E_ALIAS_COLLISION');
@@ -519,7 +606,7 @@ describe('practi alias list / create / rename / delete', () => {
 
   it('delete：无名身份（PRACTI_TOKEN）照做，warnings 不带主名', async () => {
     const home = await hubHome();
-    const r = await pop(home, ['alias', 'delete', 'bot'], { env: { PRACTI_TOKEN: 'bare-token' } });
+    const r = await pop(home, ['alias', 'delete', 'bot', '--code', '123456'], { env: { PRACTI_TOKEN: 'bare-token' } });
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     const body = json(r.stdout);
     expect(body.deleted).toBe(true);

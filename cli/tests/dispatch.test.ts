@@ -149,6 +149,9 @@ describe('practi dispatch: 命令表、帮助、用法错', () => {
       ['alias', 'create', 'my-agent'],
       ['alias', 'rename', 'old', 'new'],
       ['alias', 'delete', 'my-agent'],
+      // 2026-12-17：delete 的两个新选项要接得上（不落地成未知选项的 E_USAGE）
+      ['alias', 'delete', 'my-agent', '--code', '123456'],
+      ['alias', 'delete', 'my-agent', '--code', '123456', '--delete-content'],
       ['alias', 'use', 'my-agent'],
     ];
     for (const args of cases) {

@@ -154,6 +154,11 @@ export const ALIAS_FAILURES: Record<string, { reason: string; hint?: string }> =
     reason: 'too many alias changes from this account within a minute',
     hint: 'wait about a minute and run the command again',
   },
+  // 删别名的短信验证码（2026-12-17 两步删除）：码不对/过期都在 hub 的同一个码上
+  smsCodeInvalid: {
+    reason: 'the verification code is wrong or expired — it is valid for 5 minutes and works once',
+    hint: 'send a fresh code with `practi alias delete <name>` (without --code), then rerun with --code <code>',
+  },
   E_SCOPE: {
     reason: 'this credential has no profile:write scope, which alias operations need',
   },

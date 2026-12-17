@@ -14,6 +14,8 @@ function aliasRun(action: AliasAction) {
       action,
       positional: args.positionals,
       permissions: args.values.permissions as string | undefined,
+      code: args.values.code as string | undefined,
+      deleteContent: args.values['delete-content'] === true,
     });
 }
 
@@ -206,8 +208,18 @@ export const accountCommands: CommandSpec[] = [
       },
       {
         name: 'delete',
-        usage: ['alias delete <name>'],
-        summary: 'delete an alias — its content reverts to the main account name automatically',
+        usage: ['alias delete <name> [--code <code>] [--delete-content]'],
+        summary:
+          'delete an alias — without --code it only sends an SMS code to your phone, with --code it deletes; its content reverts to the main account name unless --delete-content',
+        notes: [
+          'the code is sent to your account\'s phone and is valid for 5 minutes; rerun with --code <code> to delete.',
+          '--delete-content removes the practices and collections under the alias along with it (default: they revert to the main account name); old /u/<alias>/… addresses stop resolving either way.',
+        ],
+        options: { code: { type: 'string' as const }, 'delete-content': { type: 'boolean' as const } },
+        optionNotes: {
+          code: 'the 6-digit code from the SMS',
+          'delete-content': 'delete the alias\'s practices and collections along with it, instead of reverting them to the main account name',
+        },
         positionals: { min: 1, max: 1 },
         run: aliasRun('delete'),
       },

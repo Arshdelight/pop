@@ -20,13 +20,17 @@ export interface AliasOpts {
   positional: string[];
   /** set：--permissions（public/anonymous 的逗号列表或 none，与 org set 共用一份校验） */
   permissions?: string;
+  /** delete：--code（本账号手机收到的 6 位验证码）；不带＝只发码（照 12-07 account rename 的老办法） */
+  code?: string;
+  /** delete：--delete-content（名下实践与实践集一并删，缺省照旧回主名） */
+  deleteContent?: boolean;
 }
 
 const LIST_USAGE = 'alias list';
 const CREATE_USAGE = 'alias create <name>';
 const RENAME_USAGE = 'alias rename <old> <new>';
 const SET_USAGE = 'alias set <name> --permissions <comma-list|none>';
-const DELETE_USAGE = 'alias delete <name>';
+const DELETE_USAGE = 'alias delete <name> [--code <code>] [--delete-content]';
 const USE_USAGE = 'alias use <name>';
 
 /** create 与 rename 的新名的本地预检：不合法 → UsageError（64，不发请求）。
@@ -75,7 +79,9 @@ async function aliasRequest(
  * practi alias：别名（署名命名空间）的六个子命令。list/create/rename/set/delete 连 hub
  * （需登录；范围由 hub 分），use 纯本地（把当前署名写进 signature 存储，与 `account use`
  * 同款不做存在性校验——敲错由下次创建/改署名的 hub E_ALIAS_NOT_FOUND＋hint 暴露）。
- * set 改发布权限（2026-12-16）：PATCH body { permissions } 整组替换。
+ * set 改发布权限（2026-12-16）：PATCH body { permissions } 整组替换。delete 两步
+ * （2026-12-17 敏感操作验短信码）：不带 --code 只发码（POST …/delete-code），带 --code 才
+ * DELETE（body { code, content? }，content=delete 连名下内容一起删、缺省回主名）。
  * 成功 stdout＝hub 应答原样（delete 另在同一个对象上加 warnings，契约总则 6）；失败一律
  * throw（统一错误出口）。
  */
@@ -118,16 +124,38 @@ export async function runAlias(opts: AliasOpts): Promise<number> {
     case 'delete': {
       // 删别名不做本地名字预检——查无此名由 hub 的 E_ALIAS_NOT_FOUND 分
       const name = normalizeName(opts.positional[0] ?? '');
+      // 2026-12-17 删别名要验本人手机的短信码（照 account rename 的两步老办法）：不带 --code
+      // 只发码（POST …/delete-code，不删），agent 向人要码后带 --code 重跑；--delete-content
+      // 让名下实践与实践集一并删（缺省 content=move 照旧回主名）
+      if (opts.code === undefined) {
+        const sent = await aliasRequest(dataDir, 'POST', `/api/v1/aliases/${encodeURIComponent(name)}/delete-code`);
+        const phone = typeof sent.phone === 'string' ? sent.phone : null;
+        printJson({ name, codeRequested: true, phone });
+        hint(
+          `a verification code was sent to ${phone} — rerun with: practi alias delete ${name} --code <code>` +
+            (opts.deleteContent ? ' --delete-content' : ''),
+        );
+        return 0;
+      }
+      // 带码：6 位数字（5 分钟有效、用一次作废）；格式不对本地就拦，请求都不发
+      if (!/^\d{6}$/.test(opts.code)) {
+        throw new UsageError('--code expects the 6-digit code from the SMS', DELETE_USAGE);
+      }
       // warnings 文案要引主账户名（署名已回主名，公布过的引用要人改）。无名身份
       // （PRACTI_TOKEN/旧单文件）拿不到主名：删除照做，提示里不带主名
       const main = requireIdentity(dataDir).username;
-      const body = await aliasRequest(dataDir, 'DELETE', `/api/v1/aliases/${encodeURIComponent(name)}`);
+      const body = await aliasRequest(dataDir, 'DELETE', `/api/v1/aliases/${encodeURIComponent(name)}`, {
+        code: opts.code,
+        ...(opts.deleteContent ? { content: 'delete' } : {}),
+      });
       printJson({
         ...body,
         warnings: [
-          main === null
-            ? `content under '${name}/…' now lives in the main account namespace; old /u/${name}/… addresses no longer resolve`
-            : `content under '${name}/…' now lives in the main account namespace — update published references from '${name}/<practice>' to '${main}/<practice>'; old /u/${name}/… addresses no longer resolve`,
+          body.content === 'delete'
+            ? `content under '${name}/…' was deleted along with the alias; old /u/${name}/… addresses no longer resolve`
+            : main === null
+              ? `content under '${name}/…' now lives in the main account namespace; old /u/${name}/… addresses no longer resolve`
+              : `content under '${name}/…' now lives in the main account namespace — update published references from '${name}/<practice>' to '${main}/<practice>'; old /u/${name}/… addresses no longer resolve`,
         ],
       });
       return 0;

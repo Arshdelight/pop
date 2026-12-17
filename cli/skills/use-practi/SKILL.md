@@ -540,9 +540,11 @@ An alias is one of your account's **signing names**: content can be published un
 practi alias list            # your aliases, with per-alias content counts
 practi alias create my-agent
 practi alias rename my-agent bot-2
-practi alias delete my-agent # content reverts to the main account name automatically;
-                             # a name clash in the main namespace refuses the delete (409
-                             # E_ALIAS_COLLISION) — rename one side first
+practi alias delete my-agent # two steps: the first run sends an SMS code to your phone,
+                             # then rerun with --code <code> to delete; content reverts to
+                             # the main account name (--delete-content removes it along
+                             # with the alias); a name clash in the main namespace refuses
+                             # the delete (409 E_ALIAS_COLLISION) — rename one side first
 practi alias use my-agent    # record this machine's default signature ("" or the main
                              # account name clears it)
 ```

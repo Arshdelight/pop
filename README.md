@@ -228,12 +228,14 @@ anywhere
   practi alias list
   practi alias create <name>
   practi alias rename <old> <new>
-  practi alias delete <name>
+  practi alias delete <name> [--code <code>] [--delete-content]
   practi alias use <name>
                                 manage the signing names (aliases) your account
-                                publishes under; delete reverts the alias's content
-                                to the main account name, use records the default
-                                signature this machine signs with (purely local)
+                                publishes under; delete verifies by the SMS code sent
+                                to your phone (without --code it only sends one) and
+                                reverts the alias's content to the main account name
+                                (--delete-content removes it instead), use records the
+                                default signature this machine signs with (purely local)
   practi sub-account <list|create|rotate-ak|revoke|set-cap|delete>
                                 RETIRED — sub-accounts no longer exist; signing names
                                 are `practi alias …`, credentials come from

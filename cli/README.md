@@ -258,14 +258,16 @@ anywhere
   practi alias create <name>
   practi alias rename <old> <new>
   practi alias set <name> --permissions <comma-list|none>
-  practi alias delete <name>
+  practi alias delete <name> [--code <code>] [--delete-content]
   practi alias use <name>
                                 manage the signing names (aliases) your account
                                 publishes under; set changes what the alias may
                                 publish (public, anonymous — or none), delete
-                                reverts the alias's content to the main account
-                                name, use records the default signature this
-                                machine signs with (purely local)
+                                verifies by the SMS code sent to your phone (without
+                                --code it only sends one) and reverts the alias's
+                                content to the main account name (--delete-content
+                                removes it instead), use records the default
+                                signature this machine signs with (purely local)
   practi sub-account <list|create|rotate-ak|revoke|set-cap|delete>
                                 RETIRED — sub-accounts no longer exist; signing names
                                 are `practi alias …`, credentials come from
@@ -402,9 +404,11 @@ practi alias set my-agent --permissions public,anonymous
                              # anonymous — or none for private content only; whole set
                              # replaced); publishing that lacks the permission is refused
                              # by the hub with 403 E_PUBLISH_NOT_ALLOWED
-practi alias delete my-agent # content reverts to the main account name automatically;
-                             # a name clash in the main namespace refuses the delete (409
-                             # E_ALIAS_COLLISION) — rename one side first
+practi alias delete my-agent # two steps: the first run sends an SMS code to your phone,
+                             # then rerun with --code <code> to delete; content reverts to
+                             # the main account name (--delete-content removes it along
+                             # with the alias); a name clash in the main namespace refuses
+                             # the delete (409 E_ALIAS_COLLISION) — rename one side first
 practi alias use my-agent    # record this machine's default signature ("" or the main
                              # account name clears it)
 ```

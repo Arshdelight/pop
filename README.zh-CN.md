@@ -208,11 +208,12 @@ npm install -g @arshdelight/practi
   practi alias list
   practi alias create <name>
   practi alias rename <old> <new>
-  practi alias delete <name>
+  practi alias delete <name> [--code <code>] [--delete-content]
   practi alias use <name>
-                                管理本账户的别名（发布内容时的署名）；delete 会把
-                                别名名下的内容自动回主名，use 记下本机默认署名
-                                （纯本地）
+                                管理本账户的别名（发布内容时的署名）；delete 要验本
+                                人手机的短信码（不带 --code 只发码），名下内容回主
+                                名（--delete-content 则一并删掉），use 记下本机默认
+                                署名（纯本地）
   practi sub-account <list|create|rotate-ak|revoke|set-cap|delete>
                                 已退役——子账户不复存在；署名用 `practi alias …`，
                                 登录用 `practi login`（任何调用都以 E_RETIRED

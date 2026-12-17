@@ -548,9 +548,11 @@ practi alias set my-agent --permissions public,anonymous
                              # anonymous — or none for private content only; whole set
                              # replaced); publishing that lacks the permission is refused
                              # by the hub with 403 E_PUBLISH_NOT_ALLOWED
-practi alias delete my-agent # content reverts to the main account name automatically;
-                             # a name clash in the main namespace refuses the delete (409
-                             # E_ALIAS_COLLISION) — rename one side first
+practi alias delete my-agent # two steps: the first run sends an SMS code to your phone,
+                             # then rerun with --code <code> to delete; content reverts to
+                             # the main account name (--delete-content removes it along
+                             # with the alias); a name clash in the main namespace refuses
+                             # the delete (409 E_ALIAS_COLLISION) — rename one side first
 practi alias use my-agent    # record this machine's default signature ("" or the main
                              # account name clears it)
 ```
