@@ -8,6 +8,7 @@ import {
   type ParsedDocument,
 } from '@arshdelight/pop-sdk';
 import { chainHead, resolveRepo } from '../practice.js';
+import { originClosure } from '../origin.js';
 import { shortHash } from '../render.js';
 import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
@@ -69,6 +70,10 @@ function collectLeaves(rootHash: string, nodes: Map<string, PNode>): Array<{ has
  * 去掉叶子自身后的行（direction=siblings）：叶子还没公开（本地 commit 未 push，或推到
  * 私密实例）时 hub 对它回空形状、与「没有更新」不可区分，只有父的结果报得出上游新版；
  * 叶子已公开时父的 children 与 ② 基本重合，三路先到先留、按 latest_hash 去重后行为不变。
+ * 三路都先过一条排除再筛 upstream／去重（2026-12-18 实施期裁决 §23）：行的哈希属于该叶子
+ * 来路的传递闭包（叶子 origin 沿 target.nodes 递归展开，上限 32 跳、带环防护）时跳过——
+ * 来路累积之后，叶子自己早先的版本会出现在它祖先的 children 里（同出处主体 ⇒ upstream=true），
+ * 那是自己的来路，不是「上游更新」。
  *
  * interface_compatible 是提示不是硬闸，三态：客户端比旧叶子与新叶子各自的推导集
  * （externalInputs/finalOutputs 的 (name, spec) 集合）逐字全等 ⇒ true，不等 ⇒ false；
@@ -127,9 +132,13 @@ export async function runOutdated(opts: OutdatedOpts): Promise<number> {
   const updates: Record<string, unknown>[] = [];
   const docCache = new Map<string, ParsedDocument>();
   for (const leaf of leaves) {
+    // 自己来路里的哈希不算上游更新（2026-12-18 实施期裁决 §23）：来路累积后，叶子自己早先
+    // 的版本会出现在它祖先的 children 里（同出处主体 → upstream=true）。三路都过这条排除，
+    // 先于 upstream 筛选与去重
+    const ownLineage = new Set(originClosure(target.nodes.get(leaf.hash)?.origin ?? [], (h) => target.nodes.get(h)));
     // 三路按 ①自children ②自siblings ③各声明父children（去掉叶子自身——改写后代里有
-    // N 自己不算 N 的更新，在 upstream 筛选之前就去掉）的顺序先到先留；先筛 upstream
-    // 再按 latest_hash 去重，false 行不占去重位
+    // N 自己不算 N 的更新，在 upstream 筛选之前就去掉）的顺序先到先留；先筛 upstream 与
+    // 来路闭包，再按 latest_hash 去重，false 行不占去重位
     const rows: Array<{ direction: 'children' | 'siblings'; row: LineageRow }> = [];
     const self = resultByHash.get(leaf.hash);
     if (self !== undefined) {
@@ -146,6 +155,7 @@ export async function runOutdated(opts: OutdatedOpts): Promise<number> {
     }
     const seenLatest = new Set<string>();
     for (const { direction, row } of rows) {
+      if (ownLineage.has(row.hash)) continue; // 自己的来路（含自己早先的版本）不是上游更新
       if (row.upstream !== true) continue; // 只报正源更新；衍生行留给谱系探索
       if (seenLatest.has(row.hash)) continue; // 同一 latest_hash 只报一次（①②优先于③）
       seenLatest.add(row.hash);

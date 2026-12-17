@@ -2,15 +2,16 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { loadWorkspace, parseDocument } from '@arshdelight/pop-sdk';
+import { canonicalOrigin, loadWorkspace, parseDocument } from '@arshdelight/pop-sdk';
 import { chainOf, freePort, init, json, pop, runIn, tempDataDir, useHubUrl, restoreHubUrl, writeDoc } from './helpers.js';
 
 /**
  * practi outdated（POP 3.0.0 上游更新发现，3 号规格 §5.3 的客户端）：对着假 hub 打桩
  * POST /api/v1/pop/lineage/check 与 GET /api/v1/pop/<hash>。覆盖：分批（>50）、direction
  * 由所在数组映射、只取 upstream=true、三路收集（自 children／siblings＋声明父 children
- * 去掉叶子自身，未公开改写叶子靠父路报出）与按 latest_hash 去重、interface_compatible
- * 三态、E_HUB_UNSUPPORTED（旧 hub 404）、无更新、哈希形与地址形、--choose 的前缀展开与坏选择。
+ * 去掉叶子自身，未公开改写叶子靠父路报出）、来路闭包排除（自己来路里的哈希不报）、
+ * 按 latest_hash 去重、interface_compatible 三态、E_HUB_UNSUPPORTED（旧 hub 404）、
+ * 无更新、哈希形与地址形、--choose 的前缀展开与坏选择。
  */
 
 const ME = { username: 'tester' };
@@ -516,6 +517,79 @@ describe('practi outdated：interface_compatible 三态与 --choose', () => {
     const out = json(r.stdout) as { updates: Array<Record<string, unknown>> };
     expect(out.updates[0]!.interface_compatible).toBe(true);
 
+    mock.plan = new Map();
+    mock.docs.clear();
+  });
+});
+
+describe('practi outdated：来路闭包排除（自己的来路不是上游更新）', () => {
+  /**
+   * 叶子 L2 带声明来路 [P, Q]：P 是本地池里没有的外部哈希；Q 在同一棵树里（Steep），它自己
+   * 又声明来路 [R]（Warm cup 的哈希，也在池里）。L2 的来路闭包＝{P, Q, R}。
+   */
+  async function seedClosure(home: string): Promise<{ repo: string; L1: string; L2: string; P: string; Q: string; R: string }> {
+    await init(home);
+    const parent = tempDataDir();
+    const P = `sha256:${'aa'.repeat(32)}`;
+    const steep = { name: 'Steep', content: 'Steep the leaves in hot water for a while.', origin: [] as string[], outputs: [{ name: 'strong tea' }] };
+    const warm = { name: 'Warm cup', content: 'Warm the cup before pouring the tea in.', outputs: [{ name: 'warm cup' }] };
+    const R = parseDocument(warm).rootHash;
+    steep.origin = [R];
+    const Q = parseDocument(steep).rootHash;
+    const doc = {
+      name: 'Make tea',
+      description: 'From kettle to cup',
+      children: [
+        { name: 'Boil water', content: 'Fill the kettle and switch it on.', outputs: [{ name: 'boiling water', spec: '100C' }] },
+        { name: 'Pour', content: 'Pour along the wall.', origin: canonicalOrigin([P, Q]), inputs: [{ name: 'boiling water' }], outputs: [{ name: 'cup of tea' }] },
+        steep,
+        warm,
+      ],
+    };
+    const file = writeDoc(parent, 'seed.json', doc);
+    await runIn(parent, home, ['new', 'tea-closure', '--base', file]);
+    const repo = path.join(parent, 'tea-closure');
+    const head = chainOf(repo).commits[0]!.root;
+    const nodes = loadWorkspace(path.join(repo, '.practi')).nodes;
+    const rootNode = nodes.get(head)! as { children: { hash: string }[] };
+    return { repo, L1: rootNode.children[0]!.hash, L2: rootNode.children[1]!.hash, P, Q, R };
+  }
+
+  it('闭包里的哈希在 children／siblings／父的 children 里以 upstream=true 出现也不进 updates；闭包外的上游新版照报', async () => {
+    const home = await hubHome();
+    const { repo, L1, L2, P, Q, R } = await seedClosure(home);
+    const docNX = { name: 'Boil water', content: 'Fill the kettle at the sink and switch it on.', outputs: [{ name: 'boiling water', spec: '100C' }] };
+    const docNY = { name: 'Steep', content: 'Steep the leaves a bit longer for a stronger cup.', outputs: [{ name: 'strong tea' }] };
+    const NX = parseDocument(docNX).rootHash;
+    const NY = parseDocument(docNY).rootHash;
+    mock.docs.set(NX, docNX);
+    mock.docs.set(NY, docNY);
+    const rowP = { hash: P, name: 'Pour', upstream: true, source: SRC };
+    mock.plan = new Map([
+      // 闭包外的真上游新版：NX 报（① 路）、NY 报（③ 路）
+      [L1, { children: [{ hash: NX, name: 'Boil water', upstream: true, source: SRC }] }],
+      // 闭包成员 P 在 ①② 路出现、R 在 ③ 路（Q 的 children）出现——都是叶子自己的来路，跳过
+      [L2, { children: [rowP], siblings: [rowP] }],
+      [P, {}],
+      [Q, { children: [{ hash: R, name: 'Warm cup', upstream: true, source: SRC }, { hash: NY, name: 'Steep', upstream: true, source: SRC }] }],
+    ]);
+    mock.checkBodies = [];
+
+    const r = await runIn(repo, home, ['outdated']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    // 输入=叶子全集（Steep、Warm cup 也是叶子）+各叶子声明的父，去重保序——L2 的 origin
+    // 在叶子 Q、R 入队之前处理，两个父按规范形排序插在中间
+    expect(mock.checkBodies).toEqual([[L1, L2, ...canonicalOrigin([P, Q]), R]]);
+    const out = json(r.stdout) as { checked: number; updates: Array<Record<string, unknown>> };
+    expect(out.checked).toBe(5);
+    expect(out.updates).toHaveLength(3); // 闭包成员 P、R 都不进 updates
+    expect(out.updates[0]).toMatchObject({ leaf_hash: L1, direction: 'children', latest_hash: NX, interface_compatible: true });
+    // L2 的三路：P 在 ①children ②siblings 里、R 在 ③Q 的 children 里，都以 upstream=true 出现——全是
+    // L2 的来路（闭包 {P, Q, R}），跳过；闭包外的 NY（Q 的上游新版）照报。NY（Steep）与 Pour 推导集
+    // 不同 → false——排除只看闭包，兼容判定照常
+    expect(out.updates[1]).toMatchObject({ leaf_hash: L2, direction: 'siblings', latest_hash: NY, interface_compatible: false });
+    // Steep 自己作为叶子：R 也在它的闭包里（它声明 origin=[R]），同样从它的 children 里跳过
+    expect(out.updates[2]).toMatchObject({ leaf_hash: Q, direction: 'children', latest_hash: NY, interface_compatible: true });
     mock.plan = new Map();
     mock.docs.clear();
   });
