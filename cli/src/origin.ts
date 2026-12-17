@@ -5,8 +5,12 @@ import { computeNodeHash, saveNode, stableStringify, type PNode } from '@arshdel
  * 按「同名判定、宁可少写不错写」给改了的节点写 `origin: [旧节点哈希]`。
  *
  * 判定（本地路径与 `commit <owner>/<name> --file` 直推路径共用这一个函数）：
- * - 同路径同名且内容哈希不同 → 写；同名不同路径（移动、重排）且旧树里这个名字唯一 → 同样写；
- * - 旧树里同名有多个（双胞胎）又不同路径 → 不写；改名不写（工具不猜）；
+ * - 匹配只认名字：新节点这个名字在旧树里**恰好只有一个**节点才认它（移动、重排都在内）；
+ *   旧树里同名有多个（双胞胎）就一律不写（不管在不在同一路径——路径锚在换位时会说谎）；
+ *   改名（旧树里查无此名）不写，工具不猜；哈希相同（没变）不写；
+ * - **只有接线变了不写**：action 去掉 `inputs[].from` 之后两边哈希相同——from 重挂是工具随
+ *   生产者变化做的机械改挂，不是作者的改写（与「practice 只因子孙变了不写」同款理由；
+ *   写了反而把照它替换的下游引到一条换了接线的「新版」上）；
  * - 复合节点只有自身字段变了才写（op、content、notice、description、license、metadata、loop——
  *   loop 是节点自己的配置，不是子孙）；只因子孙变了（children 哈希级联）不写；
  * - 已带 origin 的节点又改了且 diff 能对上旧节点 → 重写为 [直接父哈希]；
@@ -14,8 +18,9 @@ import { computeNodeHash, saveNode, stableStringify, type PNode } from '@arshdel
  * - 首修订（无 diff 基准）不写——调用方负责传 baseRoot=null。
  *
  * 写入使哈希沿树级联（children pin 参与父哈希），所以自底向上重算：变化的分支换新哈希、
- * 重写父的 children，直到根。persist 给定（本地 commit）时把新节点落盘（内容寻址，旧文件
- * 留作历史）；不给（直推 commit）则纯计算，结果节点集交调用方导出文档。
+ * 重写父的 children 与消费者的 inputs.from（数据流必须跟着改挂，否则悬空），直到根。
+ * persist 给定（本地 commit）时把新节点落盘（内容寻址，旧文件留作历史）；不给（直推
+ * commit）则纯计算，结果节点集交调用方导出文档。
  */
 
 export interface AutoOriginResult {
@@ -39,8 +44,6 @@ export interface AutoOriginOpts {
 }
 
 interface TreeEntry {
-  /** 结构路径（$.0.1 形）——同一路径＝同一结构位置 */
-  path: string;
   name: string;
   hash: string;
   node: PNode;
@@ -48,31 +51,26 @@ interface TreeEntry {
 
 interface TreeIndex {
   order: TreeEntry[];
-  byPath: Map<string, TreeEntry>;
-  /** 名字 → 旧树里同名节点的 entry（双胞胎同名会有多条） */
+  /** 名字 → 旧树里同名节点的 entry（双胞胎同名会有多条——多条就不认） */
   byName: Map<string, TreeEntry[]>;
 }
 
-/** 走一棵树，登记每个节点的结构路径、名字与哈希（悬空 pin 跳过——理论不可达，容忍不炸） */
+/** 走一棵树，登记每个节点的名字与哈希（悬空 pin 跳过——理论不可达，容忍不炸） */
 function indexTree(rootHash: string, nodes: Map<string, PNode>): TreeIndex {
   const order: TreeEntry[] = [];
-  const byPath = new Map<string, TreeEntry>();
   const byName = new Map<string, TreeEntry[]>();
-  const walk = (h: string, path: string): void => {
+  const walk = (h: string): void => {
     const node = nodes.get(h);
     if (node === undefined) return;
-    const entry: TreeEntry = { path, name: node.name, hash: h, node };
+    const entry: TreeEntry = { name: node.name, hash: h, node };
     order.push(entry);
-    byPath.set(path, entry);
     const list = byName.get(node.name) ?? [];
     list.push(entry);
     byName.set(node.name, list);
-    if (node.type === 'practice') {
-      node.children.forEach((c, i) => walk(c.hash, `${path}.${i}`));
-    }
+    if (node.type === 'practice') node.children.forEach((c) => walk(c.hash));
   };
-  walk(rootHash, '$');
-  return { order, byPath, byName };
+  walk(rootHash);
+  return { order, byName };
 }
 
 const normText = (s: string | undefined): string | undefined => {
@@ -99,6 +97,20 @@ function ownFieldsChanged(oldNode: PNode, newNode: PNode): boolean {
   return false;
 }
 
+/** 去掉 `inputs[].from` 的影子节点（接线指针不进这次的身份比较） */
+function stripFroms(n: PNode): PNode {
+  if (n.type !== 'action' || n.inputs === undefined) return n;
+  return { ...n, inputs: n.inputs.map(({ from: _from, ...rest }) => rest) };
+}
+
+/**
+ * 只有接线变了：去掉 `inputs[].from` 后两边哈希相同——除了接线指针什么都没变。
+ * from 重挂是工具随生产者变化做的机械改挂，不是作者的改写，不写 origin。
+ */
+function wiringOnlyChange(oldNode: PNode, newNode: PNode): boolean {
+  return computeNodeHash(stripFroms(oldNode)) === computeNodeHash(stripFroms(newNode));
+}
+
 /**
  * 树 diff + origin 写入的公共入口。两棵树分别来自 baseNodes/newNodes（本地 commit 传同一个
  * 池——新旧修订共存内容寻址池里；直推 commit 各传 parseDocument 的产物）。
@@ -112,19 +124,15 @@ export function autoOrigin(opts: AutoOriginOpts): AutoOriginResult {
   const oldTree = indexTree(baseRoot, baseNodes);
   const newTree = indexTree(newRoot, newNodes);
 
-  // 匹配＋判定（宁可少写不错写）：同路径同名优先，名字在旧树唯一时认移动/重排
+  // 匹配＋判定（宁可少写不错写）：名字在旧树里恰好一个才认（双胞胎一律不写）
   const writes = new Map<string, string>(); // 新节点哈希 → 旧节点哈希（要写的 origin）
   for (const ne of newTree.order) {
-    let old: TreeEntry | undefined;
-    const samePath = oldTree.byPath.get(ne.path);
-    if (samePath !== undefined && samePath.name === ne.name) {
-      old = samePath;
-    } else {
-      const named = oldTree.byName.get(ne.name);
-      if (named !== undefined && named.length === 1) old = named[0];
-    }
-    if (old === undefined || old.hash === ne.hash) continue;
+    const named = oldTree.byName.get(ne.name);
+    if (named === undefined || named.length !== 1) continue;
+    const old = named[0]!;
+    if (old.hash === ne.hash) continue; // 没变
     if (ne.node.type === 'practice' && !ownFieldsChanged(old.node, ne.node)) continue;
+    if (ne.node.type === 'action' && wiringOnlyChange(old.node, ne.node)) continue; // 只重挂了接线
     writes.set(ne.hash, old.hash);
   }
   if (writes.size === 0) {

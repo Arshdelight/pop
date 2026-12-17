@@ -118,8 +118,9 @@ birth · edit · sync (run inside a practice folder unless noted)
                                    result then says "action": "none"; --amend replaces
                                    the head instead; with an <owner>/<name> address it
                                    goes straight to the hub; changed nodes carry origin
-                                   — the POP 3.0.0 lineage of the same-named node they
-                                   were changed from — unless --no-origin)
+                                   — POP 3.0.0 lineage, matched when the name is unique
+                                   in the parent revision; wiring-only changes stay
+                                   anonymous — unless --no-origin)
   practi export <hash> [-o <file>]       write any revision back out as a document
   practi push [--force]            sync to the hub (first push creates the instance there;
                                    --org <org> lands that first push under an organization)
@@ -411,7 +412,7 @@ Retired with the pops registry (2026-10-20): `edit` `list` `remove` `claim` `unc
 
 ### Editing
 
-Editing is replacing: content addressing means a commit produces a **new root hash**. You never call an editor through practi — the working file *is* the document, and `practi commit -m "..."` records it. Changed nodes automatically carry `origin` (POP 3.0.0): the commit diffs the working tree against the parent revision and writes the old node's hash into every same-named node that actually changed (a practice node only when its own fields changed, never for renames or verbatim copies) — `--no-origin` skips it, and a line on stderr says how many nodes got one; the working file is rewritten to match the head. `--amend` replaces the head instead of appending (message-only amend rewords). `practi history` rewrites the local chain freely (reword / squash / drop / reset); pushed chains diverge and need `practi push --force`, which rebuilds the hub side and drops unreachable revisions.
+Editing is replacing: content addressing means a commit produces a **new root hash**. You never call an editor through practi — the working file *is* the document, and `practi commit -m "..."` records it. Changed nodes automatically carry `origin` (POP 3.0.0): the commit diffs the working tree against the parent revision and writes the old node's hash into every changed node whose name is **unique** in that revision and whose change is more than a re-pinned `from` — a `from` re-attached to the new producer is the tool's doing, not a rewrite (a practice node only when its own fields changed; renames, verbatim copies and wiring-only rewrites stay anonymous) — `--no-origin` skips it, and a line on stderr says how many nodes got one (`origin skipped: base document unavailable` on a straight-to-hub commit whose parent document cannot be fetched or parsed); the working file is rewritten to match the head. `--amend` replaces the head instead of appending (message-only amend rewords). `practi history` rewrites the local chain freely (reword / squash / drop / reset); pushed chains diverge and need `practi push --force`, which rebuilds the hub side and drops unreachable revisions.
 
 ### Notes
 

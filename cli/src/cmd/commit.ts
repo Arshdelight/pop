@@ -395,12 +395,14 @@ async function commitRemote(opts: CommitOpts): Promise<number> {
 
     // 自动写 origin（POP 3.0.0，与本地 commit 同一套规则，origin.ts）：diff 基准＝父修订——
     // 追加是支头（--base 已本地核对等于支头），--amend 是被替换 head 的父修订；--force 替换
-    // 整条链（parent=null）不写；纯说明性 amend（文档就是支头）不动内容。基准文档取不到
-    // （旧版 hub、带 {hash} pin 的文档纯导入解析不了）→ 宁可少写，不写 origin，提交照常
+    // 整条链（parent=null）不写；纯说明性 amend（文档就是支头）不动内容。基准文档取不到或
+    // 解析不了（旧版 hub、带 {hash} pin 的文档纯导入解析不了）→ 宁可少写，不写 origin、
+    // stderr 一行说明，提交照常
     if (opts.noOrigin !== true && opts.force !== true) {
       const messageOnly = opts.amend === true && authoredRoot === head;
       const baseHash = opts.amend === true ? (messageOnly ? null : headRev?.parent_hash ?? null) : head;
       if (baseHash !== null && baseHash !== authoredRoot) {
+        const skipOrigin = (): void => console.error('origin skipped: base document unavailable');
         try {
           const baseDoc = await fetchDirectRevision(dataDir, remote, owner, name, parsed.seq, baseHash);
           const baseParsed = tryParseDoc(baseDoc.document);
@@ -412,9 +414,11 @@ async function commitRemote(opts: CommitOpts): Promise<number> {
               document = exportSubtree(res.nodes.get(res.root)!, res.nodes);
               console.error(`origin written to ${res.written} node(s)`);
             }
+          } else {
+            skipOrigin();
           }
         } catch {
-          // 基准读取/解析失败：不写 origin（宁可少写不错写），提交照常
+          skipOrigin();
         }
       }
     }

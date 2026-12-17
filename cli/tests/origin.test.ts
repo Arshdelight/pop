@@ -51,30 +51,47 @@ function childHashOf(repo: string, root: string, i: number): string {
 }
 
 describe('commit 自动写 origin：同名判定（本地路径）', () => {
-  it('同路径同名内容变了 → 写 origin=[旧哈希]；接线消费方（from 重挂到新哈希）也算改写', async () => {
+  it('改一步生产者 → 生产者写 origin=[旧哈希]；只重挂 from 的消费方豁免（不算改写）', async () => {
     const home = tempDataDir();
     const { repo } = await seedTea(home);
     const v1 = chainOf(repo).commits[0]!.root;
     const oldBoil = childHashOf(repo, v1, 0);
-    const oldPour = childHashOf(repo, v1, 1);
 
     editWorking(repo, (doc) => {
       (doc.children as Record<string, unknown>[])[0]!['content'] = 'Fill the kettle halfway and switch it on.';
     });
     const r = await runIn(repo, home, ['commit', '-m', 'half fill']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    // Boil water 本体 + Pour（from 换挂到新 Boil 的哈希——from 参与身份）= 2 个节点
-    expect(r.stderr).toContain('origin written to 2 node(s)');
+    // 只有 Boil water 本体；Pour 的 from 被工具重挂到新 Boil（机械改挂，不算作者的改写）
+    expect(r.stderr).toContain('origin written to 1 node(s)');
     const out = json(r.stdout) as { action: string; root_hash: string };
     expect(out.action).toBe('commit');
 
     // 工作文件已回写成含 origin 的最终树（head 一致，不脏）
     const fileDoc = JSON.parse(fs.readFileSync(workingFile(repo), 'utf8')) as { children: Array<{ origin?: string[] }> };
     expect(fileDoc.children[0]!.origin).toEqual([oldBoil]);
-    expect(fileDoc.children[1]!.origin).toEqual([oldPour]);
+    expect(fileDoc.children[1]!.origin).toBeUndefined(); // 只有接线变了 → 不写
     // 池里的新节点文件也带 origin（内容寻址落盘）
     const nodes = poolNodes(repo);
     expect(nodes.get(out.root_hash)).toBeDefined();
+  });
+
+  it('消费方自己的文字也改了 → 照写（生产者与消费方各写各的来路）', async () => {
+    const home = tempDataDir();
+    const { repo } = await seedTea(home);
+    const v1 = chainOf(repo).commits[0]!.root;
+    editWorking(repo, (doc) => {
+      const children = doc.children as Record<string, unknown>[];
+      children[0]!['content'] = 'Fill the kettle to the halfway mark.';
+      children[1]!['content'] = 'Pour down the inner wall into a warmed cup.';
+    });
+    const r = await runIn(repo, home, ['commit', '-m', 'rewrite both']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(r.stderr).toContain('origin written to 2 node(s)');
+    const v2 = (json(r.stdout) as { root_hash: string }).root_hash;
+    const rootNode = poolNodes(repo).get(v2)! as { children: { hash: string }[] };
+    expect((poolNodes(repo).get(rootNode.children[0]!.hash)! as { origin?: string[] }).origin).toEqual([childHashOf(repo, v1, 0)]);
+    expect((poolNodes(repo).get(rootNode.children[1]!.hash)! as { origin?: string[] }).origin).toEqual([childHashOf(repo, v1, 1)]);
   });
 
   it('改名不写、移动+改写写：v2=[Beta*、Alpha] 只给 Beta 写', async () => {
@@ -99,7 +116,34 @@ describe('commit 自动写 origin：同名判定（本地路径）', () => {
     expect(fileDoc.children[1]!.origin).toBeUndefined(); // 只移动、内容没变 → 不写
   });
 
-  it('双胞胎同名又不同路径 → 不写（宁可少写）', async () => {
+  it('双胞胎同名一律不写：其一原地改写也不写（名字在旧树里不唯一）', async () => {
+    const home = tempDataDir();
+    await init(home);
+    const parent = tempDataDir();
+    const doc = {
+      name: 'Twins',
+      children: [
+        { name: 'Step', content: 'first twin body'.repeat(4), outputs: [{ name: 'a' }] },
+        { name: 'Step', content: 'second twin body'.repeat(4), outputs: [{ name: 'b' }] },
+      ],
+    };
+    const file = writeDoc(parent, 'seed.json', doc);
+    await runIn(parent, home, ['new', 'twins', '--base', file]);
+    const repo = path.join(parent, 'twins');
+
+    // 同路径同名（旧 $.0 也是 "Step"），但旧树里这个名字有两个——不认，宁可少写
+    editWorking(repo, (d) => {
+      (d.children as Record<string, unknown>[])[0]!['content'] = 'rewritten twin body'.repeat(4);
+    });
+    const r = await runIn(repo, home, ['commit', '-m', 'twin rewrite in place']);
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.stderr).not.toContain('origin written');
+    const out = json(r.stdout) as { root_hash: string };
+    const rewritten = poolNodes(repo).get(out.root_hash)! as { children: { hash: string }[] };
+    expect((poolNodes(repo).get(rewritten.children[0]!.hash)! as { origin?: string[] }).origin).toBeUndefined();
+  });
+
+  it('双胞胎同名一律不写：换位＋其一改写也不写（路径锚在换位时会说谎）', async () => {
     const home = tempDataDir();
     await init(home);
     const parent = tempDataDir();
@@ -115,14 +159,14 @@ describe('commit 自动写 origin：同名判定（本地路径）', () => {
     await runIn(parent, home, ['new', 'twins', '--base', file]);
     const repo = path.join(parent, 'twins');
 
-    // [Step(twin B 改写), Alpha]：改写的 Step 落在旧树 Alpha 的路径上（名字对不上路径），
-    // 旧树里 "Step" 有两个 → 不写；Alpha 原样移动也不写
+    // [Step(twin B 改写), Alpha]：改写的 Step 落在旧树 Alpha 的路径上，旧树里 "Step" 有两个 → 不写；
+    // Alpha 原样移动也不写
     editWorking(repo, (d) => {
       const children = d.children as Record<string, unknown>[];
       d.children = [children[2], children[0]];
       (d.children as Record<string, unknown>[])[0]!['content'] = 'rewritten twin body'.repeat(4);
     });
-    const r = await runIn(repo, home, ['commit', '-m', 'twin rewrite']);
+    const r = await runIn(repo, home, ['commit', '-m', 'twin rewrite moved']);
     expect(r.code, r.stderr).toBe(0);
     expect(r.stderr).not.toContain('origin written');
     const out = json(r.stdout) as { root_hash: string };
@@ -278,7 +322,7 @@ describe('commit 自动写 origin：同名判定（本地路径）', () => {
     });
     const r3 = await runIn(repo, home, ['commit', '--amend', '-m', 'amended content']);
     expect(r3.code, r3.stderr).toBe(0);
-    expect(r3.stderr).toContain('origin written to 2 node(s)');
+    expect(r3.stderr).toContain('origin written to 1 node(s)');
     const v2b = (json(r3.stdout) as { root_hash: string }).root_hash;
     expect(v2b).not.toBe(v2);
     expect((poolNodes(repo).get(childHashOf(repo, v2b, 0))! as { origin?: string[] }).origin).toEqual([
@@ -380,6 +424,10 @@ beforeAll(async () => {
         return;
       }
       if (req.method === 'GET' && p.startsWith('/api/v1/instances/liz/direct-proj/revisions/') && directHead !== null) {
+        if (directBaseBroken) {
+          respond(res, 404, { error: 'not found', code: 'E_NOT_FOUND' });
+          return;
+        }
         respond(res, 200, { root_hash: directHead, document: directDoc, status: 'PRIVATE' });
         return;
       }
@@ -436,6 +484,7 @@ afterAll(() => {
 
 let directHead: string | null = null;
 let directDoc: unknown = null;
+let directBaseBroken = false;
 let pushHubHead: string | null = null;
 
 describe('commit 自动写 origin：直推路径（mock hub）', () => {
@@ -469,6 +518,38 @@ describe('commit 自动写 origin：直推路径（mock hub）', () => {
     directDoc = null;
   });
 
+  it('基准文档取不到 → stderr 一行 origin skipped，提交照常、不带 origin', async () => {
+    const home = await hubHome();
+    const base = {
+      name: 'Direct proj',
+      description: 'edited straight on the hub',
+      children: [{ name: 'Install', content: 'Run the installer and wait for it to finish.'.repeat(2), outputs: [{ name: 'installed' }] }],
+    };
+    directHead = parseDocument(base).rootHash;
+    directDoc = base;
+    directBaseBroken = true; // 基准读取 404（旧版 hub / 权限收窄的情形）
+    postedDocuments = [];
+
+    const dir = tempDataDir();
+    const next = {
+      name: 'Direct proj',
+      description: 'edited straight on the hub',
+      children: [{ name: 'Install', content: 'Run the installer with the silent flag.'.repeat(2), outputs: [{ name: 'installed' }] }],
+    };
+    const file = writeDoc(dir, 'next.json', next);
+
+    const r = await pop(home, ['commit', 'liz/direct-proj', '--file', file, '-m', 'no lineage this time']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(r.stderr).toContain('origin skipped: base document unavailable');
+    expect(r.stderr).not.toContain('origin written');
+    expect(postedDocuments).toHaveLength(1);
+    const sent = postedDocuments[0]! as { children: Array<{ origin?: string[] }> };
+    expect(sent.children[0]!.origin).toBeUndefined();
+    directBaseBroken = false;
+    directHead = null;
+    directDoc = null;
+  });
+
   it('push：本地 head 带 origin、hub 回 E_SCHEMA（消息带 origin）→ hint 给两条路（含最低版本）', async () => {
     const home = await hubHome();
     await init(home);
@@ -485,7 +566,7 @@ describe('commit 自动写 origin：直推路径（mock hub）', () => {
     });
     const c = await runIn(repo, home, ['commit', '-m', 'v2 with origin']);
     expect(c.code, c.stderr).toBe(0);
-    expect(c.stderr).toContain('origin written to 2 node(s)');
+    expect(c.stderr).toContain('origin written to 1 node(s)');
 
     rejectNextPost = { status: 400, body: { code: 'E_SCHEMA', message: 'node: unknown field "origin" (allowed: type, name, …)' } };
     const r = await runIn(repo, home, ['push']);
