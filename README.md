@@ -6,7 +6,7 @@ A protocol that defines practice knowledge — "how to do a thing" — as open d
 
 **Skill-compatible**: every POP document reads as a skill — an action is an atomic skill, a practice is a compositional skill (a skill that composes skills). A skill maps losslessly **into** a document (`name`/`description`/body → `name`/`description`/`content`, files → `attachments`), gaining verifiable identity, linking, and composition in exchange. The reverse direction is a **projection**: a document's flow wiring and op composition have no skill-side serialization — reading a document as a skill is a view of it, not a lossless encoding. The mapping defines identity, it is not an import channel: tools replay exports only — foreign skills enter POP by authoring.
 
-**The protocol: [`pop-spec.md`](pop-spec.md)** — the sole normative definition, version 2.2.0. The spec covers only the protocol; everything else lives here.
+**The protocol: [`pop-spec.md`](pop-spec.md)** — the sole normative definition, version 3.0.0. The spec covers only the protocol; everything else lives here.
 
 ## POP at a glance
 
