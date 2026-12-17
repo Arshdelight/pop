@@ -93,6 +93,8 @@ function node(name: string, extra: Row = {}): Row {
     description: null,
     review_result: 'APPROVED',
     ref_count: 1,
+    author_ref_count: 1,
+    origin_count: 0,
     created_at: '2026-12-12T10:00:00.000Z',
     root_hash: 'sha256:' + 'f'.repeat(64),
     source: { owner: 'alice', name: 'build-pc', ref: 'alice/build-pc', published_at: '2026-12-12T09:00:00.000Z' },
@@ -647,7 +649,7 @@ describe('practi search --remote --node：节点检索', () => {
     expect(parsed.public_total).toBe(0);
     const rows = parsed.node_results as Record<string, unknown>[];
     expect(rows.map((x) => x.name)).toEqual(['安装 CPU', '清洁 CPU 风扇']); // 顺序照 mock 返回，客户端不重排
-    expect(Object.keys(rows[0]!)).toEqual(['node_hash', 'type', 'name', 'description', 'review_result', 'ref_count', 'root_hash', 'source', 'created']);
+    expect(Object.keys(rows[0]!)).toEqual(['node_hash', 'type', 'name', 'description', 'review_result', 'ref_count', 'author_ref_count', 'origin_count', 'root_hash', 'source', 'created']);
     expect(Object.keys(rows[0]!.source as Record<string, unknown>)).toEqual(['owner', 'name', 'ref', 'published_at']);
     expect(rows[0]).toMatchObject({
       node_hash: `sha256:${'1'.repeat(64)}`,
@@ -655,6 +657,8 @@ describe('practi search --remote --node：节点检索', () => {
       description: null,
       review_result: 'APPROVED',
       ref_count: 1,
+      author_ref_count: 1,
+      origin_count: 0,
       root_hash: `sha256:${'f'.repeat(64)}`,
       source: { owner: 'alice', name: 'build-pc', ref: 'alice/build-pc', published_at: '2026-12-12T09:00:00.000Z' },
       created: '2026-12-12T10:00:00.000Z',

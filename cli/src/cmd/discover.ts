@@ -250,6 +250,8 @@ function nodeRow(r: RemoteNode): Record<string, unknown> {
     description: r.description,
     review_result: r.reviewResult,
     ref_count: r.refCount,
+    author_ref_count: r.authorRefCount,
+    origin_count: r.originCount,
     root_hash: r.rootHash,
     source:
       r.source === null
