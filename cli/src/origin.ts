@@ -1,8 +1,8 @@
-import { computeNodeHash, saveNode, stableStringify, type PNode } from '@arshdelight/pop-sdk';
+import { canonicalOrigin, computeNodeHash, saveNode, stableStringify, type PNode } from '@arshdelight/pop-sdk';
 
 /**
  * commit 自动写 origin（POP 3.0.0 §2.1，2026-12-18 定案档 §3）：对本修订与父修订做树 diff，
- * 按「同名判定、宁可少写不错写」给改了的节点写 `origin: [旧节点哈希]`。
+ * 按「同名判定、宁可少写不错写」给改了的节点写来路（旧节点哈希＋它自己声明的来路闭包）。
  *
  * 判定（本地路径与 `commit <owner>/<name> --file` 直推路径共用这一个函数）：
  * - 匹配只认名字：新节点这个名字在旧树里**恰好只有一个**节点才认它（移动、重排都在内）；
@@ -13,7 +13,11 @@ import { computeNodeHash, saveNode, stableStringify, type PNode } from '@arshdel
  *   写了反而把照它替换的下游引到一条换了接线的「新版」上）；
  * - 复合节点只有自身字段变了才写（op、content、notice、description、license、metadata、loop——
  *   loop 是节点自己的配置，不是子孙）；只因子孙变了（children 哈希级联）不写；
- * - 已带 origin 的节点又改了且 diff 能对上旧节点 → 重写为 [直接父哈希]；
+ * - 要写时来路累积（2026-12-18 实施期裁决 §23）：新 origin＝[旧节点哈希，…旧节点自己声明的
+ *   来路闭包]。只写直接父的话，作者本地连改几步再推（M→N1→N2→N3）推上去的只有最后一版，
+ *   它的直接父 N2 在 hub 上不存在，与原始上游 M 的连接就永久断开（practi outdated 对这条
+ *   最常见路径失效）；闭包沿本地节点集递归展开，查不到节点的外部来路只收哈希本身
+ *   （上限 32 跳、带环防护，去重按码点排序，见 originClosure）；
  *   对不上任何旧节点（作者手写的外部来路）→ 原样保留；
  * - 首修订（无 diff 基准）不写——调用方负责传 baseRoot=null。
  *
@@ -111,6 +115,41 @@ function wiringOnlyChange(oldNode: PNode, newNode: PNode): boolean {
   return computeNodeHash(stripFroms(oldNode)) === computeNodeHash(stripFroms(newNode));
 }
 
+/** 来路闭包的展开上限（跳数）：手写的来路可能很长或成环，封顶保证有界 */
+const ORIGIN_CLOSURE_MAX_HOPS = 32;
+
+/**
+ * 来路的传递闭包（§2.1 来路累积、§3.2 集合语义）：从起点哈希出发收下每个哈希；在 lookup
+ * 里查得到节点时把它自己声明的 origin 也展开，递归；查不到节点（外部来路、别的实践里的
+ * 节点）只收那个哈希本身。BFS＋已入队集合防环（手写数据可能成环），深度封顶 32 跳；
+ * 结果去重、按码点排序（canonicalOrigin，与哈希层的 origin 规范形一致）。
+ * autoOrigin 的来路累积与 outdated 的「自己的来路不算上游更新」共用这一个展开。
+ */
+export function originClosure(starts: readonly string[], lookup: (hash: string) => PNode | undefined): string[] {
+  const found = new Set<string>();
+  const queued = new Set<string>();
+  const queue: Array<{ hash: string; depth: number }> = [];
+  for (const hash of starts) {
+    if (queued.has(hash)) continue;
+    queued.add(hash);
+    queue.push({ hash, depth: 0 });
+  }
+  for (let i = 0; i < queue.length; i++) {
+    const { hash, depth } = queue[i]!;
+    found.add(hash);
+    if (depth >= ORIGIN_CLOSURE_MAX_HOPS) continue; // 第 32 跳的哈希照收，不再往下展开
+    const node = lookup(hash);
+    if (node === undefined) continue;
+    for (const h of node.origin ?? []) {
+      if (!queued.has(h)) {
+        queued.add(h);
+        queue.push({ hash: h, depth: depth + 1 });
+      }
+    }
+  }
+  return canonicalOrigin([...found]);
+}
+
 /**
  * 树 diff + origin 写入的公共入口。两棵树分别来自 baseNodes/newNodes（本地 commit 传同一个
  * 池——新旧修订共存内容寻址池里；直推 commit 各传 parseDocument 的产物）。
@@ -124,8 +163,11 @@ export function autoOrigin(opts: AutoOriginOpts): AutoOriginResult {
   const oldTree = indexTree(baseRoot, baseNodes);
   const newTree = indexTree(newRoot, newNodes);
 
-  // 匹配＋判定（宁可少写不错写）：名字在旧树里恰好一个才认（双胞胎一律不写）
-  const writes = new Map<string, string>(); // 新节点哈希 → 旧节点哈希（要写的 origin）
+  // 匹配＋判定（宁可少写不错写）：名字在旧树里恰好一个才认（双胞胎一律不写）。
+  // 要写的 origin 在判定时一并算好（来路累积）：旧节点哈希＋它声明的来路闭包。闭包展开查
+  // baseNodes 再查 newNodes（本地 commit 两者是同一个池；直推各是基准/工作文档的节点集）
+  const lookup = (h: string): PNode | undefined => baseNodes.get(h) ?? newNodes.get(h);
+  const writes = new Map<string, string[]>(); // 新节点哈希 → 要写的 origin（规范形）
   for (const ne of newTree.order) {
     const named = oldTree.byName.get(ne.name);
     if (named === undefined || named.length !== 1) continue;
@@ -133,7 +175,7 @@ export function autoOrigin(opts: AutoOriginOpts): AutoOriginResult {
     if (old.hash === ne.hash) continue; // 没变
     if (ne.node.type === 'practice' && !ownFieldsChanged(old.node, ne.node)) continue;
     if (ne.node.type === 'action' && wiringOnlyChange(old.node, ne.node)) continue; // 只重挂了接线
-    writes.set(ne.hash, old.hash);
+    writes.set(ne.hash, canonicalOrigin([old.hash, ...originClosure(old.node.origin ?? [], lookup)]));
   }
   if (writes.size === 0) {
     return { root: newRoot, written: 0, nodes: newNodes };
@@ -159,7 +201,7 @@ export function autoOrigin(opts: AutoOriginOpts): AutoOriginResult {
       if (inputs.some((inp, i) => inp.from !== original.inputs![i]!.from)) node = { ...original, inputs };
     }
     const origin = writes.get(h);
-    if (origin !== undefined) node = { ...node, origin: [origin] };
+    if (origin !== undefined) node = { ...node, origin };
     const fh = computeNodeHash(node);
     if (persist !== undefined && fh !== h) saveNode(persist, node);
     finalHash.set(h, fh);

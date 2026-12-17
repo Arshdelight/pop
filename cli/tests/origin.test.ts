@@ -2,13 +2,15 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { loadWorkspace, parseDocument } from '@arshdelight/pop-sdk';
+import { canonicalOrigin, loadWorkspace, parseDocument, type PNode } from '@arshdelight/pop-sdk';
 import { chainOf, freePort, init, json, pop, runIn, tempDataDir, useHubUrl, restoreHubUrl, writeDoc, workingFile } from './helpers.js';
+import { originClosure } from '../src/origin.js';
 
 /**
  * commit 自动写 origin（POP 3.0.0 §2.1，2026-12-18 定案档 §3）：同名判定宁可少写不错写。
  * 覆盖：同路径同名／同名移动／双胞胎同名不写／改名不写／复合自身变／复合因子孙变不写／
- * 首修订不写／已带 origin 重写为直接父／手写外部来路保留／--no-origin／--amend／幂等 none；
+ * 首修订不写／来路累积（旧哈希＋旧节点自己声明的来路闭包）／手写外部来路保留／
+ * --no-origin／--amend／幂等 none；originClosure 的环防护与跳数上限；
  * 直推路径（commit <owner>/<name> --file，mock hub）；push 的 E_SCHEMA+origin 专项 hint。
  */
 
@@ -248,7 +250,7 @@ describe('commit 自动写 origin：同名判定（本地路径）', () => {
     expect((poolNodes(repo).get(out.root_hash)! as { origin?: string[] }).origin).toBeUndefined();
   });
 
-  it('已带 origin 的节点又改了 → 重写为 [直接父哈希]；新节点手写的外部来路原样保留', async () => {
+  it('来路累积：改写时写 [旧哈希＋旧节点自己的来路]（旧节点无来路 → 即 [旧哈希]）；新节点手写的外部来路原样保留', async () => {
     const home = tempDataDir();
     const { repo } = await seedTea(home);
     const v1 = chainOf(repo).commits[0]!.root;
@@ -282,6 +284,62 @@ describe('commit 自动写 origin：同名判定（本地路径）', () => {
     const v3Root = poolNodes(repo).get(v3)! as { children: { hash: string }[] };
     const added = poolNodes(repo).get(v3Root.children[2]!.hash)! as { origin?: string[] };
     expect(added.origin).toEqual([external]); // 对不上旧节点 → 原样保留
+  });
+
+  it('来路累积：M→N1→N2→N3 连改三次，origin 依次 [M]、[N1,M]、[N2,N1,M]（排序后）', async () => {
+    const home = tempDataDir();
+    const { repo } = await seedTea(home);
+    const v1 = chainOf(repo).commits[0]!.root;
+    const lineage = [childHashOf(repo, v1, 0)]; // M、N1、N2——中间各版；hub 上没有它们也能追到 M
+    const contents = [
+      'Fill the kettle to the halfway line.',
+      'Fill the kettle to the two-cup line.',
+      'Fill the kettle to the four-cup line.',
+    ];
+    for (let i = 0; i < contents.length; i++) {
+      editWorking(repo, (doc) => {
+        (doc.children as Record<string, unknown>[])[0]!['content'] = contents[i]!;
+      });
+      const r = await runIn(repo, home, ['commit', '-m', `rewrite ${i + 1}`]);
+      expect(r.code, r.stderr).toBe(0);
+      expect(r.stderr).toContain('origin written to 1 node(s)');
+      const root = (json(r.stdout) as { root_hash: string }).root_hash;
+      const leaf = childHashOf(repo, root, 0);
+      // 第 i 版的直接父＋父声明来路闭包 = 到上一版为止的整条链
+      expect((poolNodes(repo).get(leaf)! as { origin?: string[] }).origin).toEqual(canonicalOrigin(lineage));
+      lineage.push(leaf);
+    }
+  });
+
+  it('来路累积：旧节点的来路指向本地没有的节点 → 只收那个哈希、不展开（外部来路）', async () => {
+    const home = tempDataDir();
+    await init(home);
+    const parent = tempDataDir();
+    const external = `sha256:${'cd'.repeat(32)}`;
+    const doc = {
+      name: 'Make tea',
+      description: 'From kettle to cup',
+      children: [
+        { name: 'Boil water', content: 'Fill the kettle and switch it on.', origin: [external], outputs: [{ name: 'boiling water', spec: '100C' }] },
+        { name: 'Pour', description: 'Fill the cup.', content: 'Pour along the wall.', inputs: [{ name: 'boiling water', from: '@Boil water' }], outputs: [{ name: 'cup of tea' }] },
+      ],
+    };
+    const file = writeDoc(parent, 'seed.json', doc);
+    await runIn(parent, home, ['new', 'tea-ext', '--base', file]);
+    const repo = path.join(parent, 'tea-ext');
+    const v1 = chainOf(repo).commits[0]!.root;
+    const oldLeaf = childHashOf(repo, v1, 0); // 它声明 origin=[external]，external 在本地池里没有节点
+
+    editWorking(repo, (d) => {
+      (d.children as Record<string, unknown>[])[0]!['content'] = 'Fill the kettle from the filter.';
+    });
+    const r = await runIn(repo, home, ['commit', '-m', 'rewrite again']);
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.stderr).toContain('origin written to 1 node(s)');
+    const root = (json(r.stdout) as { root_hash: string }).root_hash;
+    expect((poolNodes(repo).get(childHashOf(repo, root, 0))! as { origin?: string[] }).origin).toEqual(
+      canonicalOrigin([oldLeaf, external]),
+    );
   });
 
   it('--no-origin：diff 对得上也不写', async () => {
@@ -345,6 +403,35 @@ describe('commit 自动写 origin：同名判定（本地路径）', () => {
     const out = json(r2.stdout) as { action: string; root_hash: string };
     expect(out.action).toBe('none');
     expect(out.root_hash).toBe(v2);
+  });
+});
+
+describe('originClosure：来路闭包展开（autoOrigin 与 outdated 共用）', () => {
+  const mk = (name: string, origin?: string[]): PNode => ({
+    type: 'action',
+    name,
+    content: `${name} step body`,
+    ...(origin !== undefined ? { origin } : {}),
+  });
+
+  it('环形来路不死循环：A↔B 互指，结果有界且收齐 A、B 与外部来路', () => {
+    const A = `sha256:${'11'.repeat(32)}`;
+    const B = `sha256:${'22'.repeat(32)}`;
+    const ext = `sha256:${'33'.repeat(32)}`;
+    const nodes = new Map<string, PNode>([
+      [A, mk('A', [B])],
+      [B, mk('B', [A, ext])], // A 的 origin 含 B、B 的 origin 含 A
+    ]);
+    expect(originClosure([A], (h) => nodes.get(h))).toEqual(canonicalOrigin([A, B, ext]));
+  });
+
+  it('上限 32 跳：第 32 跳的哈希照收、更深的不再展开', () => {
+    const h = (i: number): string => `sha256:${i.toString(16).padStart(64, '0')}`;
+    const nodes = new Map<string, PNode>();
+    for (let i = 0; i < 40; i++) nodes.set(h(i), mk(`n${i}`, [h(i + 1)])); // h0 → h1 → … → h39
+    expect(originClosure([h(0)], (x) => nodes.get(x))).toEqual(
+      canonicalOrigin(Array.from({ length: 33 }, (_, i) => h(i))), // h0..h32
+    );
   });
 });
 
