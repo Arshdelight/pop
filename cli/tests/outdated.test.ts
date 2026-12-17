@@ -8,8 +8,9 @@ import { chainOf, freePort, init, json, pop, runIn, tempDataDir, useHubUrl, rest
 /**
  * practi outdated（POP 3.0.0 上游更新发现，3 号规格 §5.3 的客户端）：对着假 hub 打桩
  * POST /api/v1/pop/lineage/check 与 GET /api/v1/pop/<hash>。覆盖：分批（>50）、direction
- * 由所在数组映射、只取 upstream=true、父哈希不产 updates、interface_compatible 三态、
- * E_HUB_UNSUPPORTED（旧 hub 404）、无更新、哈希形与地址形、--choose 的前缀展开与坏选择。
+ * 由所在数组映射、只取 upstream=true、三路收集（自 children／siblings＋声明父 children
+ * 去掉叶子自身，未公开改写叶子靠父路报出）与按 latest_hash 去重、interface_compatible
+ * 三态、E_HUB_UNSUPPORTED（旧 hub 404）、无更新、哈希形与地址形、--choose 的前缀展开与坏选择。
  */
 
 const ME = { username: 'tester' };
@@ -179,7 +180,7 @@ async function seedLocal(home: string): Promise<{ repo: string; leaves: { hash: 
 const SRC = { owner: 'upstream', name: 'tea', ref: 'upstream/tea', owner_kind: 'profile' };
 
 describe('practi outdated：检测输入与 updates 产出', () => {
-  it('叶子+父哈希发出（checked）、direction 按数组映射、只取 upstream=true、父哈希不产 updates、三态按推导集现算', async () => {
+  it('叶子+父哈希发出（checked）、direction 按数组映射、只取 upstream=true、三态按推导集现算', async () => {
     const home = await hubHome();
     const { repo, leaves, parents } = await seedLocal(home);
     const [L1, L2] = leaves;
@@ -195,7 +196,7 @@ describe('practi outdated：检测输入与 updates 产出', () => {
     mock.plan = new Map([
       [L1!.hash, { children: [{ hash: N1, name: 'Boil water', upstream: true, source: SRC }, { hash: N1, name: 'Boil water', upstream: false, source: SRC }], children_has_more: true }],
       [L2!.hash, { siblings: [{ hash: N3, name: 'Pour', upstream: true, source: SRC }] }],
-      [P, { children: [{ hash: N1, name: 'Boil water', upstream: true, source: SRC }] }],
+      [P, { children: [{ hash: N1, name: 'Boil water', upstream: false, source: SRC }] }],
     ]);
     mock.checkBodies = [];
 
@@ -214,7 +215,7 @@ describe('practi outdated：检测输入与 updates 产出', () => {
     expect(out.action).toBe('outdated');
     expect(out.checked).toBe(3);
     expect(out.has_more).toBe(true);
-    expect(out.updates).toHaveLength(2); // upstream=false 的行与父哈希 P 的行都不产 updates
+    expect(out.updates).toHaveLength(2); // upstream=false 的行（自身 children 与父 P 的 children 两路）都不产 updates
     expect(out.updates[0]).toMatchObject({
       leaf_hash: L1!.hash,
       leaf_name: 'Boil water',
@@ -332,6 +333,94 @@ describe('practi outdated：检测输入与 updates 产出', () => {
     expect(out.practice).toBe('upstream/tea');
     expect(mock.checkBodies).toEqual([[leaf]]);
     addrHead = null;
+    mock.docs.clear();
+  });
+});
+
+describe('practi outdated：未公开改写叶子由父路补 updates 与 latest_hash 去重', () => {
+  it('未公开的改写叶子：N 回空形状，父 P 的 children 里 upstream=true 行补进 updates（direction=siblings）', async () => {
+    const home = await hubHome();
+    const { repo, leaves, parents } = await seedLocal(home);
+    const L2 = leaves[1]!;
+    const P = parents[0]!;
+    const docN3 = { name: 'Pour', content: 'Pour down the side into a warm cup.', inputs: [{ name: 'boiling water' }], outputs: [{ name: 'cup of tea' }] };
+    const docN4 = { name: 'Pour', content: 'Pour along the wall into a warm cup.', inputs: [{ name: 'boiling water' }], outputs: [{ name: 'cup of tea', spec: '85C' }] };
+    const N3 = parseDocument(docN3).rootHash;
+    const N4 = parseDocument(docN4).rootHash;
+    mock.docs.set(N3, docN3);
+    mock.plan = new Map([
+      [L2.hash, {}], // N 未公开：hub 对它回空形状（与「没有更新」不可区分）
+      [P, { children: [{ hash: N3, name: 'Pour', upstream: true, source: SRC }, { hash: N4, name: 'Pour', upstream: false, source: SRC }], children_has_more: true }],
+    ]);
+    mock.checkBodies = [];
+
+    const r = await runIn(repo, home, ['outdated']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(mock.checkBodies).toEqual([[leaves[0]!.hash, L2.hash, P]]);
+    const out = json(r.stdout) as { checked: number; has_more: boolean; updates: Array<Record<string, unknown>> };
+    expect(out.checked).toBe(3);
+    expect(out.has_more).toBe(true); // 父结果的 has_more 照算（口径不变）
+    expect(out.updates).toHaveLength(1); // 父路 upstream=false 的 N4 不进 updates
+    expect(out.updates[0]).toMatchObject({
+      leaf_hash: L2.hash,
+      leaf_name: 'Pour',
+      direction: 'siblings',
+      latest_hash: N3,
+      latest_name: 'Pour',
+      source: SRC,
+      interface_compatible: true, // 旧叶子取自本地文档，与 N 是否公开无关
+    });
+    mock.plan = new Map();
+    mock.docs.clear();
+  });
+
+  it('已公开叶子：父 P 的 children 与自己的 children/siblings 重合时同一 latest_hash 只报一次，direction 以自己的数组为准', async () => {
+    const home = await hubHome();
+    const { repo, leaves, parents } = await seedLocal(home);
+    const L2 = leaves[1]!;
+    const P = parents[0]!;
+    const docNX = { name: 'Pour', content: 'Pour slowly along the wall.', inputs: [{ name: 'boiling water' }], outputs: [{ name: 'cup of tea' }] };
+    const docNY = { name: 'Pour', content: 'Pour along the wall into a preheated cup.', inputs: [{ name: 'boiling water' }], outputs: [{ name: 'cup of tea', spec: '85C' }] };
+    const NX = parseDocument(docNX).rootHash;
+    const NY = parseDocument(docNY).rootHash;
+    mock.docs.set(NX, docNX);
+    mock.docs.set(NY, docNY);
+    mock.plan = new Map([
+      // N 已公开：自己的 children／siblings 有答；父 P 的 children 与之重合（NX、NY 都在）
+      [L2.hash, { children: [{ hash: NX, name: 'Pour', upstream: true, source: SRC }], siblings: [{ hash: NY, name: 'Pour', upstream: true, source: SRC }, { hash: `sha256:${'ee'.repeat(32)}`, name: 'Pour', upstream: false, source: SRC }] }],
+      [P, { children: [{ hash: NX, name: 'Pour', upstream: true, source: SRC }, { hash: NY, name: 'Pour', upstream: true, source: SRC }] }],
+    ]);
+
+    const r = await runIn(repo, home, ['outdated']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    const out = json(r.stdout) as { updates: Array<Record<string, unknown>> };
+    expect(out.updates).toHaveLength(2); // NX 三路重合只报一次；自 siblings 路 upstream=false 的行不进 updates
+    expect(out.updates[0]).toMatchObject({ leaf_hash: L2.hash, direction: 'children', latest_hash: NX, interface_compatible: true }); // NX 也在父的 children 里，direction 仍以自己的数组为准（①优先于③）
+    expect(out.updates[1]).toMatchObject({ leaf_hash: L2.hash, direction: 'siblings', latest_hash: NY, interface_compatible: false });
+    mock.plan = new Map();
+    mock.docs.clear();
+  });
+
+  it('父 P 的 children 里出现 N 自身：不进 N 自己的 updates', async () => {
+    const home = await hubHome();
+    const { repo, leaves, parents } = await seedLocal(home);
+    const L2 = leaves[1]!;
+    const P = parents[0]!;
+    const docN3 = { name: 'Pour', content: 'Pour down the side.', inputs: [{ name: 'boiling water' }], outputs: [{ name: 'cup of tea' }] };
+    const N3 = parseDocument(docN3).rootHash;
+    mock.docs.set(N3, docN3);
+    mock.plan = new Map([
+      [L2.hash, {}],
+      // N 自身那行故意给 upstream=true：去掉发生在 upstream 筛选之前、与值无关，这样才验得出
+      [P, { children: [{ hash: L2.hash, name: 'Pour', upstream: true, source: SRC }, { hash: N3, name: 'Pour', upstream: true, source: SRC }] }],
+    ]);
+
+    const r = await runIn(repo, home, ['outdated']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    const out = json(r.stdout) as { updates: Array<Record<string, unknown>> };
+    expect(out.updates).toHaveLength(1);
+    expect(out.updates[0]).toMatchObject({ leaf_hash: L2.hash, direction: 'siblings', latest_hash: N3 });
+    mock.plan = new Map();
     mock.docs.clear();
   });
 });

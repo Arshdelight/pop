@@ -63,9 +63,12 @@ function collectLeaves(rootHash: string, nodes: Map<string, PNode>): Array<{ has
  * practi outdated [<owner>/<name>[@branch] | <hash>]：上游更新发现（POP 3.0.0 §9.1）。
  *
  * 取文档的叶子哈希全集＋各叶子 origin 里的父哈希（去重，每批最多 50）调
- * POST /api/v1/pop/lineage/check；只把真实叶子产出的 upstream=true 行写进 updates——
- * direction 由所在数组映射（children＝原样引用的叶子有了新版，siblings＝改写叶子的
- * 上游对同一个父亲又发了新版），父哈希只作输入、不产 updates。
+ * POST /api/v1/pop/lineage/check；每个叶子从三路收集 upstream=true 行写进 updates——
+ * ① 自己 children（direction=children，原样引用的叶子有了新版）② 自己 siblings
+ * （direction=siblings，改写叶子的上游对同一个父亲又发了新版）③ 各声明父的 children
+ * 去掉叶子自身后的行（direction=siblings）：叶子还没公开（本地 commit 未 push，或推到
+ * 私密实例）时 hub 对它回空形状、与「没有更新」不可区分，只有父的结果报得出上游新版；
+ * 叶子已公开时父的 children 与 ② 基本重合，三路先到先留、按 latest_hash 去重后行为不变。
  *
  * interface_compatible 是提示不是硬闸，三态：客户端比旧叶子与新叶子各自的推导集
  * （externalInputs/finalOutputs 的 (name, spec) 集合）逐字全等 ⇒ true，不等 ⇒ false；
@@ -113,28 +116,47 @@ export async function runOutdated(opts: OutdatedOpts): Promise<number> {
     results.push(...(await checkLineage(dataDir, remote, inputs.slice(i, i + 50))));
   }
 
-  const leafNames = new Map(leaves.map((l) => [l.hash, l.name]));
-  const updates: Record<string, unknown>[] = [];
+  // 结果按哈希建索引再查（叶子与父共用一张表，不在循环里反复线性找）；has_more 把
+  // 全部结果（含父的）都算进去，口径与 updates 三路无关
+  const resultByHash = new Map<string, LineageCheckResult>();
   let hasMore = false;
-  const docCache = new Map<string, ParsedDocument>();
   for (const r of results) {
+    resultByHash.set(r.hash, r);
     hasMore = hasMore || r.childrenHasMore || r.siblingsHasMore;
-    if (!leafNames.has(r.hash)) continue; // 父哈希只作输入，不产 updates
-    const leafName = leafNames.get(r.hash)!;
-    const rows: Array<{ direction: 'children' | 'siblings'; row: LineageRow }> = [
-      ...r.children.map((row) => ({ direction: 'children' as const, row })),
-      ...r.siblings.map((row) => ({ direction: 'siblings' as const, row })),
-    ];
+  }
+  const updates: Record<string, unknown>[] = [];
+  const docCache = new Map<string, ParsedDocument>();
+  for (const leaf of leaves) {
+    // 三路按 ①自children ②自siblings ③各声明父children（去掉叶子自身——改写后代里有
+    // N 自己不算 N 的更新，在 upstream 筛选之前就去掉）的顺序先到先留；先筛 upstream
+    // 再按 latest_hash 去重，false 行不占去重位
+    const rows: Array<{ direction: 'children' | 'siblings'; row: LineageRow }> = [];
+    const self = resultByHash.get(leaf.hash);
+    if (self !== undefined) {
+      rows.push(...self.children.map((row) => ({ direction: 'children' as const, row })));
+      rows.push(...self.siblings.map((row) => ({ direction: 'siblings' as const, row })));
+    }
+    for (const parent of target.nodes.get(leaf.hash)?.origin ?? []) {
+      const parentResult = resultByHash.get(parent);
+      if (parentResult === undefined) continue;
+      for (const row of parentResult.children) {
+        if (row.hash === leaf.hash) continue;
+        rows.push({ direction: 'siblings', row });
+      }
+    }
+    const seenLatest = new Set<string>();
     for (const { direction, row } of rows) {
       if (row.upstream !== true) continue; // 只报正源更新；衍生行留给谱系探索
+      if (seenLatest.has(row.hash)) continue; // 同一 latest_hash 只报一次（①②优先于③）
+      seenLatest.add(row.hash);
       const entry: Record<string, unknown> = {
-        leaf_hash: r.hash,
-        leaf_name: leafName,
+        leaf_hash: leaf.hash,
+        leaf_name: leaf.name,
         direction,
         latest_hash: row.hash,
         latest_name: row.name,
         ...(row.source !== null ? { source: row.source } : {}),
-        ...(await interfaceVerdict(dataDir, remote, target, r.hash, row.hash, opts.choose, docCache)),
+        ...(await interfaceVerdict(dataDir, remote, target, leaf.hash, row.hash, opts.choose, docCache)),
       };
       updates.push(entry);
     }
