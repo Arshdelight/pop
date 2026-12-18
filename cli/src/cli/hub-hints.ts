@@ -100,7 +100,7 @@ const MEMBERSHIP_HINTS: Record<string, string> = {
   E_ORG_GOVERNANCE_COOKIE_ONLY:
     'this is done in a web session on the hub only — an API token cannot do it; open the organization\'s page (/o/<org>?tab=settings) in a browser',
   E_INSTANCE_NOT_FOUND:
-    'no instance at that address — check <owner>/<name> (`practi ls --remote` lists what you have)',
+    'no instance at that address — check <owner>/<name> (`practi ls me` lists what you have)',
   E_FORBIDDEN:
     'you do not have the rights for this — owners and admins of the organization (or the instance owner) manage it; check your role with `practi org ls`',
   E_DUPLICATE:

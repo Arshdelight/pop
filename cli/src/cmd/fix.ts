@@ -45,7 +45,7 @@ function stripLegacy(node: Record<string, unknown>, nodePath: string, removed: R
  * practi fix <file.json> [--dry-run]：把 v1 格式文档迁到 POP 2.0（剥 revisions/refines，
  * 重算哈希）。内容寻址下剥字段即换身份——旧哈希继续指向旧内容，fix 产生新哈希并明说。
  * 纯文件工具：修的是你手上的文件，实例历史不受影响。剥掉的修订条目全进 removed_fields
- * （历史语义在仓库层 .practi/chain.json + push 后 hub 提交链，结果对象供人工打捞）。
+ * （历史语义在 hub 实例的版本链上，结果对象供人工打捞）。
  */
 export async function runFix(opts: FixOpts): Promise<number> {
   const file = opts.positional[0];

@@ -24,16 +24,16 @@ const POINTERS: Record<string, string> = {
   list: `\`practi ls\` lists your drafts, \`practi ls <owner>\` the practices on the hub${RETIRED_LOCAL_NOTE}`,
   remove: `\`practi delete <owner>/<name> --yes\`; a draft is a plain file — delete it directly${RETIRED_LOCAL_NOTE}`,
   publish: `\`practi push <draft>\`, then \`practi visibility <owner>/<name> public\`${RETIRED_LOCAL_NOTE}`,
-  // ── 更早的退役存根（原话保留）──
-  claim: 'the pops registry retired — content lives in practice folders now',
-  unclaim: 'the pops registry retired — content lives in practice folders now',
-  fetch: 'clone brings the full chain; fetch retired',
+  // ── 更早的退役存根（原话保留；1.0 起措辞里不再有本地实践文件夹）──
+  claim: 'the pops registry retired — content lives on the hub now',
+  unclaim: 'the pops registry retired — content lives on the hub now',
+  fetch: '`pull <owner>/<name>` brings the document into a draft; fetch retired',
   repair: 'the claims ledger retired — nothing to repair',
   migrate: 'the config home is tiny — move the folder and point $PRACTI_HOME at it',
-  instance: 'retired by the practice-folder model (2026-10-20)',
-  practice: 'commands are flat now: `practi new <name>` / `practi log` / ... (the practice prefix retired)',
+  instance: 'retired (2026-10-20) — practices live on the hub at <owner>/<name>',
+  practice: 'commands are flat now: `practi new <name>` / `practi log <owner>/<name>` / ... (the practice prefix retired)',
   init: 'nothing to set up — hub commands default to practihub.com and login builds the config home on demand; `practi me` shows it',
-  config: 'merged into `practi me` — it shows the account, config home and remote',
+  config: 'merged into `practi me` — it shows the account, config home and hub',
 };
 
 export const retiredCommands: CommandSpec[] = Object.entries(POINTERS).map(([name, pointer]) => ({

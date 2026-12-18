@@ -32,7 +32,7 @@ const key = (r: RemoteInstance): string => r.ref;
 
 /** 一行的机器形态。hub 给了 fork 三键才写 fork／forked_from／mirror——旧版 hub 不给
  *  （isFork 为 null）就不写，不知道 ≠ 不是 fork；给了 false 照写（确定不是 fork）。
- *  我的实例（owner 视角）恒给三键，所以 ls --remote 的形状不变。revisions 与 owner_kind
+ *  我的实例（owner 视角）恒给三键，所以 ls me 的形状不变。revisions 与 owner_kind
  *  同款“hub 给了才写”（2026-12-16 组织席位：owner_kind＝profile/org；组织实例行可能没有版本数） */
 function jsonRow(r: RemoteInstance): Record<string, unknown> {
   const row: Record<string, unknown> = {
@@ -261,7 +261,7 @@ function nodeRow(r: RemoteNode): Record<string, unknown> {
   };
 }
 
-/** practi search --remote --node <query...>：hub 上公开可读的步骤（节点）行。与另外两种模式
+/** practi search --node <query...>：hub 上公开可读的步骤（节点）行。与另一种模式
  *  同一组键（results 恒为 []、public_total 恒为 0——读 results 的既有消费者不会拿到 undefined），
  *  节点行只进 node_results；不并入「我的」（没有「我的节点」这一面），不读登录态。 */
 async function runSearchNodes(opts: SearchRemoteOpts, terms: string[]): Promise<number> {

@@ -363,9 +363,9 @@ export async function authedFetchSigned(
   return res;
 }
 
-// ── 发现面（practi ls --remote / search --remote）：hub 实例的 CLI 侧投影 ──
+// ── 发现面（practi ls me / ls <owner> / search）：hub 实例的 CLI 侧投影 ──
 
-/** hub 实例一行。owner/name 就是 clone 的地址（匿名实例的地址是三段 ref）；title=头文档
+/** hub 实例一行。owner/name 就是 pull 的地址（匿名实例的地址是三段 ref）；title=头文档
  *  标题（POP 根 name），excerpt=实例描述、回落头文档描述 */
 export interface RemoteInstance {
   owner: string;
@@ -432,7 +432,7 @@ function toInstance(row: Record<string, unknown>, owner: string | null): RemoteI
 }
 
 /** 我的实例全量（GET /api/v1/instances：owner 视角，私密/公开都在）。需登录。
- *  hub 非 2xx 抛 HubApiError（4b-3：ls --remote / search --remote 的统一错误出口）。 */
+ *  hub 非 2xx 抛 HubApiError（ls me / search 的统一错误出口）。 */
 export async function fetchMyInstances(home: string, remote: string): Promise<RemoteInstance[]> {
   const res = await authedFetch(home, '/api/v1/instances');
   const body = await res.json().catch(() => ({}) as Record<string, unknown>);
