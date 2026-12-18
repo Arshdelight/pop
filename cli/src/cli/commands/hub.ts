@@ -2,8 +2,11 @@ import { runSet } from '../../cmd/set.js';
 import { runFork } from '../../cmd/fork.js';
 import { runSource } from '../../cmd/source.js';
 import { runOutdated } from '../../cmd/outdated.js';
+import { runBranch } from '../../cmd/branch.js';
+import { runHistory } from '../../cmd/history.js';
+import { runIssue } from '../../cmd/issue.js';
 import { runCollection } from '../../cmd/collection.js';
-import { runNotifications } from '../../cmd/notifications.js';
+import { runNotifications, runNotificationsRead } from '../../cmd/notifications.js';
 import { runAppeal } from '../../cmd/appeal.js';
 import { runCollaborator } from '../../cmd/collaborator.js';
 import { runTransfer } from '../../cmd/transfer.js';
@@ -71,6 +74,28 @@ const COLLABORATOR_OPTIONS = {
   role: { type: 'string' as const },
   yes: { type: 'boolean' as const },
 } as const;
+
+/** issue 的选项袋：各子命令共用（分发器对整组并集解析） */
+const ISSUE_OPTIONS = {
+  state: { type: 'string' as const },
+  title: { type: 'string' as const },
+  body: { type: 'string' as const },
+  message: { type: 'string' as const, short: 'm' },
+} as const;
+
+/** issue 子命令共用：values → runIssue */
+function issueRun(action: 'list' | 'new' | 'show' | 'comment') {
+  return (args: CommandArgs) =>
+    runIssue({
+      dataDir: str(args.values['data-dir']),
+      action,
+      positional: args.positionals,
+      state: args.values.state as string | undefined,
+      title: args.values.title as string | undefined,
+      body: args.values.body as string | undefined,
+      message: args.values.message as string | undefined,
+    });
+}
 
 /** collaborator 子命令共用：values → runCollaborator */
 function collaboratorRun(action: Parameters<typeof runCollaborator>[0]['action']) {
@@ -145,6 +170,76 @@ export const hubCommands: CommandSpec[] = [
         positional: args.positionals,
         choose: args.values.choose as string[] | undefined,
         dataDir: str(args.values['data-dir']),
+      }),
+  },
+  {
+    name: 'branch',
+    usage: ['branch <ref>', 'branch <ref> <name> [--from <hash|vN>]', 'branch -d <ref> <name>'],
+    summary: 'list a practice\'s branches on the hub, create one, or delete one',
+    notes: [
+      'the ref is a hub address (<owner>/<name>[@branch], anonymous/<name>/<seq>,',
+      'or a bare <name> of your own); the listing puts the default branch first',
+      'with the head\'s version number (seq) and the version count per branch',
+      '',
+      'a new branch starts at the default branch head unless --from picks a',
+      'starting version (v<N> anywhere in the practice\'s history, or a full',
+      'hash); creating and deleting need write access (the owner, an editor',
+      'collaborator, or an owning-organization member); the default branch',
+      'cannot be deleted — move its head with `practi history reset` instead',
+    ],
+    options: {
+      from: { type: 'string' as const },
+      d: { type: 'boolean' as const, short: 'd' },
+    },
+    optionNotes: {
+      from: 'start the branch at this version — v<N> (searched across the practice\'s branches) or a full document hash; default: the default branch head',
+      d: 'delete the named branch (its versions stay as long as another branch reaches them)',
+    },
+    positionals: { min: 1, max: 2 },
+    run: (args) =>
+      runBranch({
+        dataDir: str(args.values['data-dir']),
+        positional: args.positionals,
+        from: args.values.from as string | undefined,
+        delete: args.values.d === true,
+      }),
+  },
+  {
+    name: 'history',
+    usage: ['history <reword|squash|drop|reset> <ref> <seq> [-m <msg>] [--dry-run]'],
+    summary: 'rewrite the history of one branch on the hub (owner or organization admin)',
+    notes: [
+      'v<N> is the version to rewrite on the branch; versions still reachable',
+      'from any other branch survive — one is only lost when no branch reaches',
+      'it any more (those show up as "dropped")',
+      '',
+      'reword changes a version\'s message (-m required); squash merges v<N>',
+      'into its successor — the successor keeps its document, the message comes',
+      'from v<N> (-m replaces it); drop removes v<N> and splices its successor',
+      'to its parent; reset moves the branch head back to v<N> (later versions',
+      'become unreachable)',
+      '',
+      'rewriting replaces the whole instance\'s revision table in one shot, so',
+      'it needs the owner or an organization admin — collaborators cannot',
+      '(fork and rewrite your own copy); --dry-run prints the resulting chain',
+      'without touching the hub; version numbers are re-assigned afterwards',
+      '(kept versions can renumber) — re-read with `practi log`',
+    ],
+    options: {
+      message: { type: 'string' as const, short: 'm' },
+      'dry-run': { type: 'boolean' as const },
+    },
+    optionNotes: {
+      message: 'the message: reword\'s new one (required), or a replacement for the message squash keeps',
+      'dry-run': 'show the rewritten chain without sending anything',
+    },
+    positionals: { min: 3, max: 3 },
+    run: (args) =>
+      runHistory({
+        dataDir: str(args.values['data-dir']),
+        positional: args.positionals,
+        message: args.values.message as string | undefined,
+        dryRun: args.values['dry-run'] === true,
       }),
   },
   {
@@ -393,6 +488,55 @@ export const hubCommands: CommandSpec[] = [
     ],
   },
   {
+    name: 'issue',
+    usage: ['issue <subcommand>'],
+    summary: 'discussions on a practice (list, open, read, comment)',
+    notes: [
+      'discussions live on the hub with the practice; the reply body comes back',
+      'as-is (the discussion number is the hub\'s per-practice counter)',
+    ],
+    subcommands: [
+      {
+        name: 'list',
+        usage: ['issue list <ref> [--state open|closed]'],
+        summary: 'a practice\'s discussions (open by default)',
+        options: ISSUE_OPTIONS,
+        positionals: { max: 1 },
+        run: issueRun('list'),
+      },
+      {
+        name: 'new',
+        usage: ['issue new <ref> --title "<t>" [--body "<b>"]'],
+        summary: 'open a discussion — the hub reviews the text and notifies the owner',
+        options: ISSUE_OPTIONS,
+        optionNotes: {
+          title: 'the discussion title (required)',
+          body: 'the opening post (optional)',
+        },
+        positionals: { max: 1 },
+        run: issueRun('new'),
+      },
+      {
+        name: 'show',
+        usage: ['issue show <ref> <number>'],
+        summary: 'one discussion with its comment timeline',
+        options: ISSUE_OPTIONS,
+        positionals: { min: 2, max: 2 },
+        run: issueRun('show'),
+      },
+      {
+        name: 'comment',
+        usage: ['issue comment <ref> <number> -m "<text>"'],
+
+        summary: 'reply to a discussion (the hub reviews the text)',
+        options: ISSUE_OPTIONS,
+        optionNotes: { message: 'the comment body (required)' },
+        positionals: { min: 2, max: 2 },
+        run: issueRun('comment'),
+      },
+    ],
+  },
+  {
     name: 'appeal',
     usage: ['appeal submit|list'],
     summary: 'review appeals',
@@ -430,16 +574,34 @@ export const hubCommands: CommandSpec[] = [
   },
   {
     name: 'notifications',
-    usage: ['notifications [-n <limit>] [--since YYYY-MM-DD|ISO] [--until YYYY-MM-DD|ISO] [--json]'],
-    summary: 'mailbox from the hub',
-    notes: ['recent N, or a since/until range; YYYY-MM-DD or ISO datetime'],
+    usage: [
+      'notifications [-n <limit>] [--since YYYY-MM-DD|ISO] [--until YYYY-MM-DD|ISO] [--json]',
+      'notifications read [--id <id>…]',
+    ],
+    summary: 'mailbox from the hub, and marking notifications read',
+    notes: [
+      'without `read`: the recent N, or a since/until range; YYYY-MM-DD or ISO datetime',
+      '`notifications read` marks notifications as read — all of them, or just',
+      'the ones named with --id (repeatable); it prints the hub\'s { marked } count',
+    ],
     options: {
       limit: { type: 'string' as const, short: 'n' },
       since: { type: 'string' as const },
       until: { type: 'string' as const },
       json: { type: 'boolean' as const },
+      id: { type: 'string' as const, multiple: true },
+    },
+    optionNotes: {
+      id: 'a notification id to mark read (repeatable); without it, everything is marked',
     },
     run: (args) => {
+      // `read` 走首位位置参数（列表形态从不带位置参数，既有行为不变）
+      if (args.positionals[0] === 'read') {
+        return runNotificationsRead({
+          dataDir: str(args.values['data-dir']),
+          ids: args.values.id as string[] | undefined,
+        });
+      }
       const limit = args.values.limit !== undefined ? Number(args.values.limit) : undefined;
       if (limit !== undefined && !Number.isFinite(limit)) {
         throw new UsageError('--limit/-n expects a number', 'notifications [-n <limit>] [--since YYYY-MM-DD|ISO] [--until YYYY-MM-DD|ISO] [--json]');

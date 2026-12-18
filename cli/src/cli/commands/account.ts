@@ -26,6 +26,7 @@ const ORG_OPTIONS = {
   permissions: { type: 'string' as const },
   role: { type: 'string' as const },
   yes: { type: 'boolean' as const },
+  remove: { type: 'boolean' as const },
 } as const;
 
 /** org 子命令共用：values → runOrg */
@@ -39,6 +40,7 @@ function orgRun(action: Parameters<typeof runOrg>[0]['action']) {
       permissions: args.values.permissions as string | undefined,
       role: args.values.role as string | undefined,
       yes: args.values.yes === true,
+      avatarRemove: args.values.remove === true,
     });
 }
 
@@ -399,6 +401,22 @@ export const accountCommands: CommandSpec[] = [
             'what the organization may publish: a comma list of public (real-name), anonymous — or none for private content only; the whole set is replaced (owner only)',
         },
         run: orgRun('set'),
+      },
+      {
+        name: 'avatar',
+        usage: ['org avatar <org> <file>', 'org avatar <org> --remove'],
+        summary:
+          'upload the organization\'s own profile picture (png, jpeg, webp or gif, up to 5 MB) — or --remove to drop it',
+        notes: [
+          'needs an organization owner or admin (org:manage); the hub crops it to a',
+          'square and reviews it; removing an unset avatar succeeds (idempotent)',
+        ],
+        options: ORG_OPTIONS,
+        optionNotes: {
+          remove: 'drop the organization\'s avatar; a file and --remove are mutually exclusive',
+        },
+        positionals: { min: 1, max: 2 },
+        run: orgRun('avatar'),
       },
     ],
   },

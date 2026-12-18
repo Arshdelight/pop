@@ -23,6 +23,9 @@ let server: http.Server;
 let baseUrl: string;
 let lastQuery = '';
 let notificationsBody: { unread: number; items: NotificationRow[] };
+/** POST /api/v1/notifications/read 的请求体（带与不带 --id 的断言用） */
+let readPosts: Record<string, unknown>[] = [];
+let readReply: { status: number; body: Record<string, unknown> } = { status: 200, body: { marked: 0 } };
 
 function respond(res: http.ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'content-type': 'application/json' });
@@ -32,7 +35,7 @@ function respond(res: http.ServerResponse, status: number, body: unknown): void 
 beforeAll(async () => {
   const port = await freePort();
   notificationsBody = { unread: 0, items: [] };
-  server = http.createServer((req, res) => {
+  server = http.createServer(async (req, res) => {
     const auth = req.headers.authorization ?? '';
     if (!auth.startsWith('Bearer mock-')) {
       respond(res, 401, { error: 'unauthorized' });
@@ -42,6 +45,13 @@ beforeAll(async () => {
     if (u.pathname === '/api/v1/notifications') {
       lastQuery = u.search;
       respond(res, 200, notificationsBody);
+      return;
+    }
+    if (u.pathname === '/api/v1/notifications/read' && req.method === 'POST') {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      readPosts.push(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as Record<string, unknown>);
+      respond(res, readReply.status, readReply.body);
       return;
     }
     respond(res, 404, { error: `no route: ${req.method} ${u.pathname}` });
@@ -137,5 +147,45 @@ describe('practi notifications：hub 信箱查询', () => {
     const noRemote = await pop(bare, ['notifications']);
     expect(noRemote.code).toBe(2);
     expect(json(noRemote.stdout).error.code).toBe('E_NOT_LOGGED_IN');
+  });
+});
+
+describe('practi notifications read（1.0 第 3b 步，规格 4.4）：标记已读', () => {
+  it('带 --id（可重复）→ POST { ids: [...] }，stdout＝hub 应答原样（{ marked }）；不带 --id → body 无 ids 键（全部）', async () => {
+    const home = await hubHome();
+
+    readPosts = [];
+    readReply = { status: 200, body: { marked: 2 } };
+    const some = await pop(home, ['notifications', 'read', '--id', 'a', '--id', 'b']);
+    expect(some.code, `stdout=${some.stdout} stderr=${some.stderr}`).toBe(0);
+    expect(json(some.stdout)).toEqual({ marked: 2 });
+    expect(readPosts).toEqual([{ ids: ['a', 'b'] }]);
+
+    readPosts = [];
+    readReply = { status: 200, body: { marked: 7 } };
+    const all = await pop(home, ['notifications', 'read']);
+    expect(all.code, `stdout=${all.stdout} stderr=${all.stderr}`).toBe(0);
+    expect(json(all.stdout)).toEqual({ marked: 7 });
+    expect(readPosts).toEqual([{}]); // 不给 --id＝全部：body 里没有 ids 键
+  });
+
+  it('查询形态不受影响（read 只按首位位置参数截获）；hub 非 2xx 走统一错误出口', async () => {
+    const home = await hubHome();
+
+    // 老的列表形态照旧（read 不是前缀截获：别的位置参数仍然被列表形态忽略）
+    readPosts = [];
+    notificationsBody = { unread: 1, items: [row({ id: 'k1' })] };
+    const list = await pop(home, ['notifications']);
+    expect(list.code).toBe(0);
+    expect(json(list.stdout).unread).toBe(1);
+    expect(readPosts).toHaveLength(0);
+
+    readReply = { status: 403, body: { code: 'E_SCOPE', message: 'Requires scope: notification:read' } };
+    const denied = await pop(home, ['notifications', 'read']);
+    expect(denied.code).toBe(3);
+    const err = json(denied.stdout).error;
+    expect(err.code).toBe('E_SCOPE');
+    expect(err.hint).toMatch(/practi login --scopes/);
+    expect(err.hint).toContain('notification:read');
   });
 });

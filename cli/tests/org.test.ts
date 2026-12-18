@@ -56,6 +56,10 @@ interface MockState {
   orgPatches: { org: string; body: Row }[];
   /** PATCH org 的姿态：null＝默认 200 { ok, name, changes }；否则回指定的状态码与应答体 */
   patchReply: { status: number; body: Row } | null;
+  /** org avatar（1.0 第 3b 步）的请求记录（org、method、content-type、原始 multipart 体） */
+  avatarRequests: { org: string; method: string; contentType?: string; body: string }[];
+  /** avatar 的覆写应答（403 非管理员等） */
+  avatarReply: { status: number; body: Row } | null;
 }
 
 let server: http.Server;
@@ -93,6 +97,8 @@ function resetHub(): void {
     orgInvites: [],
     orgPatches: [],
     patchReply: null,
+    avatarRequests: [],
+    avatarReply: null,
   };
 }
 
@@ -120,9 +126,12 @@ beforeAll(async () => {
     const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
     const p = url.pathname;
     let body: Row = {};
-    if (req.method === 'POST' || req.method === 'PATCH') {
+    // 原始体留一份（avatar 的 multipart 不能 JSON.parse）
+    let rawBody = '';
+    if (req.method === 'POST' || req.method === 'PATCH' || req.method === 'DELETE') {
+      rawBody = await readBody(req);
       try {
-        body = JSON.parse(await readBody(req)) as Row;
+        body = JSON.parse(rawBody) as Row;
       } catch {
         body = {};
       }
@@ -170,6 +179,28 @@ beforeAll(async () => {
         ...(mock.memberships !== null ? { memberships: mock.memberships } : {}),
       });
       return;
+    }
+    // ── org avatar（1.0 第 3b 步，规格 4.4）：POST multipart（字段 file）/ DELETE 幂等 ──
+    const orgAvatar = /^\/api\/v1\/orgs\/([^/]+)\/avatar$/.exec(p);
+    if (orgAvatar) {
+      mock.avatarRequests.push({
+        org: decodeURIComponent(orgAvatar[1]!),
+        method: req.method ?? '',
+        contentType: req.headers['content-type'],
+        body: rawBody,
+      });
+      if (mock.avatarReply !== null) {
+        respond(res, mock.avatarReply.status, mock.avatarReply.body);
+        return;
+      }
+      if (req.method === 'POST') {
+        respond(res, 200, { avatarUrl: 'https://cdn.example.example/org-avatar.png' });
+        return;
+      }
+      if (req.method === 'DELETE') {
+        respond(res, 200, { ok: true });
+        return;
+      }
     }
     // ── org 命令组的桩（2026-12-16 ⑦b）──
     const orgInfo = /^\/api\/v1\/orgs\/(?!invitations$)([^/]+)$/.exec(p);
@@ -918,5 +949,65 @@ describe('org rename / set：PATCH 的请求体、本地预检与失败 hint（�
     const body = json(r.stdout).error;
     expect(body.code).toBe('E_FORBIDDEN');
     expect(body.hint).toContain('owners and admins');
+  });
+});
+
+describe('org avatar（1.0 第 3b 步，规格 4.4）：multipart 字段 file、--remove 走 DELETE', () => {
+  it('传文件 → POST multipart/form-data（字段 file、带 filename），stdout＝hub 应答原样（{ avatarUrl }）', async () => {
+    resetHub();
+    const home = await hubHome();
+    const pic = path.join(tempDataDir(), 'pic.png');
+    fs.writeFileSync(pic, Buffer.from('png bytes for the org avatar test', 'utf8'));
+    const r = await pop(home, ['org', 'avatar', ORG, pic]);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(json(r.stdout)).toEqual({ avatarUrl: 'https://cdn.example.example/org-avatar.png' });
+    expect(mock.avatarRequests).toHaveLength(1);
+    const req = mock.avatarRequests[0]!;
+    expect(req).toMatchObject({ org: ORG, method: 'POST' });
+    expect(req.contentType ?? '').toMatch(/^multipart\/form-data; boundary=/);
+    expect(req.body).toContain('form-data; name="file"'); // 字段名照 hub 的 formData 取键
+    expect(req.body).toContain('filename="pic.png"');
+    expect(req.body).toContain('png bytes for the org avatar test');
+  });
+
+  it('--remove → DELETE，幂等应答 { ok: true }；文件与 --remove 同给 → 64 零请求', async () => {
+    resetHub();
+    const home = await hubHome();
+    const r = await pop(home, ['org', 'avatar', ORG, '--remove']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(json(r.stdout)).toEqual({ ok: true });
+    expect(mock.avatarRequests[0]).toMatchObject({ org: ORG, method: 'DELETE' });
+
+    const pic = path.join(tempDataDir(), 'pic.png');
+    fs.writeFileSync(pic, Buffer.from('x', 'utf8'));
+    const both = await pop(home, ['org', 'avatar', ORG, pic, '--remove']);
+    expect(both.code).toBe(64);
+    expect(json(both.stdout).error.message).toContain('not both');
+    expect(mock.avatarRequests).toHaveLength(1); // 用法错零请求
+
+    const none = await pop(home, ['org', 'avatar', ORG]);
+    expect(none.code).toBe(64);
+    expect(json(none.stdout).error.message).toContain('--remove to drop the organization avatar');
+  });
+
+  it('非法扩展名 → 64 不发请求；非管理员（hub 403 E_FORBIDDEN）→ 退出 3，hint 提到 owners and admins', async () => {
+    resetHub();
+    const home = await hubHome();
+    const txt = path.join(tempDataDir(), 'pic.txt');
+    fs.writeFileSync(txt, Buffer.from('not an image', 'utf8'));
+    const bad = await pop(home, ['org', 'avatar', ORG, txt]);
+    expect(bad.code).toBe(64);
+    expect(json(bad.stdout).error.message).toMatch(/use png, jpeg, webp or gif/);
+    expect(mock.avatarRequests).toHaveLength(0);
+
+    mock.avatarReply = { status: 403, body: { error: 'Forbidden', code: 'E_FORBIDDEN' } };
+    const pic = path.join(tempDataDir(), 'pic.png');
+    fs.writeFileSync(pic, Buffer.from('png bytes here', 'utf8'));
+    const denied = await pop(home, ['org', 'avatar', ORG, pic]);
+    expect(denied.code).toBe(3);
+    const body = json(denied.stdout).error;
+    expect(body.code).toBe('E_FORBIDDEN');
+    expect(body.hint).toContain('owners and admins');
+    expect(mock.avatarRequests).toHaveLength(1);
   });
 });
