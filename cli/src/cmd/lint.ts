@@ -1,25 +1,16 @@
 import path from 'node:path';
-import { aggregateView, qualityWarnings, type ValidationIssue, type Workspace } from '@arshdelight/pop-sdk';
+import { aggregateView, qualityWarnings, type Workspace } from '@arshdelight/pop-sdk';
 import { defaultDataDir } from '../state.js';
 import { printJson, hint } from '../cli/output.js';
-import { CliError, EXIT, UsageError } from '../cli/errors.js';
+import { EXIT, UsageError } from '../cli/errors.js';
 import { printQualityHints } from '../quality.js';
 import { collectAttachmentHashes } from '../client.js';
 import { draftExists, draftFile, loadDraftMeta, validateDraftName } from '../drafts.js';
-import { stageDoc } from '../preflight.js';
+import { errorToFinding, isAuthOrUsageError, issueToFinding, stageDoc, type PreflightFinding, type StageCore } from '../preflight.js';
 
 export interface LintOpts {
   positional: string[];
   dataDir?: string;
-}
-
-/** stdout 的 errors/warnings 每项（规格 2.4）：{ code, message, hash?, name?, hint? } */
-interface LintFinding {
-  code: string;
-  message: string;
-  hash?: string;
-  name?: string;
-  hint?: string;
 }
 
 const LINT_USAGE = 'lint <draft|file>';
@@ -28,10 +19,13 @@ const LINT_USAGE = 'lint <draft|file>';
  * practi lint <稿名|文件>（practi 1.0，规格 2.4）：上传前自检。参数是已存在的工作稿名就按
  * 工作稿，否则按文件路径。预检（preflight.ts，与 push 共用）：读 → JSON.parse → 解析
  * {hash} 子引用（联网取回，需要登录）→ 导入临时工作台 → 校验根子树（忽略 E_BLOB_MISSING）。
- * 读不了、JSON 坏、引用 404、导入被拒（E_SCHEMA/E_MEDIA_REF 等）走统一错误出口（退出 1）；
- * 根子树的 E_* 校验问题进 errors（退出 1），W_* 提示进 warnings 且照 printQualityHints 打
- * stderr，退出码不变。needs/gets 是 SDK aggregateView 的 externalInputs / finalOutputs
- * 两张对外清单（按稿名时顺带回 pending_blobs，并给没被文档引用的附件发 W_BLOB_UNATTACHED）。
+ * **报告式**：文档本身的问题（读不到文件、JSON 坏、引用 404、导入被拒 E_SCHEMA/E_MEDIA_REF/
+ * E_HASH_FORMAT/E_FLOW_FROM 等、导入后的校验问题）都进 errors 清单退出 1——这时
+ * root_hash 为 null、needs/gets 为空；只有用法错（64）与未登录／缺范围（2／3）照旧走统一
+ * 错误出口。输出形状只有一种，agent 不必分两处读。W_* 提示进 warnings 且照
+ * printQualityHints 打 stderr，退出码不变。needs/gets 是 SDK aggregateView 的
+ * externalInputs / finalOutputs 两张对外清单（按稿名时顺带回 pending_blobs，并给没被文档
+ * 引用的附件发 W_BLOB_UNATTACHED）。
  */
 export async function runLint(opts: LintOpts): Promise<number> {
   const arg = opts.positional[0];
@@ -41,20 +35,38 @@ export async function runLint(opts: LintOpts): Promise<number> {
   const checked = validateDraftName(arg);
   const draftName = checked.ok && draftExists(dataDir, checked.name) ? checked.name : null;
   const file = draftName !== null ? draftFile(dataDir, draftName) : path.resolve(arg);
+  const pending = draftName !== null ? (loadDraftMeta(dataDir, draftName)?.pending_blobs ?? []) : [];
 
-  const staged = await stageDoc(file, dataDir);
+  let staged: StageCore;
+  try {
+    staged = await stageDoc(file, dataDir);
+  } catch (e) {
+    if (isAuthOrUsageError(e)) throw e;
+    // 文档本身的问题 → 报告式：一条 error、根哈希 null、needs/gets 空，退出 1
+    printJson({
+      target: arg,
+      ...(draftName !== null ? { draft: draftName } : {}),
+      path: file,
+      root_hash: null,
+      errors: [errorToFinding(e)],
+      warnings: [],
+      needs: [],
+      gets: [],
+      pending_blobs: pending,
+    });
+    return EXIT.FAILED;
+  }
   try {
     const { root, ws } = staged;
-    const errors: LintFinding[] = staged.issues.map((i) => issueToFinding(ws, i));
+    const errors: PreflightFinding[] = staged.issues.map((i) => issueToFinding(ws, i));
 
-    const warnings: LintFinding[] = qualityFindings(ws, root);
+    const warnings: PreflightFinding[] = qualityFindings(ws, root);
 
     // 本地提示：pending_blobs 里有、但展开后的文档任何节点都没引用的附件
-    const pending = draftName !== null ? (loadDraftMeta(dataDir, draftName)?.pending_blobs ?? []) : [];
     const attached = collectAttachmentHashes(staged.expanded);
     for (const blob of pending) {
       if (attached.has(blob.hash)) continue;
-      const finding: LintFinding = {
+      const finding: PreflightFinding = {
         code: 'W_BLOB_UNATTACHED',
         message: `attachment "${blob.name}" (${blob.hash}) is stored in the local blob store but no node of this document references it`,
         hash: blob.hash,
@@ -87,21 +99,7 @@ export async function runLint(opts: LintOpts): Promise<number> {
   }
 }
 
-/** 校验问题 → findings：file（nodes/<hex>.md）还原成节点哈希，名字从 workspace 补 */
-function issueToFinding(ws: Workspace, i: ValidationIssue): LintFinding {
-  const hex = path.basename(i.file).replace(/\.md$/, '');
-  const hash = /^[0-9a-f]{64}$/.test(hex) ? `sha256:${hex}` : undefined;
-  const name = hash !== undefined ? ws.nodes.get(hash)?.name : undefined;
-  return {
-    code: i.code,
-    message: i.message,
-    ...(hash !== undefined ? { hash } : {}),
-    ...(name !== undefined ? { name } : {}),
-    ...(i.hint !== undefined ? { hint: i.hint } : {}),
-  };
-}
-
 /** qualityWarnings 的 W_* → findings（QualityWarning 本来就带 hash 与节点名） */
-function qualityFindings(ws: Workspace, root: string): LintFinding[] {
+function qualityFindings(ws: Workspace, root: string): PreflightFinding[] {
   return qualityWarnings([root], ws.nodes).map((w) => ({ code: w.code, message: w.message, hash: w.hash, name: w.name }));
 }

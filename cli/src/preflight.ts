@@ -6,11 +6,12 @@ import {
   exportSubtree,
   loadWorkspace,
   validateWorkspace,
+  PracticeError,
   type ValidationIssue,
   type Workspace,
 } from '@arshdelight/pop-sdk';
 import { authedFetch, grantedScopes, HubApiError, normalizeHashRef } from './client.js';
-import { CliError, EXIT, hubErrorMessage } from './cli/errors.js';
+import { CliError, EXIT, hubErrorMessage, UsageError } from './cli/errors.js';
 import { subtreeFiles } from './workspace.js';
 import { collectChildRefs } from './drafts.js';
 import { issuesToDetails } from './quality.js';
@@ -173,4 +174,48 @@ async function fetchRefInto(ws: Workspace, hash: string, dataDir: string, seen: 
   ws.nodes = refreshed.nodes;
   ws.texts = refreshed.texts;
   ws.parseIssues = refreshed.parseIssues;
+}
+
+/* ── findings：lint 的报告式清单与 push 的 E_LOCAL details 共用一种条目形状 ── */
+
+/** lint 的 errors/warnings 与 push 的 E_LOCAL details 每项（规格 2.4）；带索引签名——
+ *  CliError 的 details 要求 Record<string, unknown> */
+export type PreflightFinding = {
+  code: string;
+  message: string;
+  hash?: string;
+  name?: string;
+  hint?: string;
+} & Record<string, unknown>;
+
+/** 校验问题（file 是 nodes/<hex>.md）→ finding：还原节点哈希，名字从 workspace 补 */
+export function issueToFinding(ws: Workspace, i: ValidationIssue): PreflightFinding {
+  const hex = path.basename(i.file).replace(/\.md$/, '');
+  const hash = /^[0-9a-f]{64}$/.test(hex) ? `sha256:${hex}` : undefined;
+  const name = hash !== undefined ? ws.nodes.get(hash)?.name : undefined;
+  return {
+    code: i.code,
+    message: i.message,
+    ...(hash !== undefined ? { hash } : {}),
+    ...(name !== undefined ? { name } : {}),
+    ...(i.hint !== undefined ? { hint: i.hint } : {}),
+  };
+}
+
+/** 预检途中抛出的错误（读不到文件、E_JSON、E_DANGLING、SDK 的 PracticeError……）→ finding。
+ *  CliError / PracticeError 带各自的码与 hint；其余按 E_INTERNAL（message 只说事实）。 */
+export function errorToFinding(e: unknown): PreflightFinding {
+  if (e instanceof CliError) {
+    return { code: e.code, message: e.message, ...(e.hint !== undefined ? { hint: e.hint } : {}) };
+  }
+  if (e instanceof PracticeError) {
+    return { code: e.code, message: e.message, ...(e.hint !== undefined ? { hint: e.hint } : {}) };
+  }
+  return { code: 'E_INTERNAL', message: e instanceof Error ? e.message : String(e) };
+}
+
+/** 这两类错误不走报告式，原样上抛统一错误出口（规格 2.4）：用法错（64）、未登录与缺范围（2／3） */
+export function isAuthOrUsageError(e: unknown): boolean {
+  if (e instanceof UsageError) return true;
+  return e instanceof CliError && (e.exitCode === EXIT.NOT_LOGGED_IN || e.exitCode === EXIT.FORBIDDEN);
 }

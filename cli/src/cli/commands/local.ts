@@ -462,25 +462,36 @@ export const localCommands: CommandSpec[] = [
   {
     name: 'blob',
     usage: ['blob add'],
-    summary: 'store an attachment\'s bytes',
+    summary: 'store an attachment for a working draft',
     subcommands: [
       {
         name: 'add',
-        usage: ['blob add <file-or-url> [--name <name>]', 'blob add <owner>/<name> <file-or-url> [--name <name>]'],
-        summary: 'store an attachment\'s bytes in the pool',
+        usage: ['blob add [<draft>] <file-or-url> [--name <n>] [--at <node-name>]'],
+        summary: 'store an attachment locally; with a draft, record it as pending (with --at, attach it to a node)',
         notes: [
-          'with an <owner>/<name> address: upload them straight to the hub and',
-          'print the ready-to-paste entry (no local pool touched)',
+          'bytes are stored under the config home (blobs/, content-addressed) and',
+          'are uploaded by `practi push` — nothing goes to the hub here (fetching a',
+          'URL is the one exception); the hub only accepts png/jpeg/webp/gif up to',
+          '10MB per blob — other files are stored anyway and refused at push',
+          '',
+          'with a <draft> the entry is recorded in the draft\'s pending_blobs;',
+          '--at <node-name> also appends it to that node\'s "attachments" (the name',
+          'must match exactly one inline node of the draft)',
         ],
         options: {
           name: { type: 'string' as const },
-          dir: { type: 'string' as const },
+          at: { type: 'string' as const },
         },
+        optionNotes: {
+          name: 'attachment name (default: the file\'s basename)',
+          at: 'attach to the (unique) inline node with this name inside the draft',
+        },
+        positionals: { min: 1, max: 2 },
         run: (args) =>
           runBlobAdd({
-            name: args.values.name as string | undefined,
-            dir: args.values.dir as string | undefined,
             positional: args.positionals,
+            name: args.values.name as string | undefined,
+            at: args.values.at as string | undefined,
             dataDir: str(args.values['data-dir']),
           }),
       },

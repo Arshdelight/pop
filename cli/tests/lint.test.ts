@@ -6,10 +6,12 @@ import { parseDocument } from '@arshdelight/pop-sdk';
 import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl, writeDoc } from './helpers.js';
 
 /**
- * practi lint <稿名|文件>（practi 1.0 第 1b-1 步，规格 2.4）：上传前自检——预检
+ * practi lint <稿名|文件>（practi 1.0 第 1b 步，规格 2.4）：上传前自检——预检
  * （preflight.ts，lint 与 push 共用）读文档、解析 {hash} 子引用（GET /api/v1/pop/<哈希>，
- * 需要登录）、导入临时工作台、校验根子树（忽略 E_BLOB_MISSING）。E_* 校验问题退出 1
- * （errors 清单；导入被拒走统一错误出口），W_* 退出 0 且照 printQualityHints 打 stderr。
+ * 需要登录）、导入临时工作台、校验根子树（忽略 E_BLOB_MISSING）。**报告式**：文档本身的
+ * 问题（读不到、JSON 坏、引用 404、导入被拒 E_SCHEMA/E_MEDIA_REF 等、校验问题）都进
+ * errors 清单退出 1——这时 root_hash 为 null、needs/gets 为空；只有用法错（64）与
+ * 未登录／缺范围（2／3）走统一错误出口。W_* 退出 0 且照 printQualityHints 打 stderr。
  * stdout 一律 { target, draft?, path, root_hash, errors, warnings, needs, gets,
  * pending_blobs }；needs/gets 是 SDK aggregateView 的 externalInputs / finalOutputs。
  * mock hub 打桩 pop/<哈希>（404 话术照真 hub），配置家用临时目录，不碰真实 ~/.practi。
@@ -217,16 +219,21 @@ describe('lint：目标解析（稿名 vs 文件路径）', () => {
     expect(popGets).toEqual([]);
   });
 
-  it('工作稿不存在、路径也读不到 → E_LOCAL 退出 1；缺参数 → 用法错 64', async () => {
+  it('工作稿不存在、路径也读不到 → 报告式 E_LOCAL 进 errors（退出 1）；缺参数 → 用法错 64', async () => {
     const home = await hubHome();
     const ghost = await pop(home, ['lint', 'ghost-draft']);
     expect(ghost.code).toBe(1);
-    expect(json(ghost.stdout).error.code).toBe('E_LOCAL');
-    expect(json(ghost.stdout).error.message).toMatch(/cannot read/);
+    const body = json(ghost.stdout) as LintBody;
+    expect(body.root_hash).toBeNull();
+    expect(body.errors).toHaveLength(1);
+    expect(body.errors[0]!.code).toBe('E_LOCAL');
+    expect(body.errors[0]!.message).toMatch(/cannot read/);
+    expect(body.needs).toEqual([]);
+    expect(body.gets).toEqual([]);
 
     const missing = await pop(home, ['lint', './no-such-file.json']);
     expect(missing.code).toBe(1);
-    expect(json(missing.stdout).error.message).toMatch(/cannot read/);
+    expect((json(missing.stdout) as LintBody).errors[0]!.message).toMatch(/cannot read/);
 
     const noArgs = await pop(home, ['lint']);
     expect(noArgs.code).toBe(64);
@@ -235,18 +242,23 @@ describe('lint：目标解析（稿名 vs 文件路径）', () => {
 });
 
 describe('lint：判定与两张对外清单', () => {
-  it('E_ 级导入拒绝走统一错误出口：未知字段 → E_SCHEMA 退出 1；悬空媒体引用 → E_MEDIA_REF 退出 1', async () => {
+  it('导入被拒走报告式：未知字段 → errors[0] E_SCHEMA（退出 1、root_hash null）；悬空媒体引用 → E_MEDIA_REF', async () => {
     const home = await hubHome();
     const eOut = await pop(home, ['lint', writeDoc(tempDataDir(), 'broken.json', DOC_E)]);
     expect(eOut.code).toBe(1);
-    const err = json(eOut.stdout).error;
-    expect(err.code).toBe('E_SCHEMA');
-    expect(err.message).toMatch(/bogus/);
+    const eBody = json(eOut.stdout) as LintBody;
+    expect(eBody.root_hash).toBeNull();
+    expect(eBody.errors).toHaveLength(1);
+    expect(eBody.errors[0]!.code).toBe('E_SCHEMA');
+    expect(eBody.errors[0]!.message).toMatch(/bogus/);
+    expect(eBody.needs).toEqual([]);
+    expect(eBody.gets).toEqual([]);
 
     const mOut = await pop(home, ['lint', writeDoc(tempDataDir(), 'media.json', DOC_MEDIA)]);
     expect(mOut.code).toBe(1);
-    expect(json(mOut.stdout).error.code).toBe('E_MEDIA_REF');
-    expect(json(mOut.stdout).error.message).toMatch(/media reference/);
+    const mBody = json(mOut.stdout) as LintBody;
+    expect(mBody.errors[0]!.code).toBe('E_MEDIA_REF');
+    expect(mBody.errors[0]!.message).toMatch(/media reference/);
   });
 
   it('W_ 级不拦：exit 0，warnings 带 code/message/hash/name，stderr 照 printQualityHints 提示', async () => {
@@ -307,16 +319,18 @@ describe('lint：{hash} 引用解析（preflight 与 lint 共用）', () => {
     );
   });
 
-  it('引用 404（不存在或无权读取）→ E_DANGLING 退出 1，hint 照实说并指 login', async () => {
+  it('引用 404（不存在或无权读取）→ 报告式 E_DANGLING 进 errors，hint 照实说并指 login', async () => {
     const home = await hubHome();
     const doc = { type: 'practice', name: 'Dangling', op: 'seq', children: [{ hash: GHOST_HASH }] };
     const out = await pop(home, ['lint', writeDoc(tempDataDir(), 'ghost.json', doc)]);
     expect(out.code).toBe(1);
-    const err = json(out.stdout).error;
-    expect(err.code).toBe('E_DANGLING');
-    expect(err.message).toContain(GHOST_HASH);
-    expect(err.hint).toContain('not found, or private to someone else');
-    expect(err.hint).toContain('practi login');
+    const body = json(out.stdout) as LintBody;
+    expect(body.root_hash).toBeNull();
+    expect(body.errors).toHaveLength(1);
+    expect(body.errors[0]!.code).toBe('E_DANGLING');
+    expect(body.errors[0]!.message).toContain(GHOST_HASH);
+    expect(body.errors[0]!.hint).toContain('not found, or private to someone else');
+    expect(body.errors[0]!.hint).toContain('practi login');
   });
 
   it('带引用而未登录 → exit 2（E_NOT_LOGGED_IN），一个请求都没发出去', async () => {

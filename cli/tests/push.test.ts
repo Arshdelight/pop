@@ -1,0 +1,938 @@
+import http from 'node:http';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { parseDocument } from '@arshdelight/pop-sdk';
+import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl } from './helpers.js';
+
+/**
+ * practi push <稿名>（practi 1.0 第 1b-2 步，规格 2.6）：预检 → 落点（--to / meta.source /
+ * 新建）→ 实例视图（隐式建支／新建）→ 基准解析（--base 优先，否则 meta.base；≠支头本地拒）
+ * → 自动 origin（两份展开文档 diff，origin 回填作者文档的内联节点，引用保持引用）→ 待传
+ * 附件先 PUT 再写 → 追加／新建／--amend／--force。成功后写回工作稿、更新 meta。
+ * mock hub 打桩照真 hub：POST /instances（E_DUPLICATE、alias/org 落点与 owner_kind）、
+ * 实例视图（E_INSTANCE_NOT_FOUND / E_BRANCH_NOT_FOUND）、POST branches（from_hash 必须
+ * 已登记）、POST revisions（parent_hash 409、附件缺 400 E_BLOB_MISSING、?force=1 链校验）、
+ * GET revisions/<hash>（origin 的 diff 基准）、GET pop/<hash>（引用解析）、PUT blobs。
+ * 配置家用临时目录，全部走 127.0.0.1，不碰真实 ~/.practi。
+ */
+
+/* 文档按导出形态书写；内容都够长（不触发 W_THIN_CONTENT），带 description 与带 spec 的产出 */
+const DOC1 = {
+  type: 'action', name: 'Brew tea', description: 'how a good cup is brewed',
+  content: 'The first revision body with enough prose to pass the quality bar easily.',
+  outputs: [{ name: 'tea', spec: 'exists' }],
+};
+const DOC2 = {
+  type: 'action', name: 'Brew tea', description: 'how a good cup is brewed',
+  content: 'The second revision body with enough prose to pass the quality bar easily.',
+  outputs: [{ name: 'tea', spec: 'exists' }],
+};
+const DOC3 = {
+  type: 'action', name: 'Brew tea', description: 'how a good cup is brewed',
+  content: 'The third revision body with enough prose to pass the quality bar easily.',
+  outputs: [{ name: 'tea', spec: 'exists' }],
+};
+/** 从没上过实例的独立文档（哈希源 pull 与「base 未登记」用例） */
+const DOC_LOOSE = {
+  type: 'action', name: 'Loose doc', description: 'a loose document',
+  content: 'A loose document body with enough prose to pass the quality bar easily.',
+  outputs: [{ name: 'loose', spec: 'exists' }],
+};
+const LEAF_DOC = {
+  type: 'action', name: 'Leaf step', description: 'a leaf step',
+  content: 'Do the leaf thing carefully and verify the per-file result before moving on.',
+  outputs: [{ name: 'leaf done', spec: 'exists' }],
+};
+/** 实例头：展开形态的复合文档（leaf 内联）——hub 落库只存展开树 */
+const P_DOC = { type: 'practice', name: 'Composite', description: 'a composite practice', op: 'seq', children: [LEAF_DOC] };
+/** E_ 级：未知字段（预检就地拒） */
+const DOC_E = { type: 'action', name: 'Broken', content: 'Unknown field present.', bogus: 1 };
+const BLOB_BYTES = Buffer.from('fake png bytes for the push suite');
+const FIG_HASH = `sha256:${createHash('sha256').update(BLOB_BYTES).digest('hex')}`;
+
+const r1 = parseDocument(DOC1).rootHash;
+const r2 = parseDocument(DOC2).rootHash;
+const r3 = parseDocument(DOC3).rootHash;
+const rLoose = parseDocument(DOC_LOOSE).rootHash;
+const rLeaf = parseDocument(LEAF_DOC).rootHash;
+const rP = parseDocument(P_DOC).rootHash;
+
+const OWNER = 'tester';
+const ALIAS = 'quill';
+const ORG = 'acme';
+
+interface Revision {
+  seq: number;
+  root_hash: string;
+  parent_hash: string | null;
+  message: string;
+  created_at: string;
+  status: string;
+}
+
+interface InstanceState {
+  branches: Map<string, Revision[]>;
+}
+
+let server: http.Server;
+let baseUrl: string;
+
+/* ── mock 状态（每个测试 resetHub） ── */
+/** 地址 key `${owner}/${name}` → 支链（新的在先） */
+let instances: Map<string, Map<string, Revision[]>>;
+/** 全局文档表（revisions/<hash> 与 pop/<hash> 共用；hub 落库只存展开树） */
+let docs: Map<string, unknown>;
+let aliasList: string[];
+let instancePosts: Record<string, unknown>[];
+let branchPosts: Record<string, unknown>[];
+let revisionPosts: { owner: string; name: string; branch: string; force: boolean; body: Record<string, unknown> }[];
+let blobWrites: Map<string, Buffer>;
+/** 写请求顺序（instances / aliases / branch / revision / blob） */
+let requestLog: string[];
+let blobRejectOnce: string | null;
+let failNextRevision: { status: number; body: Record<string, unknown> } | null;
+/** POST /instances 的覆写应答（模拟视图取到与创建之间被并发建走的竞态） */
+let createReplyOverride: { status: number; body: Record<string, unknown> } | null;
+let forceDropped: number;
+/** 第 N 次取实例视图时往该支塞一条并发修订（amend 复查用） */
+let swapHeadOnViewNo: number;
+let viewFetches: number;
+
+const rev = (seq: number, root: string, parent: string | null, message: string): Revision => ({
+  seq, root_hash: root, parent_hash: parent, message, created_at: '2026-12-19T00:00:00.000Z', status: 'PRIVATE',
+});
+
+function seedInstance(key: string, chain: { doc: unknown; message: string }[]): void {
+  const branches = new Map<string, Revision[]>([['main', []]]);
+  instances.set(key, branches);
+  let parent: string | null = null;
+  let seq = 1;
+  for (const entry of chain) {
+    const root = parseDocument(entry.doc).rootHash;
+    docs.set(root, entry.doc);
+    branches.get('main')!.unshift(rev(seq, root, parent, entry.message));
+    parent = root;
+    seq += 1;
+  }
+}
+
+function seedDoc(doc: unknown): string {
+  const root = parseDocument(doc).rootHash;
+  docs.set(root, doc);
+  return root;
+}
+
+function resetHub(opts: { aliases?: string[] } = {}): void {
+  instances = new Map();
+  docs = new Map();
+  aliasList = opts.aliases ?? [ALIAS];
+  instancePosts = [];
+  branchPosts = [];
+  revisionPosts = [];
+  blobWrites = new Map();
+  requestLog = [];
+  blobRejectOnce = null;
+  failNextRevision = null;
+  createReplyOverride = null;
+  forceDropped = 0;
+  swapHeadOnViewNo = 0;
+  viewFetches = 0;
+}
+
+/** {hash} 子引用就地展开（hub 落库前自己展开——mock 同款） */
+function expandDoc(doc: unknown): unknown {
+  if (Array.isArray(doc)) return doc.map(expandDoc);
+  if (doc === null || typeof doc !== 'object') return doc;
+  const rec = doc as Record<string, unknown>;
+  const out: Record<string, unknown> = { ...rec };
+  if (Array.isArray(rec.children)) {
+    out.children = (rec.children as unknown[]).map((c) => {
+      if (c !== null && typeof c === 'object' && !Array.isArray(c)) {
+        const keys = Object.keys(c as Record<string, unknown>);
+        if (keys.length === 1 && keys[0] === 'hash') {
+          const target = docs.get((c as { hash: string }).hash);
+          if (target !== undefined) return expandDoc(target);
+        }
+      }
+      return expandDoc(c);
+    });
+  }
+  return out;
+}
+
+function attachmentHashes(node: unknown, out: Set<string> = new Set()): Set<string> {
+  if (node === null || typeof node !== 'object') return out;
+  const n = node as { attachments?: { hash?: unknown }[]; children?: unknown[] };
+  for (const a of n.attachments ?? []) if (typeof a.hash === 'string' && a.hash !== '') out.add(a.hash);
+  for (const c of n.children ?? []) attachmentHashes(c, out);
+  return out;
+}
+
+function respond(res: http.ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { 'content-type': 'application/json' });
+  res.end(JSON.stringify(body));
+}
+
+async function readBody(req: http.IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+beforeAll(async () => {
+  const port = await freePort();
+  baseUrl = `http://127.0.0.1:${port}`;
+  server = http.createServer(async (req, res) => {
+    const auth = req.headers.authorization ?? '';
+    if (!auth.startsWith('Bearer mock-')) {
+      respond(res, 401, { error: 'unauthorized' });
+      return;
+    }
+    const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
+    const p = url.pathname;
+
+    if (p === '/api/auth/me') {
+      respond(res, 200, { username: OWNER });
+      return;
+    }
+
+    if (p === '/api/v1/aliases' && req.method === 'GET') {
+      requestLog.push('aliases');
+      respond(res, 200, { aliases: aliasList.map((name) => ({ name })) });
+      return;
+    }
+
+    const blobMatch = /^\/api\/v1\/blobs\/([^/]+)$/.exec(p);
+    if (blobMatch && req.method === 'PUT') {
+      const hash = decodeURIComponent(blobMatch[1]!);
+      if (blobRejectOnce !== null) {
+        const msg = blobRejectOnce;
+        blobRejectOnce = null;
+        respond(res, 422, { code: 'E_BLOB_REJECTED', message: msg });
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      blobWrites.set(hash, Buffer.concat(chunks));
+      requestLog.push('blob');
+      respond(res, 200, { ok: true });
+      return;
+    }
+
+    const popMatch = /^\/api\/v1\/pop\/([^/]+)$/.exec(p);
+    if (popMatch && req.method === 'GET') {
+      const hash = decodeURIComponent(popMatch[1]!);
+      const doc = docs.get(hash);
+      if (doc !== undefined) respond(res, 200, { root_hash: hash, document: doc, status: 'PRIVATE', ref_count: 0 });
+      else respond(res, 404, { code: 'E_NOT_FOUND', message: 'Document not found or not readable' });
+      return;
+    }
+
+    if (p === '/api/v1/instances' && req.method === 'POST') {
+      const body = JSON.parse(await readBody(req)) as Record<string, unknown>;
+      instancePosts.push(body);
+      requestLog.push('instances');
+      if (createReplyOverride !== null) {
+        respond(res, createReplyOverride.status, createReplyOverride.body);
+        return;
+      }
+      // 落点主体（照 resolvePopDest 的顺序：org 查无 404 → 非成员 403；别名查无 400）
+      let owner: string;
+      let ownerKind = 'profile';
+      if (typeof body.org === 'string') {
+        if (body.org === ORG) {
+          owner = ORG;
+          ownerKind = 'org';
+        } else {
+          respond(res, 404, { code: 'E_ORG_NOT_FOUND', message: 'the organization does not exist' });
+          return;
+        }
+      } else if (typeof body.alias === 'string' && body.alias !== '') {
+        if (!aliasList.includes(body.alias)) {
+          respond(res, 400, { code: 'E_ALIAS_NOT_FOUND', message: `no alias '${body.alias}' under this account` });
+          return;
+        }
+        owner = body.alias;
+      } else {
+        owner = OWNER;
+      }
+      const key = `${owner}/${body.name as string}`;
+      if (instances.has(key)) {
+        respond(res, 409, { code: 'E_DUPLICATE', message: `You already have an instance named "${body.name as string}"` });
+        return;
+      }
+      instances.set(key, new Map([['main', []]]));
+      respond(res, 201, { id: 'inst-push', name: body.name, visibility: body.visibility ?? 'PRIVATE', owner, owner_kind: ownerKind });
+      return;
+    }
+
+    const instMatch = /^\/api\/v1\/instances\/([^/]+)\/([^/]+)(\/branches(\/([^/]+)\/revisions)?)?$/.exec(p);
+    if (instMatch) {
+      const [, owner, name, branchSeg, , branchName] = instMatch;
+      const key = `${decodeURIComponent(owner)}/${decodeURIComponent(name)}`;
+      const branches = instances.get(key);
+      if (!branchSeg) {
+        if (!branches) {
+          respond(res, 404, { error: 'Instance not found', code: 'E_INSTANCE_NOT_FOUND' });
+          return;
+        }
+        const wanted = url.searchParams.get('branch') ?? 'main';
+        const chain = branches.get(wanted);
+        if (chain === undefined) {
+          respond(res, 404, { error: `Branch "${wanted}" not found`, code: 'E_BRANCH_NOT_FOUND' });
+          return;
+        }
+        viewFetches += 1;
+        if (swapHeadOnViewNo === viewFetches && chain.length > 0) {
+          const head = chain[0]!.root_hash;
+          const rival = parseDocument({ ...DOC3, content: 'A rival revision pushed concurrently.' }).rootHash;
+          docs.set(rival, { ...DOC3, content: 'A rival revision pushed concurrently.' });
+          chain.unshift(rev((chain[0]!.seq ?? 0) + 1, rival, head, 'rival push'));
+        }
+        respond(res, 200, {
+          name: decodeURIComponent(name),
+          description: 'Served by the push mock hub',
+          visibility: 'PRIVATE',
+          owner: { account: decodeURIComponent(owner) },
+          branches: [...branches.entries()].map(([b, ch]) => ({ name: b, head_hash: ch[0]?.root_hash ?? null, is_default: b === 'main' })),
+          branch: wanted,
+          branch_head_hash: chain[0]?.root_hash ?? null,
+          revisions: chain,
+          fork: null,
+          issues_enabled: true,
+        });
+        return;
+      }
+      if (branchSeg === '/branches' && req.method === 'POST') {
+        if (!branches) {
+          respond(res, 404, { error: 'Instance not found', code: 'E_INSTANCE_NOT_FOUND' });
+          return;
+        }
+        const body = JSON.parse(await readBody(req)) as { name: string; from_hash?: string };
+        branchPosts.push(body);
+        requestLog.push('branch');
+        if (branches.has(body.name)) {
+          respond(res, 409, { code: 'E_DUPLICATE', message: `branch "${body.name}" already exists` });
+          return;
+        }
+        const main = branches.get('main')!;
+        if (body.from_hash !== undefined) {
+          // 照真 hub：显式 from_hash 必须是实例已登记版本（E_NOT_FOUND）
+          if (!docs.has(body.from_hash) || !main.some((r) => r.root_hash === body.from_hash)) {
+            respond(res, 404, { code: 'E_NOT_FOUND', message: 'from_hash must be a revision registered on this instance' });
+            return;
+          }
+          const idx = main.findIndex((r) => r.root_hash === body.from_hash);
+          branches.set(body.name, main.slice(idx).map((r) => ({ ...r })));
+        } else {
+          branches.set(body.name, main.map((r) => ({ ...r })));
+        }
+        respond(res, 201, { name: body.name, head_hash: branches.get(body.name)![0]?.root_hash ?? null, is_default: false });
+        return;
+      }
+      if (branchName && branchSeg === `/branches/${branchName}/revisions` && req.method === 'POST') {
+        if (!branches) {
+          respond(res, 404, { error: 'Instance not found', code: 'E_INSTANCE_NOT_FOUND' });
+          return;
+        }
+        const target = decodeURIComponent(branchName);
+        const body = JSON.parse(await readBody(req)) as Record<string, unknown>;
+        if (url.searchParams.get('force') === '1') {
+          requestLog.push('revision');
+          revisionPosts.push({ owner: decodeURIComponent(owner), name: decodeURIComponent(name), branch: target, force: true, body });
+          // 与真 hub 同款：每条提交的 parent 必须在链上；支指针必须落在新链上
+          const commits = body.commits as { root_hash: string; parent_hash: string | null; message: string }[];
+          const roots = new Set(commits.map((c) => c.root_hash));
+          const broken = commits.find((c) => c.parent_hash !== null && !roots.has(c.parent_hash));
+          if (broken) {
+            respond(res, 400, { code: 'E_SCHEMA', message: 'the chain is broken (a parent is missing from `commits`)' });
+            return;
+          }
+          const pointers = (body.branches ?? {}) as Record<string, string | null>;
+          const dangling = Object.entries(pointers).find(([, r]) => r !== null && !roots.has(r));
+          if (dangling) {
+            respond(res, 400, { code: 'E_SCHEMA', message: `branch "${dangling[0]}" points at ${dangling[1]}, which is not on the new chain` });
+            return;
+          }
+          for (const d of (body.documents as { root_hash: string; document: unknown }[] | undefined) ?? []) {
+            docs.set(d.root_hash, d.document);
+          }
+          const byRoot = new Map(commits.map((c) => [c.root_hash, c]));
+          const historyFrom = (headRoot: string | null): Revision[] => {
+            const path: { root_hash: string; parent_hash: string | null; message: string }[] = [];
+            for (let cur = headRoot; cur !== null; ) {
+              const c = byRoot.get(cur)!;
+              path.push(c);
+              cur = c.parent_hash;
+            }
+            return path.map((c, i) => rev(path.length - i, c.root_hash, c.parent_hash, c.message));
+          };
+          const next = new Map<string, Revision[]>();
+          for (const [b, headRoot] of Object.entries(pointers)) next.set(b, historyFrom(headRoot));
+          if (!next.has('main')) {
+            const parents = new Set(commits.map((c) => c.parent_hash));
+            next.set('main', historyFrom(commits.find((c) => !parents.has(c.root_hash))?.root_hash ?? null));
+          }
+          instances.set(key, next);
+          respond(res, 200, { ok: true, dropped: forceDropped });
+          return;
+        }
+        requestLog.push('revision');
+        revisionPosts.push({ owner: decodeURIComponent(owner), name: decodeURIComponent(name), branch: target, force: false, body });
+        if (failNextRevision) {
+          const r = failNextRevision;
+          failNextRevision = null;
+          respond(res, r.status, r.body);
+          return;
+        }
+        const chain = branches.get(target);
+        if (chain === undefined) {
+          respond(res, 404, { error: `Branch "${target}" not found`, code: 'E_BRANCH_NOT_FOUND' });
+          return;
+        }
+        const head = chain[0]?.root_hash ?? null;
+        const given = body.parent_hash;
+        if (given !== undefined && given !== head) {
+          respond(res, 409, { code: 'E_HEAD_MOVED', message: `parent_hash ${given as string} is not the current head (${head})` });
+          return;
+        }
+        const expanded = expandDoc(body.document);
+        const missing = [...attachmentHashes(expanded)].filter((h) => !blobWrites.has(h));
+        if (missing.length > 0) {
+          respond(res, 400, { code: 'E_BLOB_MISSING', message: `${missing.length} attachment byte(s) missing`, missing });
+          return;
+        }
+        const root = parseDocument(expanded).rootHash;
+        docs.set(root, expanded);
+        const effectiveParent = given !== undefined ? (given as string | null) : head;
+        chain.unshift(rev((chain[0]?.seq ?? 0) + 1, root, effectiveParent, typeof body.message === 'string' ? body.message : ''));
+        respond(res, 201, { seq: chain[0]!.seq, root_hash: root });
+        return;
+      }
+    }
+
+    const revMatch = /^\/api\/v1\/instances\/([^/]+)\/([^/]+)\/revisions\/([^/]+)$/.exec(p);
+    if (revMatch && req.method === 'GET') {
+      const ref = decodeURIComponent(revMatch[3]!);
+      const doc = docs.get(ref);
+      if (doc !== undefined) respond(res, 200, { root_hash: ref, document: doc, status: 'PRIVATE', source: null });
+      else respond(res, 404, { error: 'Revision not found', code: 'E_REVISION_NOT_FOUND' });
+      return;
+    }
+
+    respond(res, 404, { error: `no route: ${req.method} ${p}` });
+  });
+  await new Promise<void>((resolve) => server.listen(port, '127.0.0.1', resolve));
+});
+
+afterAll(() => {
+  restoreHubUrl();
+  server.close();
+});
+
+/** mock hub + 已登录凭据的配置家 */
+async function hubHome(): Promise<string> {
+  const dir = tempDataDir();
+  await init(dir);
+  useHubUrl(baseUrl);
+  fs.writeFileSync(
+    path.join(dir, 'practi.auth.json'),
+    JSON.stringify({
+      schema: 1,
+      client_id: 'mock-client',
+      resource: `${baseUrl}/cli`,
+      scope: 'practice:read practice:write practice:delete profile:write',
+      client_name: 'practi cli',
+      access_token: 'mock-access',
+      refresh_token: 'mock-refresh',
+      expires_at: Date.now() + 3_600_000,
+    }),
+  );
+  return dir;
+}
+
+const draftFile = (home: string, name: string): string => path.join(home, 'drafts', `${name}.json`);
+const metaFile = (home: string, name: string): string => path.join(home, 'drafts', `${name}.meta.json`);
+const readMeta = (home: string, name: string): Record<string, unknown> =>
+  JSON.parse(fs.readFileSync(metaFile(home, name), 'utf8')) as Record<string, unknown>;
+const hexOf = (file: string): string => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+
+/** 编辑工作稿（原样改内容，文档仍是合法 POP） */
+function editDraft(home: string, name: string, doc: unknown): void {
+  fs.writeFileSync(draftFile(home, name), `${JSON.stringify(doc, null, 2)}\n`, 'utf8');
+}
+
+/** 手写 meta（摆 pending_blobs 等用） */
+function writeMeta(home: string, name: string, patch: Record<string, unknown>): void {
+  fs.writeFileSync(
+    metaFile(home, name),
+    `${JSON.stringify({ version: 1, name, created_at: '2026-12-19T00:00:00.000Z', file_hash: null, source: null, base: null, last_push: null, pending_blobs: [], ...patch }, null, 2)}\n`,
+    'utf8',
+  );
+}
+
+describe('push：新建实例', () => {
+  it('不带 --to 的裸稿：POST instances（alias ""）→ main 落首版（parent null）；stdout action create；stderr 指 visibility；meta 全记', async () => {
+    resetHub();
+    const home = await hubHome();
+    await pop(home, ['new', 'tea', '--from', '-'], { input: JSON.stringify(DOC3) });
+    const out = await pop(home, ['push', 'tea']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(instancePosts).toEqual([{ name: 'tea', visibility: 'PRIVATE', alias: '' }]);
+    expect(revisionPosts).toHaveLength(1);
+    expect(revisionPosts[0]!.body.parent_hash).toBeNull();
+    expect(revisionPosts[0]!.body.message).toBe('Brew tea'); // 缺省说明＝文档名
+    expect(requestLog).toEqual(['instances', 'revision']);
+    expect(json(out.stdout)).toEqual({
+      practice: 'tester/tea',
+      branch: 'main',
+      action: 'create',
+      seq: 1,
+      root_hash: r3,
+      message: 'Brew tea',
+    });
+    expect(out.stderr).toMatch(/practi visibility tester\/tea public/);
+    const meta = readMeta(home, 'tea');
+    expect(meta.source).toEqual({ kind: 'instance', owner: OWNER, name: 'tea', branch: 'main', seq: null });
+    expect(meta.base).toEqual({ seq: 1, root_hash: r3 });
+    expect(meta.last_push).toMatchObject({ owner: OWNER, name: 'tea', branch: 'main', seq: 1, root_hash: r3 });
+    expect(meta.file_hash).toBe(hexOf(draftFile(home, 'tea'))); // 同步点
+    expect(meta.pending_blobs).toEqual([]);
+  });
+
+  it('署名是别名（PRACTI_ALIAS）→ 创建请求带那个别名、owner 回填别名空间', async () => {
+    resetHub();
+    const home = await hubHome();
+    await pop(home, ['new', 'tea', '--from', '-'], { input: JSON.stringify(DOC3) });
+    const out = await pop(home, ['push', 'tea'], { env: { PRACTI_ALIAS: ALIAS } });
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(instancePosts[0]).toMatchObject({ name: 'tea', alias: ALIAS });
+    expect(json(out.stdout).practice).toBe(`${ALIAS}/tea`);
+    expect(readMeta(home, 'tea').source).toEqual({ kind: 'instance', owner: ALIAS, name: 'tea', branch: 'main', seq: null });
+  });
+
+  it('--to 我的账号：主体键都不带；--to 别名：带 alias（aliases 清单查证）；--to 组织：带 org、owner_kind org', async () => {
+    resetHub();
+    const home = await hubHome();
+    await pop(home, ['new', 'tea', '--from', '-'], { input: JSON.stringify(DOC3) });
+
+    const mine = await pop(home, ['push', 'tea', '--to', `${OWNER}/tea-x`]);
+    expect(mine.code, `stdout=${mine.stdout} stderr=${mine.stderr}`).toBe(0);
+    expect(instancePosts[0]).toEqual({ name: 'tea-x', visibility: 'PRIVATE' }); // alias/org 键都不带
+    expect(json(mine.stdout).practice).toBe(`${OWNER}/tea-x`);
+
+    const aliasPush = await pop(home, ['push', 'tea', '--to', `${ALIAS}/tea-y`]);
+    expect(aliasPush.code, `stdout=${aliasPush.stdout} stderr=${aliasPush.stderr}`).toBe(0);
+    expect(instancePosts[1]).toEqual({ name: 'tea-y', visibility: 'PRIVATE', alias: ALIAS });
+    expect(json(aliasPush.stdout).practice).toBe(`${ALIAS}/tea-y`);
+
+    const orgPush = await pop(home, ['push', 'tea', '--to', `${ORG}/tea-z`]);
+    expect(orgPush.code, `stdout=${orgPush.stdout} stderr=${orgPush.stderr}`).toBe(0);
+    expect(instancePosts[2]).toEqual({ name: 'tea-z', visibility: 'PRIVATE', org: ORG });
+    expect(json(orgPush.stdout).practice).toBe(`${ORG}/tea-z`);
+    expect(readMeta(home, 'tea').source).toEqual({ kind: 'instance', owner: ORG, name: 'tea-z', branch: 'main', seq: null });
+  });
+
+  it('--to 组织查无（三不靠）→ 原码透传 + 「neither your account…」的 hint', async () => {
+    resetHub();
+    const home = await hubHome();
+    await pop(home, ['new', 'tea', '--from', '-'], { input: JSON.stringify(DOC3) });
+    const out = await pop(home, ['push', 'tea', '--to', 'ghost-org/tea']);
+    expect(out.code).toBe(1);
+    const err = json(out.stdout).error;
+    expect(err.code).toBe('E_ORG_NOT_FOUND');
+    expect(err.hint).toMatch(/neither your account, nor one of your aliases, nor an organization you belong to/);
+    expect(err.hint).toContain('practi alias create');
+    expect(revisionPosts).toHaveLength(0);
+  });
+
+  it('重名（E_DUPLICATE，视图 404 后创建时撞名——并发竞态形态）→ hint 指 practi pull 或 --to 换名；零 revision 请求', async () => {
+    resetHub();
+    seedInstance(`${OWNER}/tea`, [{ doc: DOC1, message: 'first' }]);
+    const home = await hubHome();
+    await pop(home, ['new', 'other', '--from', '-'], { input: JSON.stringify(DOC3) });
+    // 视图对 other 地址 404（实例不在），创建时撞上已有同名——mock 用覆写应答模拟这个竞态
+    createReplyOverride = { status: 409, body: { code: 'E_DUPLICATE', message: 'You already have an instance named "other"' } };
+    const out = await pop(home, ['push', 'other', '--to', `${OWNER}/other`]);
+    expect(out.code).toBe(1);
+    const err = json(out.stdout).error;
+    expect(err.code).toBe('E_DUPLICATE');
+    expect(err.hint).toContain('practi pull tester/other');
+    expect(err.hint).toContain('--to');
+    expect(requestLog).toEqual(['instances']);
+    expect(revisionPosts).toHaveLength(0);
+  });
+});
+
+describe('push：追加', () => {
+  it('拉来的稿推回去：基准=meta.base==支头、说明缺省 update、meta 更新到新头', async () => {
+    resetHub();
+    seedInstance(`${OWNER}/tea`, [{ doc: DOC1, message: 'first revision' }, { doc: DOC2, message: 'second revision' }]);
+    const home = await hubHome();
+    await pop(home, ['pull', `${OWNER}/tea`]);
+    editDraft(home, 'tea', DOC3);
+    const out = await pop(home, ['push', 'tea', '--no-origin']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(revisionPosts).toHaveLength(1);
+    expect(revisionPosts[0]!.body.parent_hash).toBe(r2);
+    expect(revisionPosts[0]!.body.message).toBe('update'); // 追加的缺省说明
+    expect(revisionPosts[0]!.body.document).toEqual(DOC3);
+    expect(json(out.stdout)).toEqual({ practice: 'tester/tea', branch: 'main', action: 'commit', seq: 3, root_hash: r3, message: 'update' });
+    const meta = readMeta(home, 'tea');
+    expect(meta.source).toEqual({ kind: 'instance', owner: OWNER, name: 'tea', branch: 'main', seq: null });
+    expect(meta.base).toEqual({ seq: 3, root_hash: r3 });
+    expect(meta.last_push).toMatchObject({ seq: 3, root_hash: r3 });
+    expect(meta.file_hash).toBe(hexOf(draftFile(home, 'tea')));
+  });
+
+  it('--base vN／哈希（前缀）显式声明基准；--base 不是支头 → 本地拒 E_HEAD_MOVED（hint 三条路），零写请求', async () => {
+    resetHub();
+    const chain = [{ doc: DOC1, message: 'first revision' }, { doc: DOC2, message: 'second revision' }];
+    seedInstance(`${OWNER}/tea`, chain);
+    seedInstance(`${OWNER}/tea2`, chain);
+    seedInstance(`${OWNER}/tea3`, chain);
+    const home = await hubHome();
+    await pop(home, ['new', 'fresh', '--from', '-'], { input: JSON.stringify(DOC3) });
+
+    const vBase = await pop(home, ['push', 'fresh', '--to', `${OWNER}/tea`, '--base', 'v2', '--no-origin']);
+    expect(vBase.code, `stdout=${vBase.stdout} stderr=${vBase.stderr}`).toBe(0);
+    expect(revisionPosts[0]!.body.parent_hash).toBe(r2);
+
+    await pop(home, ['new', 'fresh2', '--from', '-'], { input: JSON.stringify(DOC3) });
+    const byHash = await pop(home, ['push', 'fresh2', '--to', `${OWNER}/tea2`, '--base', r2.slice(0, 19), '--no-origin']);
+    expect(byHash.code, `stdout=${byHash.stdout} stderr=${byHash.stderr}`).toBe(0);
+    expect(revisionPosts[1]!.body.parent_hash).toBe(r2);
+
+    await pop(home, ['new', 'stale', '--from', '-'], { input: JSON.stringify(DOC3) });
+    const moved = await pop(home, ['push', 'stale', '--to', `${OWNER}/tea3`, '--base', 'v1']);
+    expect(moved.code).toBe(1);
+    const err = json(moved.stdout).error;
+    expect(err.code).toBe('E_HEAD_MOVED');
+    expect(err.hint).toMatch(/practi pull tester\/tea3@main/);
+    expect(err.hint).toMatch(/practi push stale --to tester\//);
+    expect(err.hint).toContain('@<new-branch>');
+    expect(revisionPosts).toHaveLength(2); // 前两次成功，本地拒零请求
+  });
+
+  it('支头在本地基准之后动了（pull 后 hub 又走了）→ E_HEAD_MOVED 零写请求；缺基准（无 --base 也无可用 meta.base）→ 用法错 64', async () => {
+    resetHub();
+    seedInstance(`${OWNER}/tea`, [{ doc: DOC1, message: 'first revision' }, { doc: DOC2, message: 'second revision' }]);
+    const home = await hubHome();
+    await pop(home, ['pull', `${OWNER}/tea`]);
+    // hub 头往前走了（本地稿还基于 v2）
+    const branches = instances.get(`${OWNER}/tea`)!;
+    branches.get('main')!.unshift(rev(3, r3, r2, 'third revision'));
+    docs.set(r3, DOC3);
+    editDraft(home, 'tea', DOC3);
+    const moved = await pop(home, ['push', 'tea']);
+    expect(moved.code).toBe(1);
+    expect(json(moved.stdout).error.code).toBe('E_HEAD_MOVED');
+    expect(requestLog).toEqual([]); // 零写请求
+
+    const noBase = await pop(home, ['new', 'fresh', '--from', '-'], { input: JSON.stringify(DOC3) });
+    expect(noBase.code).toBe(0);
+    const usage = await pop(home, ['push', 'fresh', '--to', `${OWNER}/tea`, '--no-origin']);
+    expect(usage.code).toBe(64);
+    expect(json(usage.stdout).error.code).toBe('E_USAGE');
+    expect(json(usage.stdout).error.message).toMatch(/declare what you based it on with --base, or pull it first/);
+    expect(requestLog).toEqual([]);
+  });
+
+  it('文档根 == 支头 → action none、零写请求；meta 记同步点（base/last_push/file_hash）', async () => {
+    resetHub();
+    seedInstance(`${OWNER}/tea`, [{ doc: DOC1, message: 'first revision' }, { doc: DOC2, message: 'second revision' }]);
+    const home = await hubHome();
+    await pop(home, ['pull', `${OWNER}/tea`]);
+    const out = await pop(home, ['push', 'tea']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(json(out.stdout)).toEqual({
+      practice: 'tester/tea',
+      branch: 'main',
+      action: 'none',
+      root_hash: r2,
+      message: `nothing to push — the draft matches tester/tea@main v2 (${r2.slice('sha256:'.length, 'sha256:'.length + 12)})`,
+    });
+    expect(requestLog).toEqual([]);
+    const meta = readMeta(home, 'tea');
+    expect(meta.base).toEqual({ seq: 2, root_hash: r2 });
+    expect(meta.last_push).toMatchObject({ seq: 2, root_hash: r2 });
+    expect(meta.file_hash).toBe(hexOf(draftFile(home, 'tea')));
+  });
+
+  it('hub 回 409 E_HEAD_MOVED → 同款 hint；hub 回 E_BLOB_MISSING → 不自动重试，hint 指 blob add', async () => {
+    resetHub();
+    seedInstance(`${OWNER}/tea`, [{ doc: DOC1, message: 'first revision' }, { doc: DOC2, message: 'second revision' }]);
+    const home = await hubHome();
+    await pop(home, ['pull', `${OWNER}/tea`]);
+    editDraft(home, 'tea', DOC3);
+
+    failNextRevision = { status: 409, body: { code: 'E_HEAD_MOVED', message: 'branch head moved' } };
+    const conflict = await pop(home, ['push', 'tea', '--no-origin']);
+    expect(conflict.code).toBe(1);
+    const moved = json(conflict.stdout).error;
+    expect(moved.code).toBe('E_HEAD_MOVED');
+    expect(moved.status).toBe(409);
+    expect(moved.hint).toContain('@<new-branch>');
+    expect(revisionPosts).toHaveLength(1);
+
+    const attached = { ...DOC3, attachments: [{ name: 'fig.png', hash: FIG_HASH, mime: 'image/png', size: BLOB_BYTES.length }] };
+    editDraft(home, 'tea', attached);
+    const missing = await pop(home, ['push', 'tea', '--no-origin']);
+    expect(missing.code).toBe(1);
+    const blobErr = json(missing.stdout).error;
+    expect(blobErr.code).toBe('E_BLOB_MISSING');
+    expect(blobErr.hint).toMatch(/practi blob add tea <file> --at <node>, then push again/);
+    expect(revisionPosts).toHaveLength(2); // 只试了一次，不自动重试
+  });
+
+  it('预检不过（E_ 级文档）→ E_LOCAL（details 带 findings）、零请求；稿不存在 → E_DRAFT_NOT_FOUND；未登录 → 退出 2', async () => {
+    resetHub();
+    seedInstance(`${OWNER}/tea`, [{ doc: DOC1, message: 'first revision' }]);
+    const home = await hubHome();
+    await pop(home, ['new', 'broken', '--from', '-'], { input: JSON.stringify(DOC_E) });
+    const bad = await pop(home, ['push', 'broken']);
+    expect(bad.code).toBe(1);
+    const err = json(bad.stdout).error;
+    expect(err.code).toBe('E_LOCAL');
+    expect(err.details[0]!.code).toBe('E_SCHEMA');
+    expect(err.hint).toMatch(/practi lint broken/);
+    expect(requestLog).toEqual([]);
+
+    const ghost = await pop(home, ['push', 'ghost']);
+    expect(ghost.code).toBe(1);
+    expect(json(ghost.stdout).error.code).toBe('E_DRAFT_NOT_FOUND');
+    expect(json(ghost.stdout).error.hint).toContain('practi ls');
+
+    const bare = tempDataDir();
+    await init(bare);
+    useHubUrl(baseUrl);
+    await pop(bare, ['new', 'lonely']);
+    const anon = await pop(bare, ['push', 'lonely']);
+    expect(anon.code).toBe(2);
+    expect(json(anon.stdout).error.code).toBe('E_NOT_LOGGED_IN');
+  });
+});
+
+describe('push：隐式建支', () => {
+  it('基准已登记 → POST branches 带 from_hash=base.root_hash，首版接在它后面', async () => {
+    resetHub();
+    seedInstance(`${OWNER}/tea`, [{ doc: DOC1, message: 'first revision' }, { doc: DOC2, message: 'second revision' }]);
+    const home = await hubHome();
+    await pop(home, ['pull', `${OWNER}/tea`]);
+    editDraft(home, 'tea', DOC3);
+    const out = await pop(home, ['push', 'tea', '--to', `${OWNER}/tea@dev`, '--no-origin']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(branchPosts).toEqual([{ name: 'dev', from_hash: r2 }]);
+    expect(requestLog).toEqual(['branch', 'revision']);
+    expect(revisionPosts[0]!.branch).toBe('dev');
+    expect(revisionPosts[0]!.body.parent_hash).toBe(r2);
+    expect(json(out.stdout)).toMatchObject({ practice: 'tester/tea', branch: 'dev', action: 'commit', seq: 3 });
+    expect(readMeta(home, 'tea').source).toEqual({ kind: 'instance', owner: OWNER, name: 'tea', branch: 'dev', seq: null });
+  });
+
+  it('基准未登记 → 建支不带 from_hash（默认支头起步）；--base vN 与支头对上后照常追加', async () => {
+    resetHub();
+    seedInstance(`${OWNER}/tea`, [{ doc: DOC1, message: 'first revision' }, { doc: DOC2, message: 'second revision' }]);
+    seedDoc(DOC_LOOSE);
+    const home = await hubHome();
+    const loose = await pop(home, ['pull', rLoose]);
+    expect(loose.code).toBe(0);
+    const draft = json(loose.stdout).draft as string;
+    editDraft(home, draft, DOC3);
+    const out = await pop(home, ['push', draft, '--to', `${OWNER}/tea@dev`, '--base', 'v2', '--no-origin']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(branchPosts).toEqual([{ name: 'dev' }]); // from_hash 键不出现
+    expect(revisionPosts[0]!.body.parent_hash).toBe(r2);
+    expect(json(out.stdout)).toMatchObject({ branch: 'dev', action: 'commit', seq: 3 });
+  });
+});
+
+describe('push：附件先传再写', () => {
+  it('pending_blobs 里的附件先 PUT 再 POST revisions（顺序断言）；stderr 一行一件；成功后 pending 清空、stdout 带 uploaded_blobs', async () => {
+    resetHub();
+    seedInstance(`${OWNER}/tea`, [{ doc: DOC1, message: 'first revision' }, { doc: DOC2, message: 'second revision' }]);
+    const home = await hubHome();
+    await pop(home, ['pull', `${OWNER}/tea`]);
+    // 作者先写引用（此刻媒体引用悬空、没有 attachments 表），再用 blob add --at 挂上
+    editDraft(home, 'tea', {
+      ...DOC3,
+      content: 'See ![fig](fig.png) for the pouring diagram, then steep as described at length here.',
+    });
+    const bytesFile = path.join(tempDataDir(), 'fig.png');
+    fs.writeFileSync(bytesFile, BLOB_BYTES);
+    const added = await pop(home, ['blob', 'add', 'tea', bytesFile, '--at', 'Brew tea']);
+    expect(added.code, `stdout=${added.stdout} stderr=${added.stderr}`).toBe(0);
+
+    const out = await pop(home, ['push', 'tea', '--no-origin']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(requestLog).toEqual(['blob', 'revision']); // 先传字节再写文档
+    expect(out.stderr).toMatch(new RegExp(`uploading fig\\.png \\(${BLOB_BYTES.length} bytes\\)`));
+    expect(blobWrites.get(FIG_HASH)!.equals(BLOB_BYTES)).toBe(true);
+    expect(revisionPosts[0]!.body.parent_hash).toBe(r2);
+    const body = json(out.stdout) as { uploaded_blobs?: string[] };
+    expect(body.uploaded_blobs).toEqual(['fig.png']);
+    expect(readMeta(home, 'tea').pending_blobs).toEqual([]); // 已上传的条目移除
+  });
+
+  it('本地缺字节 → E_BLOB_MISSING（hint 指 blob add），零写请求；hub 拒收 → 原码透传', async () => {
+    resetHub();
+    seedInstance(`${OWNER}/tea`, [{ doc: DOC1, message: 'first revision' }, { doc: DOC2, message: 'second revision' }]);
+    const home = await hubHome();
+    await pop(home, ['pull', `${OWNER}/tea`]);
+    const attached = { ...DOC3, content: 'See ![fig](fig.png) in detail, then steep as described at length here.', attachments: [{ name: 'fig.png', hash: FIG_HASH, mime: 'image/png', size: BLOB_BYTES.length }] };
+    editDraft(home, 'tea', attached);
+    writeMeta(home, 'tea', { source: { kind: 'instance', owner: OWNER, name: 'tea', branch: 'main', seq: null }, base: { seq: 2, root_hash: r2 }, file_hash: hexOf(draftFile(home, 'tea')), pending_blobs: [{ name: 'fig.png', hash: FIG_HASH, mime: 'image/png', size: BLOB_BYTES.length }] });
+
+    const missing = await pop(home, ['push', 'tea', '--no-origin']);
+    expect(missing.code).toBe(1);
+    const err = json(missing.stdout).error;
+    expect(err.code).toBe('E_BLOB_MISSING');
+    expect(err.hint).toMatch(/practi blob add tea <file> --at <node>, then push again/);
+    expect(requestLog).toEqual([]); // 零写请求
+
+    // 字节在、hub 拒：原码 + hub 的 message
+    fs.mkdirSync(path.join(home, 'blobs', FIG_HASH.slice(7, 9)), { recursive: true });
+    fs.writeFileSync(path.join(home, 'blobs', FIG_HASH.slice(7, 9), FIG_HASH.slice(7)), BLOB_BYTES);
+    blobRejectOnce = 'rejected by the moderation gate';
+    const rejected = await pop(home, ['push', 'tea', '--no-origin']);
+    expect(rejected.code).toBe(1);
+    const rejErr = json(rejected.stdout).error;
+    expect(rejErr.code).toBe('E_BLOB_REJECTED');
+    expect(rejErr.message).toContain('rejected by the moderation gate');
+    expect(revisionPosts).toHaveLength(0);
+  });
+});
+
+describe('push：自动 origin（diff 在展开文档上做，回填内联节点，引用保持引用）', () => {
+  it('改动节点带上 origin=[旧根]：POST 的 document 与写回的工作稿都有 origin、root_hash 是应用后的根', async () => {
+    resetHub();
+    seedInstance(`${OWNER}/tea`, [{ doc: DOC1, message: 'first revision' }, { doc: DOC2, message: 'second revision' }]);
+    const home = await hubHome();
+    await pop(home, ['pull', `${OWNER}/tea`]);
+    editDraft(home, 'tea', DOC3);
+    const out = await pop(home, ['push', 'tea']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(out.stderr).toMatch(/origin written to 1 node\(s\)/);
+    const withOrigin = { ...DOC3, origin: [r2] };
+    const appliedRoot = parseDocument(withOrigin).rootHash;
+    expect(revisionPosts[0]!.body.document).toEqual(withOrigin);
+    expect(json(out.stdout).root_hash).toBe(appliedRoot);
+    // 工作稿写回：带 origin 的那份
+    expect(JSON.parse(fs.readFileSync(draftFile(home, 'tea'), 'utf8'))).toEqual(withOrigin);
+    expect(readMeta(home, 'tea').base).toEqual({ seq: 3, root_hash: appliedRoot });
+    expect(readMeta(home, 'tea').file_hash).toBe(hexOf(draftFile(home, 'tea')));
+  });
+
+  it('带 {hash} 引用的稿：origin 只回填到内联节点，子引用原样保留；与 --no-origin 对照', async () => {
+    resetHub();
+    seedInstance(`${OWNER}/tea`, [{ doc: P_DOC, message: 'composite head' }]);
+    seedDoc(LEAF_DOC);
+    const home = await hubHome();
+    await pop(home, ['pull', `${OWNER}/tea`]);
+    // 作者把子树换成引用、再改根的描述——根因此真的变了（否则推出去是 none）
+    editDraft(home, 'tea', { type: 'practice', name: 'Composite', description: 'a composite practice, refined by hand', op: 'seq', children: [{ hash: rLeaf }] });
+    const out = await pop(home, ['push', 'tea']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(out.stderr).toMatch(/origin written to 1 node\(s\)/);
+    const posted = revisionPosts[0]!.body.document as Record<string, unknown>;
+    expect(posted.children).toEqual([{ hash: rLeaf }]); // 引用保持引用
+    expect(posted.origin).toEqual([rP]);
+    // 写回的工作稿同样：引用是引用、根带 origin
+    const saved = JSON.parse(fs.readFileSync(draftFile(home, 'tea'), 'utf8')) as Record<string, unknown>;
+    expect(saved.children).toEqual([{ hash: rLeaf }]);
+    expect(saved.origin).toEqual([rP]);
+    // hub 侧展开后的根 = preflight 算出的根（stdout 的 root_hash）
+    expect(json(out.stdout).root_hash).toBe(parseDocument(expandDoc({ ...saved })).rootHash);
+  });
+});
+
+describe('push：--amend 与 --force', () => {
+  it('--amend：force 请求体（旧头换成新根、说明沿用、其他版本带齐、documents 只带新文档）；stdout action amend', async () => {
+    resetHub();
+    seedInstance(`${OWNER}/tea`, [{ doc: DOC1, message: 'first revision' }, { doc: DOC2, message: 'second revision' }]);
+    const home = await hubHome();
+    await pop(home, ['pull', `${OWNER}/tea`]);
+    editDraft(home, 'tea', DOC3);
+    const out = await pop(home, ['push', 'tea', '--amend']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    const post = revisionPosts[0]!;
+    expect(post.force).toBe(true);
+    const withOrigin = { ...DOC3, origin: [r1] }; // amend 的 diff 基准＝被替换那版的父文档 DOC1
+    const appliedRoot = parseDocument(withOrigin).rootHash;
+    expect(post.body.commits).toEqual([
+      { root_hash: appliedRoot, parent_hash: r1, message: 'second revision' }, // 说明沿用被替换那版
+      { root_hash: r1, parent_hash: null, message: 'first revision' },
+    ]);
+    expect(post.body.documents).toEqual([{ root_hash: appliedRoot, document: withOrigin }]);
+    expect(post.body.branches).toEqual({ main: appliedRoot });
+    expect(json(out.stdout)).toEqual({ practice: 'tester/tea', branch: 'main', action: 'amend', seq: 2, root_hash: appliedRoot, message: 'second revision' });
+    expect(readMeta(home, 'tea').base).toEqual({ seq: 2, root_hash: appliedRoot });
+  });
+
+  it('--amend 复查支头被动 → 中止零写请求；空支上 --amend → 报错「没有可替换的版本」', async () => {
+    resetHub();
+    seedInstance(`${OWNER}/tea`, [{ doc: DOC1, message: 'first revision' }, { doc: DOC2, message: 'second revision' }]);
+    const home = await hubHome();
+    await pop(home, ['pull', `${OWNER}/tea`]);
+    editDraft(home, 'tea', DOC3);
+    swapHeadOnViewNo = 3; // pull 占了 #1；push 的初取视图是 #2、复查是 #3
+    const out = await pop(home, ['push', 'tea', '--amend']);
+    expect(out.code).toBe(1);
+    expect(json(out.stdout).error.message).toMatch(/moved while this document was being prepared/);
+    expect(revisionPosts).toHaveLength(0);
+    expect(requestLog).toEqual([]);
+
+    const fresh = await hubHome();
+    seedInstance(`${OWNER}/blank`, []); // 实例在、main 空链
+    await pop(fresh, ['new', 'empty', '--from', '-'], { input: JSON.stringify(DOC3) });
+    const empty = await pop(fresh, ['push', 'empty', '--to', `${OWNER}/blank`, '--amend']);
+    expect(empty.code).toBe(1);
+    expect(json(empty.stdout).error.message).toMatch(/has no revisions to amend/);
+  });
+
+  it('--force：单条提交 parent null、支表只留目标支、dropped 回传；meta.base 落新头 seq 1', async () => {
+    resetHub();
+    seedInstance(`${OWNER}/tea`, [{ doc: DOC1, message: 'first revision' }, { doc: DOC2, message: 'second revision' }]);
+    forceDropped = 2;
+    const home = await hubHome();
+    await pop(home, ['pull', `${OWNER}/tea`]);
+    editDraft(home, 'tea', DOC3);
+    const out = await pop(home, ['push', 'tea', '--force']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    const post = revisionPosts[0]!;
+    expect(post.force).toBe(true);
+    expect(post.body.commits).toEqual([{ root_hash: r3, parent_hash: null, message: 'Brew tea' }]); // force 不写 origin；说明缺省=文档名
+    expect(post.body.documents).toEqual([{ root_hash: r3, document: DOC3 }]);
+    expect(post.body.branches).toEqual({ main: r3 });
+    expect(json(out.stdout)).toEqual({ practice: 'tester/tea', branch: 'main', action: 'force', seq: 1, root_hash: r3, message: 'Brew tea', dropped: 2 });
+    expect(readMeta(home, 'tea').base).toEqual({ seq: 1, root_hash: r3 });
+  });
+
+  it('用法错：--amend 与 --force 互斥、与 --base 同给都是 64、新建模式上 --amend/--force 也是 64', async () => {
+    resetHub();
+    const home = await hubHome();
+    await pop(home, ['new', 'tea', '--from', '-'], { input: JSON.stringify(DOC3) });
+
+    const both = await pop(home, ['push', 'tea', '--amend', '--force']);
+    expect(both.code).toBe(64);
+    expect(json(both.stdout).error.code).toBe('E_USAGE');
+    expect(json(both.stdout).error.message).toMatch(/mutually exclusive/);
+    expect(requestLog).toEqual([]);
+
+    const amendBase = await pop(home, ['push', 'tea', '--to', `${OWNER}/tea`, '--amend', '--base', 'v1']);
+    expect(amendBase.code).toBe(64);
+    expect(json(amendBase.stdout).error.message).toMatch(/--base does not combine with --amend/);
+
+    const forceBase = await pop(home, ['push', 'tea', '--to', `${OWNER}/tea`, '--force', '--base', 'v1']);
+    expect(forceBase.code).toBe(64);
+    expect(json(forceBase.stdout).error.message).toMatch(/--base does not combine with --force/);
+
+    const amendCreate = await pop(home, ['push', 'tea', '--to', `${OWNER}/nowhere`, '--amend']);
+    expect(amendCreate.code).toBe(64);
+    expect(json(amendCreate.stdout).error.message).toMatch(/needs an existing practice/);
+    expect(instancePosts).toHaveLength(0); // 没有建出实例
+    expect(requestLog).toEqual([]);
+  });
+});

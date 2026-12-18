@@ -34,6 +34,9 @@ export interface AutoOriginResult {
   written: number;
   /** 应用后的节点集（键＝最终哈希；未变的节点键＝原哈希） */
   nodes: Map<string, PNode>;
+  /** 本次写入的 origin：键＝节点**写 origin 前**的哈希（newNodes 里的键），值＝写进去的来路。
+   *  push 用它把 origin 回填到作者文档的内联节点上（引用保持引用）——本地 commit 不用。 */
+  writes: ReadonlyMap<string, string[]>;
 }
 
 export interface AutoOriginOpts {
@@ -157,7 +160,7 @@ export function originClosure(starts: readonly string[], lookup: (hash: string) 
 export function autoOrigin(opts: AutoOriginOpts): AutoOriginResult {
   const { baseNodes, baseRoot, newNodes, newRoot, persist } = opts;
   if (baseRoot === null || baseRoot === newRoot || !baseNodes.has(baseRoot) || !newNodes.has(newRoot)) {
-    return { root: newRoot, written: 0, nodes: newNodes };
+    return { root: newRoot, written: 0, nodes: newNodes, writes: new Map() };
   }
 
   const oldTree = indexTree(baseRoot, baseNodes);
@@ -178,7 +181,7 @@ export function autoOrigin(opts: AutoOriginOpts): AutoOriginResult {
     writes.set(ne.hash, canonicalOrigin([old.hash, ...originClosure(old.node.origin ?? [], lookup)]));
   }
   if (writes.size === 0) {
-    return { root: newRoot, written: 0, nodes: newNodes };
+    return { root: newRoot, written: 0, nodes: newNodes, writes: new Map() };
   }
 
   // 自底向上重算：children pin 与 inputs.from 都换最终哈希（被引用的节点带上 origin 后
@@ -209,7 +212,7 @@ export function autoOrigin(opts: AutoOriginOpts): AutoOriginResult {
     return fh;
   };
   const root = finalize(newRoot);
-  return { root, written: writes.size, nodes: finalNodes };
+  return { root, written: writes.size, nodes: finalNodes, writes };
 }
 
 /** 文档（未知深度的 JSON 树）里有没有任何节点带非空 origin——push/直推 commit 的
