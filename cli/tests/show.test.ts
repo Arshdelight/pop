@@ -300,3 +300,75 @@ describe('show: notice and the derived external-input / final-output lists (spec
     }
   });
 });
+
+// POP 3.0.0 §7 选择相对推导：--choose 可重复，两张表沿所选分支聚合；没选完两表缺省、
+// choicesNeeded 列出待选、stderr 一行提醒
+describe('show --choose: selection-relative derivation (POP 3.0.0)', () => {
+  const CHOICE_DOC = {
+    name: 'Make a hot drink',
+    description: 'tea or espresso, reader decides',
+    op: 'choice',
+    children: [
+      { name: 'Brew tea', content: 'Steep loose leaves for four minutes.', inputs: [{ name: 'tea leaves' }], outputs: [{ name: 'cup of tea' }] },
+      { name: 'Pull espresso', content: 'Pull a double shot from the machine.', inputs: [{ name: 'espresso beans' }], outputs: [{ name: 'espresso' }] },
+    ],
+  };
+
+  async function setupChoice(): Promise<{ home: string; repo: string; root: string; b1: string; b2: string }> {
+    const home = tempDataDir();
+    await init(home);
+    const parent = tempDataDir();
+    const file = writeDoc(parent, 'choice.json', CHOICE_DOC);
+    await runIn(parent, home, ['new', 'hot-drink', '--base', file]);
+    const repo = path.join(parent, 'hot-drink');
+    const root = chainOf(repo).commits[0]!.root;
+    const nodes = loadWorkspace(path.join(repo, '.practi')).nodes;
+    const rootNode = nodes.get(root)! as { children: { hash: string }[] };
+    return { home, repo, root, b1: rootNode.children[0]!.hash, b2: rootNode.children[1]!.hash };
+  }
+
+  it('没给 --choose：externalInputs/finalOutputs 缺省、choicesNeeded 列出待选、stderr 一行', async () => {
+    const { home, repo, root, b1, b2 } = await setupChoice();
+    const r = await runIn(repo, home, ['show', root]);
+    expect(r.code, r.stderr).toBe(0);
+    const view = json(r.stdout) as {
+      externalInputs?: unknown;
+      finalOutputs?: unknown;
+      choicesNeeded: Array<{ nodeHash: string; name: string; branches: Array<{ branchHash: string; name?: string }> }>;
+    };
+    expect('externalInputs' in view).toBe(false);
+    expect('finalOutputs' in view).toBe(false);
+    expect(view.choicesNeeded).toHaveLength(1);
+    expect(view.choicesNeeded[0]!.nodeHash).toBe(root);
+    expect(view.choicesNeeded[0]!.branches.map((b) => `${b.branchHash}:${b.name}`).sort()).toEqual([`${b1}:Brew tea`, `${b2}:Pull espresso`].sort());
+    expect(r.stderr).toContain('1 choice(s) still undecided');
+  });
+
+  it('--choose（≥4 位前缀）：只沿所选分支出两张表；换分支重跑', async () => {
+    const { home, repo, root, b1, b2 } = await setupChoice();
+    const tea = await runIn(repo, home, ['show', root, '--choose', `${root.slice(7, 15)}:${b1.slice(7, 15)}`]);
+    expect(tea.code, tea.stderr).toBe(0);
+    const teaView = json(tea.stdout) as { externalInputs: { name: string }[]; finalOutputs: { name: string }[]; choicesNeeded?: unknown };
+    expect(teaView.choicesNeeded).toBeUndefined();
+    expect(teaView.externalInputs.map((d) => d.name)).toEqual(['tea leaves']);
+    expect(teaView.finalOutputs.map((d) => d.name)).toEqual(['cup of tea']);
+    expect(tea.stderr).not.toContain('still undecided');
+
+    const esp = await runIn(repo, home, ['show', root, '--choose', `${root.slice(7, 15)}:${b2.slice(7, 15)}`]);
+    expect(esp.code).toBe(0);
+    const espView = json(esp.stdout) as { externalInputs: { name: string }[]; finalOutputs: { name: string }[] };
+    expect(espView.externalInputs.map((d) => d.name)).toEqual(['espresso beans']);
+    expect(espView.finalOutputs.map((d) => d.name)).toEqual(['espresso']);
+  });
+
+  it('没有选择节点的文档带 --choose → E_NO_SUCH_BRANCH；文法不对 → E_USAGE', async () => {
+    const { home, repo, root } = await setup();
+    const bad = await runIn(repo, home, ['show', root, '--choose', `${root.slice(7, 15)}:${root.slice(7, 15)}`]);
+    expect(bad.code).toBe(1);
+    expect((json(bad.stdout).error as { code: string }).code).toBe('E_NO_SUCH_BRANCH');
+
+    const syntax = await runIn(repo, home, ['show', root, '--choose', 'missing-colon']);
+    expect(syntax.code).toBe(64);
+    expect((json(syntax.stdout).error as { code: string }).code).toBe('E_USAGE');
+  });
+});

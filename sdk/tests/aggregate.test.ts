@@ -198,3 +198,135 @@ describe('aggregateView', () => {
     expect(() => aggregateView(GHOST, new Map())).toThrowError(/does not exist/);
   });
 });
+
+/**
+ * 选择相对推导（§7，POP 3.0.0）：读根之下有 choice 时，「要什么／出什么」相对一份选择
+ * 推导——给了选择整体只沿被选分支；没给选择两张表不得呈现（并集是推断），并报告还差
+ * 哪些选择。选择是读时上下文：不存储、不进哈希、不进文档。
+ */
+describe('selection-relative aggregation (POP 3.0.0)', () => {
+  /** 玻璃壶分支：需买入、出「glass of tea」；盖碗分支：出「gaiwan tea」、附照片 */
+  function choiceFixture(): { nodes: Map<string, PNode>; rootH: string; pickH: string; gaiwanH: string; glassH: string } {
+    const nodes = new Map<string, PNode>();
+    const boilH = put(nodes, action('Boil water', { outputs: [{ name: 'boiling water' }] }));
+    const gaiwanH = put(nodes, action('Gaiwan brew', {
+      inputs: [{ name: 'boiling water', from: boilH }],
+      outputs: [{ name: 'gaiwan tea' }],
+      attachments: [{ name: 'photo', hash: FAKE }],
+    }));
+    const glassH = put(nodes, action('Glass brew', {
+      inputs: [{ name: 'boiling water', from: boilH }],
+      outputs: [{ name: 'glass of tea' }],
+    }));
+    const pickH = put(nodes, practice('Pick', 'choice', [gaiwanH, glassH]));
+    const rootH = put(nodes, practice('Make tea', 'seq', [boilH, pickH]));
+    return { nodes, rootH, pickH, gaiwanH, glassH };
+  }
+
+  it('zero change: a document without choice nodes reads exactly as before — both tables present, no choicesNeeded', () => {
+    const nodes = new Map<string, PNode>();
+    const boilH = put(nodes, action('Boil water', { outputs: [{ name: 'boiling water' }] }));
+    const pourH = put(nodes, action('Pour', { inputs: [{ name: 'boiling water', from: boilH }], outputs: [{ name: 'cup of tea' }] }));
+    const p = put(nodes, practice('Make tea', 'seq', [boilH, pourH]));
+    const v = aggregateView(p, nodes);
+    expect(v.externalInputs).toEqual([]); // 与 2.x 逐字段一致（空数组也在）
+    expect(v.finalOutputs).toEqual([{ name: 'cup of tea', spec: undefined, refHash: pourH }]);
+    expect('choicesNeeded' in v).toBe(false);
+    expect('choicesNeeded' in aggregateView(boilH, nodes)).toBe(false);
+  });
+
+  it('a made selection: the whole view follows only the selected branch (steps, attachments, flow, both tables)', () => {
+    const { nodes, rootH, pickH, gaiwanH, glassH } = choiceFixture();
+    const v = aggregateView(rootH, nodes, { choices: [{ nodeHash: pickH, branchHash: gaiwanH }] });
+    expect(v.steps.map(s => s.name)).toEqual(['Boil water', 'Gaiwan brew']);
+    expect(v.steps.find(s => s.name === 'Gaiwan brew')!.note).toBeUndefined(); // 被选分支是要走的路，不是备选
+    expect(v.attachments.map(a => a.name)).toEqual(['photo']);
+    expect(v.finalOutputs).toEqual([{ name: 'gaiwan tea', refHash: gaiwanH }]);
+    expect(v.externalInputs).toEqual([]); // boiling water 由树内的 Boil water 供给
+    expect('choicesNeeded' in v).toBe(false);
+
+    const other = aggregateView(rootH, nodes, { choices: [{ nodeHash: pickH, branchHash: glassH }] });
+    expect(other.steps.map(s => s.name)).toEqual(['Boil water', 'Glass brew']);
+    expect(other.attachments).toEqual([]);
+    expect(other.finalOutputs).toEqual([{ name: 'glass of tea', refHash: glassH }]);
+  });
+
+  it('no selection: steps stay full (each branch marked "choose one"), both tables omitted, the choice reported', () => {
+    const { nodes, rootH, pickH, gaiwanH, glassH } = choiceFixture();
+    const v = aggregateView(rootH, nodes);
+    expect(v.steps.map(s => s.name)).toEqual(['Boil water', 'Gaiwan brew', 'Glass brew']); // 步骤照旧全量
+    expect(v.steps.find(s => s.name === 'Gaiwan brew')!.note).toContain('choose one');
+    expect(v.attachments.map(a => a.name)).toEqual(['photo']);
+    expect('externalInputs' in v).toBe(false); // 两张表缺省——替它猜并集是推断
+    expect('finalOutputs' in v).toBe(false);
+    expect(v.choicesNeeded).toEqual([{
+      nodeHash: pickH,
+      name: 'Pick',
+      branches: [{ branchHash: gaiwanH, name: 'Gaiwan brew' }, { branchHash: glassH, name: 'Glass brew' }],
+    }]);
+    // 同一子树 + 同一选择 → 同一视图（读法参数，不进身份）
+    const again = aggregateView(rootH, nodes, { choices: [{ nodeHash: pickH, branchHash: gaiwanH }] });
+    expect(again).toEqual(aggregateView(rootH, nodes, { choices: [{ nodeHash: pickH, branchHash: gaiwanH }] }));
+  });
+
+  it('choices inside branches the walk never takes are not required; ones on the taken path still are', () => {
+    const nodes = new Map<string, PNode>();
+    const aH = put(nodes, action('A', { outputs: [{ name: 'a' }] }));
+    const bH = put(nodes, action('B', { outputs: [{ name: 'b' }] }));
+    const cH = put(nodes, action('C', { outputs: [{ name: 'c' }] }));
+    const innerH = put(nodes, practice('Inner', 'choice', [bH, cH])); // 只在被选分支里
+    const lonelyH = put(nodes, practice('Lonely', 'choice', [aH, bH])); // 只在没被选的分支里
+    const leftH = put(nodes, practice('Left', 'seq', [aH, innerH]));
+    const rightH = put(nodes, practice('Right', 'seq', [lonelyH]));
+    const outerH = put(nodes, practice('Outer', 'choice', [leftH, rightH]));
+    const v = aggregateView(outerH, nodes, { choices: [{ nodeHash: outerH, branchHash: leftH }] });
+    expect(v.steps.map(s => s.name)).toEqual(['A', 'B', 'C']); // 只走了 Left
+    expect('finalOutputs' in v).toBe(false); // Inner 未决 → 两表仍然不呈现
+    expect(v.choicesNeeded!.map(c => c.nodeHash)).toEqual([innerH]); // Lonely 没走到，不要求选
+    // 选完 Inner：两表沿嵌套选择产出（Left 内没有 flow 边，A 与 B 的产出都是最终产出）
+    const done = aggregateView(outerH, nodes, {
+      choices: [{ nodeHash: outerH, branchHash: leftH }, { nodeHash: innerH, branchHash: bH }],
+    });
+    expect(done.finalOutputs.map(d => d.name)).toEqual(['a', 'b']);
+    expect('choicesNeeded' in done).toBe(false);
+  });
+
+  it('a root-level choice works the same way (the read root itself is a choice)', () => {
+    const nodes = new Map<string, PNode>();
+    const aH = put(nodes, action('A', { outputs: [{ name: 'a' }] }));
+    const bH = put(nodes, action('B', { outputs: [{ name: 'b' }] }));
+    const pickH = put(nodes, practice('Pick', 'choice', [aH, bH]));
+    const noSel = aggregateView(pickH, nodes);
+    expect(noSel.steps.map(s => s.name)).toEqual(['A', 'B']);
+    expect('finalOutputs' in noSel).toBe(false);
+    const sel = aggregateView(pickH, nodes, { choices: [{ nodeHash: pickH, branchHash: bH }] });
+    expect(sel.steps.map(s => s.name)).toEqual(['B']);
+    expect(sel.finalOutputs).toEqual([{ name: 'b', spec: undefined, refHash: bH }]);
+  });
+
+  it('a bad selection is a local parameter error — E_NO_SUCH_BRANCH (not in the spec §6 table)', () => {
+    const { nodes, rootH, pickH, gaiwanH } = choiceFixture();
+    const boilH = computeNodeHash([...nodes.values()].find(n => n.name === 'Boil water')!);
+    // 不存在的节点
+    expect(() => aggregateView(rootH, nodes, { choices: [{ nodeHash: GHOST, branchHash: gaiwanH }] }))
+      .toThrowError(/E_NO_SUCH_BRANCH|not a choice node/);
+    // 存在但不是 choice 节点
+    expect(() => aggregateView(rootH, nodes, { choices: [{ nodeHash: boilH, branchHash: gaiwanH }] }))
+      .toThrowError(/not a choice node/);
+    // 不是该 choice 的直接分支
+    expect(() => aggregateView(rootH, nodes, { choices: [{ nodeHash: pickH, branchHash: boilH }] }))
+      .toThrowError(/not a direct branch/);
+    // 文档不含 choice 时传 choices 同样是参数错误
+    expect(() => aggregateView(rootH, nodes, { choices: [{ nodeHash: GHOST, branchHash: GHOST }] }))
+      .toThrowError(/not a choice node/);
+    const err = (() => {
+      try {
+        aggregateView(rootH, nodes, { choices: [{ nodeHash: pickH, branchHash: boilH }] });
+      } catch (e) {
+        return e as PracticeError;
+      }
+      throw new Error('should have thrown');
+    })();
+    expect(err.code).toBe('E_NO_SUCH_BRANCH');
+  });
+});

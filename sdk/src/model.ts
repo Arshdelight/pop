@@ -61,6 +61,10 @@ export interface ActionNode {
   license?: string;
   /** Extension bag: vendor-specific properties the spec does not define (keys should be x-<vendor>-<name>) */
   metadata?: Record<string, unknown>;
+  /** 改写型来路（POP 3.0.0）：本内容改写自哪些节点（sha256 全哈希）。作者声明的谱系，参与哈希；
+   *  只验格式（E_HASH_FORMAT）从不验存在（§1 规则 5）；≥1 个元素、空数组 ≡ 缺省；集合语义
+   *  （§3.2 去重＋码点排序）。原样副本不写它——原样副本就是原节点（同哈希） */
+  origin?: string[];
   attachments?: Attachment[];
   inputs?: FlowItem[];
   outputs?: FlowItem[];
@@ -75,6 +79,9 @@ export interface PracticeNode {
   content: string;
   license?: string;
   metadata?: Record<string, unknown>;
+  /** 改写型来路（POP 3.0.0）：语义同 action（§2.1）——只有 practice 自身字段（组合方式、自身散文）
+   *  改写自别的节点才写；只因子孙变化不写（谱系落在变了的那个子孙上，§2.3 约束） */
+  origin?: string[];
   op: Op;
   /** Containment pins: each child addressed by its own node hash (the pin is the address — content addressing) */
   children: ChildRef[];
@@ -82,6 +89,36 @@ export interface PracticeNode {
 }
 
 export type PNode = ActionNode | PracticeNode;
+
+/**
+ * Lexicographic comparison over Unicode code POINTS (spec §3.1). JavaScript's
+ * default sort compares UTF-16 code units, which orders astral-plane characters
+ * (emoji, rare scripts) differently — a silent identity fork between a JS
+ * implementation and one comparing UTF-8 bytes (byte order ≡ code point order).
+ */
+export function compareByCodePoint(a: string, b: string): number {
+  const ai = a[Symbol.iterator]();
+  const bi = b[Symbol.iterator]();
+  for (;;) {
+    const aRes = ai.next();
+    const bRes = bi.next();
+    if (aRes.done && bRes.done) return 0;
+    if (aRes.done) return -1;
+    if (bRes.done) return 1;
+    const d = aRes.value.codePointAt(0)! - bRes.value.codePointAt(0)!;
+    if (d !== 0) return d;
+  }
+}
+
+/**
+ * `origin` 的集合语义（§3.2，POP 3.0.0）：去重＋码点排序——同一组父亲换序是同一个节点，
+ * 同一父亲写两遍不改变来路。解析产物（parseNodeFromMatter／parseDocument/createFromDoc）
+ * 落成规范形，存储、展示、哈希三层一致；哈希层同样先规范化（幂等——哈希是全函数，
+ * 未规范化的输入与它的规范形同哈希）。
+ */
+export function canonicalOrigin(origin: readonly string[]): string[] {
+  return [...new Set(origin)].sort(compareByCodePoint);
+}
 
 export function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -318,9 +355,28 @@ function parseMetadata(v: unknown, fmText?: string): Record<string, unknown> | u
 }
 
 const NODE_FIELDS = [
-  'type', 'name', 'description', 'notice', 'license', 'metadata',
+  'type', 'name', 'description', 'notice', 'license', 'metadata', 'origin',
   'attachments', 'inputs', 'outputs', 'op', 'children', 'loop',
 ] as const;
+
+/**
+ * `origin`（POP 3.0.0，§2.1）：改写型来路——本内容改写自哪些节点的哈希。
+ * 校验只查格式：`string[]`、每元素 `sha256:` + 64 位小写 hex，违规 `E_HASH_FORMAT`（§6）；
+ * 从不验存在——出处是声明不是依赖，父亲可以在别的 hub、已被清理、还没推送（§1 规则 5）。
+ * ≥1 个元素，空数组经 §1 规则 2 落为缺省（不落键）。规范化（§3.2 集合语义）：
+ * 去重＋码点排序后落节点——重复元素不报错（[A,A,B] 解析为 [A,B]）。
+ */
+export function parseOriginField(v: unknown, where: string, fmText?: string): string[] | undefined {
+  if (v === undefined) return undefined;
+  if (!Array.isArray(v)) throw schemaErr(`${where}: origin must be an array of node hashes`, fmText, 'origin');
+  for (let i = 0; i < v.length; i++) {
+    if (!isHashFormat(v[i])) {
+      throw codedErr('E_HASH_FORMAT', `${where}[${i}] must be a node hash (sha256:<64 lowercase hex>)`, fmText, 'origin');
+    }
+  }
+  if (v.length === 0) return undefined; // empty ≡ absent（§1 规则 2）
+  return canonicalOrigin(v as string[]);
+}
 
 /**
  * Parse a stored node from frontmatter data + markdown body. The stored form
@@ -335,6 +391,7 @@ export function parseNodeFromMatter(data: Record<string, unknown>, content: stri
   const notice = presentString(data.notice, 'notice');
   const license = presentString(data.license, 'license');
   const metadata = parseMetadata(data.metadata, fmText);
+  const origin = parseOriginField(data.origin, 'origin', fmText);
 
   if (data.type === 'action') {
     if (data.children !== undefined) throw schemaErr('action must not carry children', fmText, 'children');
@@ -352,6 +409,7 @@ export function parseNodeFromMatter(data: Record<string, unknown>, content: stri
     if (notice !== undefined) node.notice = notice;
     if (license !== undefined) node.license = license;
     if (metadata !== undefined && Object.keys(metadata).length > 0) node.metadata = metadata;
+    if (origin !== undefined) node.origin = origin;
     if (inputs.length > 0) node.inputs = inputs;
     if (outputs.length > 0) node.outputs = outputs;
     const attachments = parseAttachments(data.attachments, fmText);
@@ -388,6 +446,7 @@ export function parseNodeFromMatter(data: Record<string, unknown>, content: stri
     if (notice !== undefined) node.notice = notice;
     if (license !== undefined) node.license = license;
     if (metadata !== undefined && Object.keys(metadata).length > 0) node.metadata = metadata;
+    if (origin !== undefined) node.origin = origin;
     return node;
   }
 

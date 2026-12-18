@@ -1,5 +1,6 @@
 /** Regenerate Appendix A vectors (run: npx tsx scripts/vectors.ts) */
-import { computeNodeHash, stableStringify } from '../src/hash.js';
+import { computeNodeHash, computeStrippedHash, stableStringify } from '../src/hash.js';
+import { canonicalOrigin } from '../src/model.js';
 import { createHash } from 'node:crypto';
 
 const A1 = { type: 'action', name: 'Boil water', content: 'Heat until boiling.' } as const;
@@ -39,6 +40,18 @@ const A9 = { ...A1, notice: 'Do not overfill the kettle.' } as const;
 const H9 = computeNodeHash(A9);
 const A9blank = computeNodeHash({ ...A1, notice: '  ' });
 
+// POP 3.0.0: A10 — A2's Pour derived by modification, origin = the parent hash (A2).
+// The vector also asserts the stripped hash: the same node without origin.
+const A10 = { ...A2, content: 'Pour twice along the wall.', origin: [H2] } as const;
+const H10 = computeNodeHash(A10);
+const H10stripped = computeStrippedHash(A10);
+
+// POP 3.0.0: A11 — origin is a set: order does not affect the hash; empty ≡ absent (≡ A1)
+const A11 = { ...A1, origin: [H2, H1] } as const;
+const H11 = computeNodeHash(A11);
+const H11swapped = computeNodeHash({ ...A1, origin: [H1, H2] });
+const H11empty = computeNodeHash({ ...A1, origin: [] });
+
 console.log('A1 (minimal action)      =', H1);
 console.log('A2 (full action, from=H1)=', H2);
 console.log('A3 (practice, pins)      =', H3);
@@ -49,3 +62,11 @@ console.log('A9 blank notice ≡ A1?    =', A9blank, A9blank === H1 ? '✓ equal
 console.log('A4 (trim ≡ A1?)          =', A4a, A4a === H1 ? '✓ equal' : '✗ MISMATCH');
 console.log('A5 (blob photo-bytes)    =', `sha256:${createHash('sha256').update('photo-bytes').digest('hex')}`);
 console.log('A6 (stableStringify)     =', stableStringify({ b: 1, a: undefined, c: [2, { d: null }] }));
+console.log('A10 (origin, 3.0.0)      =', H10);
+console.log('A10 stripped hash        =', H10stripped, H10stripped === H10 ? '✗ stripped must differ' : '✓ differs from A10');
+console.log('A10 stripped = bare node?=',
+  H10stripped === computeNodeHash({ ...A2, content: 'Pour twice along the wall.' }) ? '✓ yes' : '✗ MISMATCH');
+console.log('A11 (origin is a set)    =', H11);
+console.log('A11 [A2,A1] ≡ [A1,A2]?   =', H11swapped, H11 === H11swapped ? '✓ equal' : '✗ MISMATCH');
+console.log('A11 canonical order      =', JSON.stringify(canonicalOrigin([H2, H1, H1])));
+console.log('A11 empty origin ≡ A1?   =', H11empty, H11empty === H1 ? '✓ equal' : '✗ MISMATCH');

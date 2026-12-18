@@ -11,7 +11,7 @@ import { refreshAccessToken } from './oauth.js';
 import { fetchUrl, type FetchUrlResult } from './net.js';
 import { NotLoggedInError, resolveIdentity, type ResolvedIdentity } from './cli/identity.js';
 import { CliError, hubErrorMessage, hubFailure, missingScopesOf, scopeHint } from './cli/errors.js';
-import { ALIAS_FAILURES, publishPermissionHint } from './cli/hub-hints.js';
+import { ALIAS_FAILURES, MIN_HUB_POP3_VERSION, publishPermissionHint } from './cli/hub-hints.js';
 import { hint } from './cli/output.js';
 import { EXIT } from './cli/exit.js';
 import type { Signing } from './signature.js';
@@ -610,6 +610,10 @@ export interface RemoteNode {
   reviewResult: string | null;
   /** 被包含 N 次 */
   refCount: number;
+  /** 被多少独立推送人（真实主账户）原样引用过——改写衍生不计入（POP 3.0.0）；hub 没给 = 0 */
+  authorRefCount: number;
+  /** 声明的父亲数（origin 数组长度，POP 3.0.0）；hub 没给 = 0 */
+  originCount: number;
   /** 节点首次入库时间（ISO）；hub 没给 = null */
   createdAt: string | null;
   /** 包含它的根文档哈希；hub 没给 = null */
@@ -619,8 +623,8 @@ export interface RemoteNode {
 }
 
 /** 节点检索行的映射：node_hash 或 name 不是非空字符串的行丢弃；source 不是对象或缺 owner/name
- *  → null；source.ref 缺省回落 `<owner>/<name>`（与 forkedFromOf 同思路）；ref_count 不是数字
- *  → 0；其余字符串键用 text()（hub 没给 = null） */
+ *  → null；source.ref 缺省回落 `<owner>/<name>`（与 forkedFromOf 同思路）；ref_count、
+ *  author_ref_count、origin_count 不是数字 → 0；其余字符串键用 text()（hub 没给 = null） */
 function toNode(row: Record<string, unknown>): RemoteNode | null {
   const nodeHash = text(row.node_hash);
   const name = text(row.name);
@@ -635,6 +639,8 @@ function toNode(row: Record<string, unknown>): RemoteNode | null {
     description: text(row.description),
     reviewResult: text(row.review_result),
     refCount: typeof row.ref_count === 'number' ? row.ref_count : 0,
+    authorRefCount: typeof row.author_ref_count === 'number' ? row.author_ref_count : 0,
+    originCount: typeof row.origin_count === 'number' ? row.origin_count : 0,
     createdAt: text(row.created_at),
     rootHash: text(row.root_hash),
     source:
@@ -741,6 +747,118 @@ export async function fetchPopSource(dataDir: string, remote: string, hash: stri
 export function normalizeHashRef(ref: string): string | null {
   const hex = ref.replace(/^sha256:/i, '').toLowerCase();
   return /^[0-9a-f]{64}$/.test(hex) ? `sha256:${hex}` : null;
+}
+
+/** GET /api/v1/pop/<hash>：按哈希读文档信封，回 `document` 字段（展开过的完整文档）。
+ *  调用方 parseDocument 验根（内容寻址的客户端责任）。非 2xx 抛 HubApiError
+ *  （404 = hub 上读不到：不存在/私密/封禁）。 */
+export async function fetchPopDocument(dataDir: string, remote: string, hash: string): Promise<unknown> {
+  const res = await authedFetch(dataDir, `/api/v1/pop/${encodeURIComponent(hash)}`);
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body), grantedScopes(dataDir));
+  if (body.document === undefined || body.document === null) {
+    throw new Error(`${hash} — response missing document`);
+  }
+  return body.document;
+}
+
+/** lineage/check 的一行（children/siblings 行，POP 3.0.0 §5.3）。source 是出处实践
+ *  （DocSourceView 同口径）：ref 缺省回落 `<owner>/<name>`；owner_kind hub 给了才带
+ *  （null=没给）。upstream 行筛选归调用方（outdated 只报 true 的）。 */
+export interface LineageRow {
+  hash: string;
+  name: string;
+  upstream: boolean;
+  source: { ref: string; owner: string; owner_kind: string | null; name: string } | null;
+}
+
+/** lineage/check 的单输入结果：parents 是该节点声明的 origin 原值数组（供客户端递归），
+ *  children＝改写了它的后代（verbatim 叶子的更新），siblings＝同父亲的其它改写体
+ *  （改写叶子的上游新版）；has_more＝各方向被 10 条封顶后还有更多 */
+export interface LineageCheckResult {
+  hash: string;
+  parents: string[];
+  children: LineageRow[];
+  siblings: LineageRow[];
+  childrenHasMore: boolean;
+  siblingsHasMore: boolean;
+}
+
+function lineageRow(v: unknown): LineageRow | null {
+  if (typeof v !== 'object' || v === null) return null;
+  const raw = v as Record<string, unknown>;
+  const hash = text(raw.hash);
+  const name = text(raw.name);
+  if (hash === null || name === null) return null;
+  const src = typeof raw.source === 'object' && raw.source !== null ? (raw.source as Record<string, unknown>) : null;
+  const owner = src !== null ? text(src.owner) : null;
+  const sname = src !== null ? text(src.name) : null;
+  return {
+    hash,
+    name,
+    upstream: raw.upstream === true,
+    source:
+      src !== null && owner !== null && sname !== null
+        ? {
+            owner,
+            name: sname,
+            ref: text(src.ref) ?? `${owner}/${sname}`,
+            owner_kind: text(src.owner_kind),
+          }
+        : null,
+  };
+}
+
+function lineageResult(v: unknown): LineageCheckResult | null {
+  if (typeof v !== 'object' || v === null) return null;
+  const raw = v as Record<string, unknown>;
+  const hash = text(raw.hash);
+  if (hash === null) return null;
+  const arr = (x: unknown): unknown[] => (Array.isArray(x) ? x : []);
+  const rows = (x: unknown): LineageRow[] =>
+    arr(x).flatMap((r) => {
+      const row = lineageRow(r);
+      return row ? [row] : [];
+    });
+  return {
+    hash,
+    parents: arr(raw.parents).filter((p): p is string => typeof p === 'string'),
+    children: rows(raw.children),
+    siblings: rows(raw.siblings),
+    childrenHasMore: raw.children_has_more === true,
+    siblingsHasMore: raw.siblings_has_more === true,
+  };
+}
+
+/**
+ * POST /api/v1/pop/lineage/check（POP 3.0.0 §5.3，批量更新检测）：1–50 个哈希一批
+ * （>50 客户端分批，调用方负责），应答 results 顺序与输入一致；查不到的输入统一空形状
+ * （与「没有更新」不可区分，无存在性探针）。hub 没有这个端点（旧版路由不落：404/405）→
+ * E_HUB_UNSUPPORTED、hint 写最低 hub 版本；其余非 2xx 抛 HubApiError（401→2、403→3、其余 1）。
+ */
+export async function checkLineage(dataDir: string, remote: string, hashes: string[]): Promise<LineageCheckResult[]> {
+  const res = await authedFetch(dataDir, '/api/v1/pop/lineage/check', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ hashes }),
+  });
+  if (res.status === 404 || res.status === 405) {
+    throw new CliError(
+      'E_HUB_UNSUPPORTED',
+      'this hub does not have the lineage check endpoint yet',
+      EXIT.FAILED,
+      undefined,
+      res.status,
+      `it needs practihub v${MIN_HUB_POP3_VERSION} or later`,
+    );
+  }
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body), grantedScopes(dataDir));
+  const results = Array.isArray(body.results) ? body.results : [];
+  return results.flatMap((r) => {
+    const mapped = lineageResult(r);
+    return mapped ? [mapped] : [];
+  });
 }
 
 /** GET /api/v1/instances/{owner}/{name}/revisions/{hash} + 入库前验算（内容寻址的客户端责任，

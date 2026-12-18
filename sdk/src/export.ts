@@ -66,6 +66,7 @@ function exportNode(
   if (node.notice !== undefined) doc.notice = node.notice;
   if (node.license !== undefined) doc.license = node.license;
   if (node.metadata !== undefined && Object.keys(node.metadata).length > 0) doc.metadata = node.metadata;
+  if (node.origin !== undefined && node.origin.length > 0) doc.origin = node.origin;
   if (node.type === 'action') {
     if (node.attachments !== undefined && node.attachments.length > 0) doc.attachments = node.attachments;
     if (node.inputs !== undefined && node.inputs.length > 0) {

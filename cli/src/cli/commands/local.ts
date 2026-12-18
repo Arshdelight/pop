@@ -62,14 +62,19 @@ export const localCommands: CommandSpec[] = [
   {
     name: 'commit',
     usage: [
-      'commit [-m <msg>] [--amend]',
-      'commit <owner>/<name>[@branch] --file <path|-> [-m <msg>] [--base <hash|vN>] [--amend] [--force]',
+      'commit [-m <msg>] [--amend] [--no-origin]',
+      'commit <owner>/<name>[@branch] --file <path|-> [-m <msg>] [--base <hash|vN>] [--amend] [--force] [--no-origin]',
     ],
     summary: 'snapshot the working file as a new revision',
     notes: [
       '(nothing to commit when it matches the head; --amend replaces the head',
       'instead; with an <owner>/<name> address it commits straight to the hub —',
       'see below)',
+      '',
+      'changed nodes automatically carry origin (POP 3.0.0: the hash of the node',
+      'they were changed from — matched when that name is unique in the parent',
+      'revision; renames, verbatim reuse and wiring-only changes carry none);',
+      '--no-origin skips it',
       '',
       'committing straight to the hub: appended on top of the branch head (--base',
       'pins the parent and is checked before anything is sent); --amend replaces',
@@ -82,7 +87,11 @@ export const localCommands: CommandSpec[] = [
       file: { type: 'string' as const },
       base: { type: 'string' as const },
       force: { type: 'boolean' as const },
+      'no-origin': { type: 'boolean' as const },
       dir: { type: 'string' as const },
+    },
+    optionNotes: {
+      'no-origin': 'do not write origin even where the diff would (opt-out of POP 3.0.0 lineage)',
     },
     run: (args) => {
       // 语义闸原样搬自原 case（个数以外的检查不归分发器管）——本步起走统一错误出口
@@ -90,13 +99,13 @@ export const localCommands: CommandSpec[] = [
         if (!args.positionals[0]!.includes('/')) {
           throw new UsageError(
             'commit takes no arguments — the working file <name>.json is what gets committed',
-            'commit [-m <msg>] [--amend]   (local)   |   practi commit <owner>/<name>[@branch] --file <path|-> [-m <msg>] [--base <hash|vN>] [--amend] [--force]',
+            'commit [-m <msg>] [--amend] [--no-origin]   (local)   |   practi commit <owner>/<name>[@branch] --file <path|-> [-m <msg>] [--base <hash|vN>] [--amend] [--force] [--no-origin]',
           );
         }
         if (args.values.file === undefined) {
           throw new UsageError(
             'commit with an address needs the document — pass --file <path|-> (- reads stdin)',
-            'commit <owner>/<name>[@branch] --file <path|-> [-m <msg>] [--base <hash|vN>] [--amend] [--force]   |   practi commit [-m <msg>] [--amend]   (local)',
+            'commit <owner>/<name>[@branch] --file <path|-> [-m <msg>] [--base <hash|vN>] [--amend] [--force] [--no-origin]   |   practi commit [-m <msg>] [--amend] [--no-origin]   (local)',
           );
         }
       }
@@ -107,6 +116,7 @@ export const localCommands: CommandSpec[] = [
         file: args.values.file as string | undefined,
         base: args.values.base as string | undefined,
         force: args.values.force === true,
+        noOrigin: args.values['no-origin'] === true,
         dir: args.values.dir as string | undefined,
         dataDir: str(args.values['data-dir']),
       });
@@ -239,19 +249,31 @@ export const localCommands: CommandSpec[] = [
   },
   {
     name: 'show',
-    usage: ['show <hash> [--json] [--doc]', 'show <owner>/<name>[@branch] [--rev <hash|vN>] [--json] [--doc]'],
+    usage: [
+      'show <hash> [--json] [--doc] [--choose <node-hash>:<branch-hash>…]',
+      'show <owner>/<name>[@branch] [--rev <hash|vN>] [--json] [--doc] [--choose <node-hash>:<branch-hash>…]',
+    ],
     summary: 'inspect a revision',
     notes: [
       'a <hash> is a local revision node (hash prefix OK);',
       'an <owner>/<name>[@branch] is a hub revision, no local folder needed',
       '(default = the branch head; vN = the Nth revision; --doc prints the',
       'document JSON and hints the --base for the next commit)',
+      '',
+      '--choose resolves a choice node (POP 3.0.0, repeatable): the derived',
+      '*what you need / what you get* lists are computed along the selected',
+      'branches; while any choice on the path is undecided the two lists are',
+      'absent and choicesNeeded names what is missing (hash prefixes ≥4 hex OK)',
     ],
     options: {
       json: { type: 'boolean' as const },
       doc: { type: 'boolean' as const },
       rev: { type: 'string' as const },
+      choose: { type: 'string' as const },
       dir: { type: 'string' as const },
+    },
+    optionNotes: {
+      choose: '<node-hash>:<branch-hash> — take this branch at that choice node (repeat for every undecided choice on the path)',
     },
     positionals: { min: 1 },
     run: (args) =>
@@ -259,6 +281,7 @@ export const localCommands: CommandSpec[] = [
         hash: args.positionals[0]!,
         doc: args.values.doc === true,
         rev: args.values.rev as string | undefined,
+        choose: args.values.choose as string[] | undefined,
         dir: args.values.dir as string | undefined,
         dataDir: str(args.values['data-dir']),
       }),
@@ -287,8 +310,9 @@ export const localCommands: CommandSpec[] = [
       'with --remote: practices on the hub — public ones (hub ranking) plus',
       'yours; no query = browse the newest public',
       'with --remote --node: steps (nodes) on the hub that are publicly readable, each',
-      'with its hash, review state, how many documents include it and the practice it',
-      'comes from; a query is required',
+      'with its hash, review state, how many independent pushers include it verbatim,',
+      'how many declared origins it carries and the practice it comes from;',
+      'a query is required',
     ],
     options: {
       limit: { type: 'string' as const },

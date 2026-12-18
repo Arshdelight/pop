@@ -19,6 +19,7 @@ import {
 } from '../practice.js';
 import { resolveSigning, type Signing } from '../signature.js';
 import { assertOrgLanding, resolveOrgLanding } from '../org.js';
+import { originRejectedHint } from '../cli/hub-hints.js';
 
 export interface PushOpts {
   dataDir?: string;
@@ -387,7 +388,9 @@ export async function pushRepo(
           res.status,
         );
       }
-      throw await hubFailure(res, undefined, grantedScopes(opts.dataDir));
+      // 老 hub 不认识 origin 字段（E_SCHEMA、消息带 origin）→ 专项 hint：等升级，或回退后
+      // --no-origin 重做（POP 3.0.0 发版窗口的降级路径）
+      throw await hubFailure(res, originRejectedHint(body, doc), grantedScopes(opts.dataDir));
     }
     parent = c.root;
     c.pushedAt = new Date().toISOString();
@@ -469,7 +472,7 @@ async function forcePush(
     body: JSON.stringify({ commits, documents, branches }),
   });
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) throw await hubFailure(res, undefined, grantedScopes(ctx.dataDir));
+  if (!res.ok) throw await hubFailure(res, originRejectedHint(body, documents), grantedScopes(ctx.dataDir));
   const now = new Date().toISOString();
   for (const c of repo.chain.commits) c.pushedAt = now;
   saveChain(repo);

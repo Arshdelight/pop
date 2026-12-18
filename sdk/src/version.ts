@@ -4,4 +4,4 @@
  * constant is the machine-readable answer to "which protocol revision am I
  * speaking" — bump it together with the spec.
  */
-export const POP_SPEC_VERSION = '2.2.0';
+export const POP_SPEC_VERSION = '3.0.0';

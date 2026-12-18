@@ -1,26 +1,9 @@
 import { createHash } from 'node:crypto';
-import { HASH_PREFIX, MAX_JSON_DEPTH, MAX_NODE_DEPTH, isHashFormat, isRecord, type ActionNode, type PracticeNode } from './model.js';
+import {
+  HASH_PREFIX, MAX_JSON_DEPTH, MAX_NODE_DEPTH, canonicalOrigin, compareByCodePoint,
+  isHashFormat, isRecord, type ActionNode, type PracticeNode,
+} from './model.js';
 import { PracticeError } from './errors.js';
-
-/**
- * Lexicographic comparison over Unicode code POINTS (spec §3.1). JavaScript's
- * default sort compares UTF-16 code units, which orders astral-plane characters
- * (emoji, rare scripts) differently — a silent identity fork between a JS
- * implementation and one comparing UTF-8 bytes (byte order ≡ code point order).
- */
-function compareByCodePoint(a: string, b: string): number {
-  const ai = a[Symbol.iterator]();
-  const bi = b[Symbol.iterator]();
-  for (;;) {
-    const aRes = ai.next();
-    const bRes = bi.next();
-    if (aRes.done && bRes.done) return 0;
-    if (aRes.done) return -1;
-    if (bRes.done) return 1;
-    const d = aRes.value.codePointAt(0)! - bRes.value.codePointAt(0)!;
-    if (d !== 0) return d;
-  }
-}
 
 /** §3.2 blob identity (§5): content hash of arbitrary bytes */
 export function blobHash(bytes: Uint8Array): string {
@@ -88,6 +71,16 @@ export function computeNodeHash(node: HashableNode): string {
 }
 
 /**
+ * Stripped hash（POP 3.0.0，§3.2）：去掉 `origin` 按同一 payload 规则重算——同一内容
+ * 「当作原生」时的身份。它是派生值，不是第二身份：谱系查找用它把改写体与原内容对上
+ * （hub 按双哈希寻址，§9.1）。无 origin 的节点返回自身哈希；幂等纯函数。
+ */
+export function computeStrippedHash(node: HashableNode): string {
+  if (node.origin === undefined || node.origin.length === 0) return hashNode(node, 0);
+  return hashNode({ ...node, origin: undefined }, 0);
+}
+
+/**
  * Depth-aware core (spec §6 resource guard): a caller may hand us a raw inline
  * tree of arbitrary depth (computeNodeHash is a public entry point, not only the
  * tail of parseDocument) — recursion past MAX_NODE_DEPTH is a typed refusal,
@@ -107,6 +100,9 @@ function hashNode(node: HashableNode, depth: number): string {
   if (node.notice !== undefined && node.notice.trim() !== '') payload.notice = node.notice;
   if (node.license !== undefined && node.license.trim() !== '') payload.license = node.license;
   if (node.metadata !== undefined && Object.keys(node.metadata).length > 0) payload.metadata = node.metadata;
+  // origin（POP 3.0.0，§3.2）：集合语义参与哈希——先去重＋码点排序。解析产物已规范化，
+  // 这里再做一遍是幂等的（哈希是全函数：未规范化的输入与它的规范形同哈希）
+  if (node.origin !== undefined && node.origin.length > 0) payload.origin = canonicalOrigin(node.origin);
   if (node.type === 'action') {
     // Attachment pointers participate (attachments change → identity changes);
     // attachment bytes do not (blobs are content-addressed separately).
