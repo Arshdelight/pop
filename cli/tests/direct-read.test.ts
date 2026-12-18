@@ -44,6 +44,8 @@ let baseUrl: string;
 let docs: Map<string, unknown>;
 let chain: Revision[];
 let patchBodies: Record<string, unknown>[];
+/** PATCH 的请求路径（与 patchBodies 同序）——裸 <名> 补全 owner 的断言用 */
+let patchPaths: string[];
 /** 非空时修订端点返回这份冒名文档（验根失败路径） */
 let tamperDoc: unknown;
 /** 置真时实例视图回 403 E_SCOPE（统一错误出口的 scope hint 路径） */
@@ -82,6 +84,7 @@ beforeAll(async () => {
     { seq: 1, root_hash: r1, parent_hash: null, message: 'first revision', created_at: '2026-11-25T09:00:00.000Z', status: 'PRIVATE' },
   ];
   patchBodies = [];
+  patchPaths = [];
   patchReply = null;
   tamperDoc = null;
   scopeReject = false;
@@ -137,6 +140,7 @@ beforeAll(async () => {
       if (req.method === 'PATCH') {
         const body = JSON.parse(await readBody(req)) as Record<string, unknown>;
         patchBodies.push(body);
+        patchPaths.push(p);
         respond(res, 200, patchReply ?? { ok: true });
         return;
       }
@@ -439,11 +443,11 @@ describe('set：PATCH 实例元数据', () => {
     const body = json(none.stdout).error;
     expect(body.code).toBe('E_USAGE');
     expect(body.message).toMatch(/nothing to set/);
-    expect(body.usage).toMatch(/practi set <owner>\/<name>/);
+    expect(body.usage).toMatch(/practi set <ref>/);
     expect(patchBodies).toHaveLength(0);
   });
 
-  it('hub 404 → 统一错误出口（stdout JSON，退出 1）；裸 <name> 不是地址 → 用法错 64', async () => {
+  it('hub 404 → 统一错误出口（stdout JSON，退出 1）；地址不是 hub 实例 → 用法错 64', async () => {
     const home = await hubHome();
     const nf = await pop(home, ['set', `${OWNER}/missing-p`, '--name', 'x']);
     expect(nf.code).toBe(1);
@@ -451,10 +455,21 @@ describe('set：PATCH 实例元数据', () => {
     expect(nfBody.error.status).toBe(404);
     expect(nfBody.error.message).toMatch(/HTTP 404/);
 
-    const bare = await pop(home, ['set', NAME, '--name', 'x']);
-    expect(bare.code).toBe(64);
-    expect(json(bare.stdout).error.code).toBe('E_USAGE');
-    expect(json(bare.stdout).error.message).toMatch(/<owner>\/<name>/);
+    const bad = await pop(home, ['set', 'p/q/r', '--name', 'x']);
+    expect(bad.code).toBe(64);
+    expect(json(bad.stdout).error.code).toBe('E_USAGE');
+    expect(json(bad.stdout).error.message).toMatch(/<ref>/);
+  });
+
+  it('裸 <name>＝我自己的实例：PATCH 路径的 owner 是登录账号（/api/auth/me 补全）', async () => {
+    const home = await hubHome();
+    patchBodies = [];
+    patchPaths = [];
+    const out = await pop(home, ['set', NAME, '--name', 'x']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(json(out.stdout)).toEqual({ ok: true });
+    expect(patchPaths).toEqual([`/api/v1/instances/${OWNER}/${NAME}`]);
+    expect(patchBodies).toEqual([{ name: 'x' }]);
   });
 
   it('改名成功后，本机记着旧地址的工作稿跟着搬（stderr 逐个提示）；别的稿不动', async () => {

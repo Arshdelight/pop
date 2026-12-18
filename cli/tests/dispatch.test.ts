@@ -84,7 +84,7 @@ describe('practi dispatch: 命令表、帮助、用法错', () => {
     expect(r.code).toBe(64);
     const parsed = json(r.stdout);
     expect(parsed.error.code).toBe('E_USAGE');
-    expect(parsed.error.usage.startsWith('practi set <owner>/<name>'), parsed.error.usage).toBe(true);
+    expect(parsed.error.usage.startsWith('practi set <ref>'), parsed.error.usage).toBe(true);
   });
 
   it('不认识的选项、选项缺值 → 64', async () => {

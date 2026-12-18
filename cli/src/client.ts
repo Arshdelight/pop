@@ -694,6 +694,11 @@ export async function fetchMyUsername(home: string, remote: string): Promise<str
   return username;
 }
 
+/** 实例地址的 owner 段：裸 <名>＝我自己的实例，缺省由登录账号补全（各实例命令共用一个口径） */
+export async function resolveInstanceOwner(dataDir: string, remote: string, owner: string | undefined): Promise<string> {
+  return owner ?? fetchMyUsername(dataDir, remote);
+}
+
 /** 实例与实践集 URL 路径段的唯一拼法（2026-12-01 匿名三段起）：实名两段
  *  `<owner>/<name>`，匿名三段 `anonymous/<name>/<seq>`（给了 seq 即匿名形）。
  *  段内 encodeURIComponent（实践集名可中文）。旧版 hub 不认三段路径（404）。 */

@@ -5,7 +5,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl } from './helpers.js';
 
 /**
- * 转属（2026-12-16 组织席位；practi 1.0 第 2 步起地址必填）：`practi transfer <owner>/<name> --to <org> --yes`。
+ * 转属（2026-12-16 组织席位；practi 1.0 第 2 步起地址必填）：`practi transfer <ref> --to <org> --yes`
+ * （<ref>：`<owner>/<name>`，或裸 <名>＝我自己的实例）。
  * POST /api/v1/instances/<ref>/transfer（危险档 practice:delete 本地预检），body { org, confirm }。
  * 本地 mock hub 打桩，凭据直写配置家——与 org.test.ts 同构。
  */
@@ -65,6 +66,10 @@ beforeAll(async () => {
       respond(res, 401, { error: 'unauthorized' });
       return;
     }
+    if (p === '/api/auth/me') {
+      respond(res, 200, { username: ME });
+      return;
+    }
     const transferMatch = /^\/api\/v1\/instances\/([^/]+)\/([^/]+)\/transfer$/.exec(p);
     if (transferMatch && req.method === 'POST') {
       mock.transfers.push(body);
@@ -121,14 +126,14 @@ async function hubHome(dangerous: boolean): Promise<string> {
 }
 
 describe('transfer（地址必填，1.0）', () => {
-  it('缺地址 / 地址不是 <owner>/<name> → E_USAGE 64，零请求', async () => {
+  it('缺地址 / 地址不是实名两段 → E_USAGE 64，零请求', async () => {
     const home = await hubHome(true);
     const bare = await pop(home, ['transfer', '--to', ORG, '--yes']);
     expect(bare.code).toBe(64);
     expect(json(bare.stdout).error.code).toBe('E_USAGE');
-    expect(json(bare.stdout).error.usage).toContain('practi transfer <owner>/<name> --to <org> --yes');
+    expect(json(bare.stdout).error.usage).toContain('practi transfer <ref> --to <org> --yes');
 
-    const bad = await pop(home, ['transfer', 'p', '--to', ORG, '--yes']);
+    const bad = await pop(home, ['transfer', 'p/q/r', '--to', ORG, '--yes']);
     expect(bad.code).toBe(64);
     expect(json(bad.stdout).error.message).toContain('a personal practice');
 
@@ -186,5 +191,27 @@ describe('transfer（地址必填，1.0）', () => {
     const body = json(r.stdout).error;
     expect(body.code).toBe('E_CONFIRM_MISMATCH');
     expect(body.hint).toContain('current address');
+  });
+
+  it('裸 <name>＝我自己的实例：owner 由登录账号（/api/auth/me）补全，confirm 是现用全址', async () => {
+    const home = await hubHome(true);
+    const r = await pop(home, ['transfer', 'p', '--to', ORG, '--yes']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(mock.requests.map((q) => `${q.method} ${q.path}`)).toEqual([
+      'GET /api/auth/me',
+      'POST /api/v1/instances/tester/p/transfer',
+    ]);
+    expect(mock.transfers).toEqual([{ org: ORG, confirm: `${ME}/p` }]);
+    expect(json(r.stdout)).toMatchObject({ ref: `${ORG_CURRENT}/p`, owner_kind: 'org' });
+  });
+
+  it('裸 <name> 缺 --yes：确认行就用裸名（不连 hub，零请求）', async () => {
+    const home = await hubHome(true);
+    const r = await pop(home, ['transfer', 'p', '--to', ORG]);
+    expect(r.code).toBe(64);
+    const body = json(r.stdout).error;
+    expect(body.message).toContain('transfers the practice p to the organization');
+    expect(body.usage).toBe(`practi transfer p --to ${ORG} --yes`);
+    expect(mock.requests).toEqual([]);
   });
 });

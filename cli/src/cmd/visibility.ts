@@ -1,18 +1,20 @@
-import { authedFetch, grantedScopes, hubRefPath } from '../client.js';
+import { authedFetch, grantedScopes, hubRefPath, resolveInstanceOwner } from '../client.js';
 import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
 import { UsageError, hubFailure } from '../cli/errors.js';
 import { printJson } from '../cli/output.js';
+import { parseCloneRef } from '../ref.js';
 
 export interface VisibilityOpts {
   dataDir?: string;
   positional: string[];
 }
 
-const VISIBILITY_USAGE = 'visibility <owner>/<name> public|private|anonymous';
+const VISIBILITY_USAGE = 'visibility <ref> public|private|anonymous';
 
 /**
- * practi visibility <owner>/<name> public|private|anonymous — 实例可见性（pop#1：转公开去浏览器化）。
+ * practi visibility <ref> public|private|anonymous（<ref>：`<owner>/<name>`，或裸 <名>＝
+ * 我自己的实例）— 实例可见性（pop#1：转公开去浏览器化）。
  * hub 自 2026-11-27 起可见性与审核进度解耦：转公开即 PUBLIC、对任何人可见；还没审过的版本
  * 在审过之前对他人不可见（审出 → 公开头推进 + 通知；被拒 → 版本保持不可见、实例仍是公开的）。
  * private 即时生效，随时可以再转公开。anonymous 把实践挪到三段匿名地址 `anonymous/<名>/<序号>`
@@ -25,17 +27,19 @@ export async function runVisibility(opts: VisibilityOpts): Promise<number> {
   const dir = opts.dataDir ?? defaultDataDir();
   const target = opts.positional[0];
   const mode = opts.positional[1];
-  if (!target || !/^[^/]+\/[^/]+$/.test(target) || (mode !== 'public' && mode !== 'private' && mode !== 'anonymous')) {
-    throw new UsageError('visibility takes <owner>/<name> and a mode — public, private or anonymous', VISIBILITY_USAGE);
+  const parsed = target !== undefined ? parseCloneRef(target) : null;
+  if (!parsed || parsed.seq !== undefined || (mode !== 'public' && mode !== 'private' && mode !== 'anonymous')) {
+    throw new UsageError('visibility takes a hub instance <ref> and a mode — public, private or anonymous (a bare <name> is one of your own)', VISIBILITY_USAGE);
   }
-  const [owner, name] = target.split('/');
-  if (owner === 'anonymous') {
-    throw new UsageError(`\`${target}\` is already an anonymous address — go anonymous from the real-name address \`practi visibility <your-account>/${name} anonymous\``, VISIBILITY_USAGE);
+  if (parsed.owner === 'anonymous') {
+    throw new UsageError(`\`${target}\` is already an anonymous address — go anonymous from the real-name address \`practi visibility <your-account>/${parsed.name} anonymous\``, VISIBILITY_USAGE);
   }
+  const name = parsed.name;
+  const owner = await resolveInstanceOwner(dir, hubUrl(), parsed.owner);
   const visibility = mode === 'public' ? 'PUBLIC' : mode === 'private' ? 'PRIVATE' : 'ANONYMOUS';
   const res = await authedFetch(
     dir,
-    `/api/v1/instances/${hubRefPath(owner!, name!)}`,
+    `/api/v1/instances/${hubRefPath(owner, name)}`,
     {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },

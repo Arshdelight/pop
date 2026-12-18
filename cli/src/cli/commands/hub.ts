@@ -247,9 +247,10 @@ export const hubCommands: CommandSpec[] = [
   },
   {
     name: 'set',
-    usage: ['set <owner>/<name> [--name <n>] [--description <text>] [--refines <hash>] [--mirror on|off] [--issues on|off] [--alias <name|"">]'],
+    usage: ['set <ref> [--name <n>] [--description <text>] [--refines <hash>] [--mirror on|off] [--issues on|off] [--alias <name|"">]'],
     summary: 'update instance metadata on the hub',
     notes: [
+      'the ref is a hub address — a bare <name> is one of your own;',
       '(--description "" clears); a fork can mirror its upstream, any instance\'s',
       "discussions can be switched off or on",
     ],
@@ -306,9 +307,10 @@ export const hubCommands: CommandSpec[] = [
   },
   {
     name: 'visibility',
-    usage: ['visibility <owner>/<name> public|private|anonymous'],
+    usage: ['visibility <ref> public|private|anonymous'],
     summary: "make the instance public, revert to private, or hide your account behind the instance's anonymous address",
     notes: [
+      'the ref is a hub address — a bare <name> is one of your own;',
       '(needs an approved head version); versions not yet approved stay hidden',
       'from others until they pass review',
     ],
@@ -318,9 +320,12 @@ export const hubCommands: CommandSpec[] = [
   },
   {
     name: 'delete',
-    usage: ['delete <owner>/<name> --yes'],
+    usage: ['delete <ref> --yes'],
     summary: 'permanently delete the hub instance and its revisions',
-    notes: ['--dry-run prints what would be deleted without touching the hub'],
+    notes: [
+      'the ref is a hub address — a bare <name> is one of your own;',
+      '--dry-run prints what would be deleted without touching the hub',
+    ],
     options: {
       yes: { type: 'boolean' as const },
       'dry-run': { type: 'boolean' as const },
@@ -335,9 +340,10 @@ export const hubCommands: CommandSpec[] = [
   },
   {
     name: 'transfer',
-    usage: ['transfer <owner>/<name> --to <org> --yes'],
+    usage: ['transfer <ref> --to <org> --yes'],
     summary: 'move one of your personal practices under an organization',
     notes: [
+      'the ref is a hub address — a bare <name> is one of your own;',
       'the address becomes <org>/<name> and the old one stops resolving',
       '(needs the practice:delete scope)',
     ],
@@ -433,16 +439,18 @@ export const hubCommands: CommandSpec[] = [
     subcommands: [
       {
         name: 'list',
-        usage: ['collaborator list <owner>/<name>'],
+        usage: ['collaborator list <ref>'],
         summary: 'who collaborates on the instance, with roles',
+        notes: ['the ref is a hub address — a bare <name> is one of your own'],
         options: COLLABORATOR_OPTIONS,
         positionals: { max: 1 },
         run: collaboratorRun('list'),
       },
       {
         name: 'invite',
-        usage: ['collaborator invite <owner>/<name> <account> [--role viewer|editor]'],
+        usage: ['collaborator invite <ref> <account> [--role viewer|editor]'],
         summary: 'invite a collaborator (default viewer) — the invitee accepts it themselves',
+        notes: ['the ref is a hub address — a bare <name> is one of your own'],
         options: COLLABORATOR_OPTIONS,
         positionals: { max: 2 },
         optionNotes: { role: 'viewer or editor (default: viewer)' },
@@ -450,16 +458,18 @@ export const hubCommands: CommandSpec[] = [
       },
       {
         name: 'role',
-        usage: ['collaborator role <owner>/<name> <account> <viewer|editor>'],
+        usage: ['collaborator role <ref> <account> <viewer|editor>'],
         summary: "change a collaborator's role",
+        notes: ['the ref is a hub address — a bare <name> is one of your own'],
         options: COLLABORATOR_OPTIONS,
         positionals: { max: 3 },
         run: collaboratorRun('role'),
       },
       {
         name: 'remove',
-        usage: ['collaborator remove <owner>/<name> <account> --yes'],
+        usage: ['collaborator remove <ref> <account> --yes'],
         summary: 'remove a collaborator',
+        notes: ['the ref is a hub address — a bare <name> is one of your own'],
         options: COLLABORATOR_OPTIONS,
         positionals: { max: 2 },
         run: collaboratorRun('remove'),
@@ -568,9 +578,12 @@ export const hubCommands: CommandSpec[] = [
     subcommands: [
       {
         name: 'submit',
-        usage: ['appeal submit <owner>/<name> --root <hash> --reason <text>'],
+        usage: ['appeal submit <ref> --root <hash> --reason <text>'],
         summary: 'file a review appeal for a rejected version',
-        notes: ['the hub targets the offending pop server-side'],
+        notes: [
+          'the ref is a hub address — a bare <name> is one of your own;',
+          'the hub targets the offending pop server-side',
+        ],
         options: APPEAL_OPTIONS,
         run: (args) =>
           runAppeal({
@@ -583,8 +596,9 @@ export const hubCommands: CommandSpec[] = [
       },
       {
         name: 'list',
-        usage: ['appeal list <owner>/<name> [--json]'],
+        usage: ['appeal list <ref> [--json]'],
         summary: 'your appeals for this instance + head review state',
+        notes: ['the ref is a hub address — a bare <name> is one of your own'],
         options: APPEAL_OPTIONS,
         run: (args) =>
           runAppeal({

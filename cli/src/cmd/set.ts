@@ -1,4 +1,4 @@
-import { HubApiError, normalizeHashRef, patchInstanceMetadata } from '../client.js';
+import { HubApiError, normalizeHashRef, patchInstanceMetadata, resolveInstanceOwner } from '../client.js';
 import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
 import { CliError, UsageError } from '../cli/errors.js';
@@ -25,7 +25,7 @@ export interface SetOpts {
 
 /** usage 进错误对象（reportFatal 补 "practi " 前缀后与旧的 stderr 用法行同形） */
 const SET_USAGE =
-  'set <owner>/<name> [--name <new-name>] [--description <text>] [--refines <hash>] [--mirror on|off] [--issues on|off] [--alias <name|"">]   ("" clears description / refines)';
+  'set <ref> [--name <new-name>] [--description <text>] [--refines <hash>] [--mirror on|off] [--issues on|off] [--alias <name|"">]   ("" clears description / refines; ref: <owner>/<name> or a bare <name> of your own)';
 
 /** 镜像开关的四种 409：能照着做的提示（进 error.hint；message 保持 hub 的口径） */
 function mirrorHintOf(e: HubApiError, address: string): string | null {
@@ -44,19 +44,17 @@ function mirrorHintOf(e: HubApiError, address: string): string | null {
 }
 
 /**
- * practi set <owner>/<name> --name <新名> | --description <文本> | --refines <hash>
- *   | --mirror on|off | --issues on|off：
+ * practi set <ref> --name <新名> | --description <文本> | --refines <hash>
+ *   | --mirror on|off | --issues on|off（<ref>：`<owner>/<name>`，或裸 <名>＝我自己的实例）：
  * 直接改 hub 实例元数据（PATCH）。只发用户给了的字段；`--description ""` 与
  * `--refines ""` 表示清空。成功输出最后一次 PATCH 的 hub 应答原样；失败一律 throw
  * （统一错误出口）。
  */
 export async function runSet(opts: SetOpts): Promise<number> {
   const parsed = opts.positional[0] !== undefined ? parseCloneRef(opts.positional[0]) : null;
-  if (!parsed || parsed.owner === undefined) {
+  if (!parsed) {
     throw new UsageError(
-      parsed === null && opts.positional[0] !== undefined && opts.positional[0].includes('/')
-        ? 'a hub practice needs its owner — `practi set <owner>/<name>`'
-        : 'practi set addresses a hub instance — `practi set <owner>/<name>` with at least one of --name/--description/--refines',
+      'practi set addresses a hub instance — `practi set <ref>` with at least one of --name/--description/--refines',
       SET_USAGE,
     );
   }
@@ -96,10 +94,12 @@ export async function runSet(opts: SetOpts): Promise<number> {
   if (Object.keys(patch).length === 0) {
     throw new UsageError('nothing to set — give at least one of --name/--description/--refines/--mirror/--issues/--alias', SET_USAGE);
   }
-  const { owner, name } = parsed;
-  const address = cloneRefString(parsed);
   const dataDir = opts.dataDir ?? defaultDataDir();
   const remote = hubUrl();
+  // 裸 <名>＝我自己的实例：owner 缺省由登录账号补全
+  const { name } = parsed;
+  const owner = await resolveInstanceOwner(dataDir, remote, parsed.owner);
+  const address = cloneRefString({ ...parsed, owner });
   // 改署名是显式 --alias 给的：hub 查无这个别名时建一次再发（authedFetchSigned）；回主名与不带 alias 的步骤不参与
   const signing = opts.alias !== undefined ? resolveSigning(dataDir, opts.alias) : undefined;
   // 关镜像与改描述／改进声明一起给时拆成两个请求：hub 先按「此刻还是镜像」判描述与改进声明

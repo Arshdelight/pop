@@ -514,7 +514,7 @@ describe('practi set --mirror/--issues：PATCH 请求体与输出', () => {
     const body = json(r.stdout).error;
     expect(body.code).toBe('E_USAGE');
     expect(body.message).toContain('--mirror expects on or off');
-    expect(body.usage).toMatch(/practi set <owner>\/<name>/);
+    expect(body.usage).toMatch(/practi set <ref>/);
     expect(patches).toHaveLength(before);
     expect(requests.filter((q) => q.method === 'PATCH')).toHaveLength(0);
   });

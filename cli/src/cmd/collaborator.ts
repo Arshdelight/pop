@@ -1,8 +1,10 @@
-import { authedFetch, grantedScopes, hubRefPath } from '../client.js';
+import { authedFetch, grantedScopes, hubRefPath, resolveInstanceOwner } from '../client.js';
 import { defaultDataDir } from '../state.js';
+import { hubUrl } from '../cli/hub.js';
 import { UsageError, hubFailure } from '../cli/errors.js';
 import { membershipHint } from '../cli/hub-hints.js';
 import { hint, printJson } from '../cli/output.js';
+import { parseCloneRef } from '../ref.js';
 // 账号名的本地预检用 SDK 的名字规则（与 alias 命令同源：@arshdelight/pop-sdk/names）
 import { ACCOUNT_NAME_MAX, validateNameInput } from '@arshdelight/pop-sdk/names';
 
@@ -28,10 +30,10 @@ export interface CollaboratorOpts {
 }
 
 const USAGES: Record<CollaboratorAction, string> = {
-  list: 'collaborator list <owner>/<name>',
-  invite: 'collaborator invite <owner>/<name> <account> [--role viewer|editor]',
-  role: 'collaborator role <owner>/<name> <account> <viewer|editor>',
-  remove: 'collaborator remove <owner>/<name> <account> --yes',
+  list: 'collaborator list <ref>',
+  invite: 'collaborator invite <ref> <account> [--role viewer|editor]',
+  role: 'collaborator role <ref> <account> <viewer|editor>',
+  remove: 'collaborator remove <ref> <account> --yes',
   invitations: 'collaborator invitations',
   accept: 'collaborator accept <id>',
   reject: 'collaborator reject <id>',
@@ -52,13 +54,15 @@ function checkAccount(raw: string | undefined, usage: string): string {
   return v.value;
 }
 
-/** 实例坐标 `<owner>/<name>`（匿名实践没有协作者，三段地址不收；分支段不认） */
-function takeRef(raw: string | undefined, usage: string): { owner: string; name: string } {
-  if (!raw || !/^[^/]+\/[^/]+$/.test(raw)) {
-    throw new UsageError('give the instance address <owner>/<name>', usage);
+/** 实例坐标：`<owner>/<name>`，或裸 <名>＝我自己的实例（owner 由登录账号补全）；匿名实践
+ *  没有协作者（三段地址不收）、分支段不认。 */
+async function takeRef(dataDir: string, raw: string | undefined, usage: string): Promise<{ owner: string; name: string }> {
+  const parsed = raw !== undefined ? parseCloneRef(raw) : null;
+  if (!parsed || parsed.seq !== undefined || parsed.branch !== undefined) {
+    throw new UsageError('give the instance address <owner>/<name> — or a bare <name> of your own', usage);
   }
-  const [owner, name] = raw.split('/');
-  return { owner: owner!, name: name! };
+  const owner = await resolveInstanceOwner(dataDir, hubUrl(), parsed.owner);
+  return { owner, name: parsed.name };
 }
 
 /** collaborator 各接口的统一出口：带凭据发请求（practice:write 非危险档，本地不做范围
@@ -91,7 +95,7 @@ export async function runCollaborator(opts: CollaboratorOpts): Promise<number> {
 
   switch (action) {
     case 'list': {
-      const { owner, name } = takeRef(opts.positional[0], usage);
+      const { owner, name } = await takeRef(dataDir, opts.positional[0], usage);
       const rows = await collabRequest(dataDir, 'GET', `/api/v1/instances/${hubRefPath(owner, name)}/collaborators`);
       printJson({ results: Array.isArray(rows) ? rows : [] });
       return 0;
@@ -100,7 +104,7 @@ export async function runCollaborator(opts: CollaboratorOpts): Promise<number> {
       if (opts.positional.length < 2) {
         throw new UsageError('invite takes the instance address and the account to invite', usage);
       }
-      const { owner, name } = takeRef(opts.positional[0], usage);
+      const { owner, name } = await takeRef(dataDir, opts.positional[0], usage);
       const account = checkAccount(opts.positional[1], usage);
       if (opts.role !== undefined && opts.role !== 'viewer' && opts.role !== 'editor') {
         throw new UsageError('--role expects viewer or editor (default: viewer)', usage);
@@ -119,7 +123,7 @@ export async function runCollaborator(opts: CollaboratorOpts): Promise<number> {
       if (opts.positional.length < 3) {
         throw new UsageError('role takes the instance address, the account and the new role (viewer|editor)', usage);
       }
-      const { owner, name } = takeRef(opts.positional[0], usage);
+      const { owner, name } = await takeRef(dataDir, opts.positional[0], usage);
       const account = checkAccount(opts.positional[1], usage);
       const role = opts.positional[2]!;
       if (role !== 'viewer' && role !== 'editor') {
@@ -140,7 +144,7 @@ export async function runCollaborator(opts: CollaboratorOpts): Promise<number> {
         throw new UsageError('remove takes the instance address and the account to remove', usage);
       }
       const raw = opts.positional[0]!;
-      const { owner, name } = takeRef(raw, usage);
+      const { owner, name } = await takeRef(dataDir, raw, usage);
       const account = checkAccount(opts.positional[1], usage);
       if (opts.yes !== true) {
         throw new UsageError(
