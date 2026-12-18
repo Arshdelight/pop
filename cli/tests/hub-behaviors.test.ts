@@ -229,6 +229,11 @@ describe('visibility（实例可见性，pop#1）', () => {
     const twoPart = await pop(home, ['visibility', 'anonymous/thing', 'anonymous']);
     expect(twoPart.code).toBe(64);
     expect(json(twoPart.stdout).error.message).toMatch(/already an anonymous address/);
+
+    // 可见性是实例级的：带 @branch 是用法错（不静默忽略）
+    const withBranch = await pop(home, ['visibility', 'liz/thing@dev', 'public']);
+    expect(withBranch.code).toBe(64);
+    expect(json(withBranch.stdout).error.message).toMatch(/no @branch/);
     expect(last).toBeNull();
   });
 

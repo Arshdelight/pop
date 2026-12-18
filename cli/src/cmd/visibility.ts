@@ -28,11 +28,12 @@ export async function runVisibility(opts: VisibilityOpts): Promise<number> {
   const target = opts.positional[0];
   const mode = opts.positional[1];
   const parsed = target !== undefined ? parseCloneRef(target) : null;
-  if (!parsed || parsed.seq !== undefined || (mode !== 'public' && mode !== 'private' && mode !== 'anonymous')) {
-    throw new UsageError('visibility takes a hub instance <ref> and a mode — public, private or anonymous (a bare <name> is one of your own)', VISIBILITY_USAGE);
-  }
-  if (parsed.owner === 'anonymous') {
+  // 匿名三段是已经匿名的地址：给专项提示（generic 的用法条件也会拒它——专项在前才轮得到）
+  if (parsed?.owner === 'anonymous') {
     throw new UsageError(`\`${target}\` is already an anonymous address — go anonymous from the real-name address \`practi visibility <your-account>/${parsed.name} anonymous\``, VISIBILITY_USAGE);
+  }
+  if (!parsed || parsed.branch !== undefined || (mode !== 'public' && mode !== 'private' && mode !== 'anonymous')) {
+    throw new UsageError('visibility takes a hub instance <ref> and a mode — public, private or anonymous (a bare <name> is one of your own; no @branch — visibility is per practice)', VISIBILITY_USAGE);
   }
   const name = parsed.name;
   const owner = await resolveInstanceOwner(dir, hubUrl(), parsed.owner);
