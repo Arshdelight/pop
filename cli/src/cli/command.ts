@@ -21,6 +21,8 @@ export interface CommandSpec {
   optionNotes?: Record<string, string>;
   /** 退役命令：只指路，没有 run */
   retiredPointer?: string;
+  /** 退役命令的“下一步”：能直接执行的那条命令，进错误对象的 hint（有明确替代命令时才给） */
+  retiredHint?: string;
 }
 
 export interface CommandArgs {

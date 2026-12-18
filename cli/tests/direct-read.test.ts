@@ -48,6 +48,8 @@ let patchBodies: Record<string, unknown>[];
 let tamperDoc: unknown;
 /** 置真时实例视图回 403 E_SCOPE（统一错误出口的 scope hint 路径） */
 let scopeReject = false;
+/** 非空时 PATCH 实例回这份应答（真 hub 带 changes；缺省 { ok: true }） */
+let patchReply: Record<string, unknown> | null;
 
 const OWNER = 'tester';
 const NAME = 'direct-p';
@@ -80,6 +82,7 @@ beforeAll(async () => {
     { seq: 1, root_hash: r1, parent_hash: null, message: 'first revision', created_at: '2026-11-25T09:00:00.000Z', status: 'PRIVATE' },
   ];
   patchBodies = [];
+  patchReply = null;
   tamperDoc = null;
   scopeReject = false;
   server = http.createServer(async (req, res) => {
@@ -98,7 +101,7 @@ beforeAll(async () => {
     const revMatch = /^\/api\/v1\/instances\/([^/]+)\/([^/]+)\/revisions\/([^/]+)$/.exec(p);
     if (revMatch && req.method === 'GET') {
       const [, owner, name, hash] = revMatch;
-      if (owner !== OWNER || name !== NAME) {
+      if ((owner !== OWNER && owner !== 'ghost-alias') || name !== NAME) {
         respond(res, 404, { error: 'Instance not found', code: 'E_INSTANCE_NOT_FOUND' });
         return;
       }
@@ -126,14 +129,15 @@ beforeAll(async () => {
     const instMatch = /^\/api\/v1\/instances\/([^/]+)\/([^/]+)$/.exec(p);
     if (instMatch) {
       const [, owner, name] = instMatch;
-      if (owner !== OWNER || name !== NAME) {
+      // ghost-alias：改署名用例里「别名名下的旧坐标」
+      if ((owner !== OWNER && owner !== 'ghost-alias') || name !== NAME) {
         respond(res, 404, { error: 'Instance not found', code: 'E_INSTANCE_NOT_FOUND' });
         return;
       }
       if (req.method === 'PATCH') {
         const body = JSON.parse(await readBody(req)) as Record<string, unknown>;
         patchBodies.push(body);
-        respond(res, 200, { ok: true });
+        respond(res, 200, patchReply ?? { ok: true });
         return;
       }
       if (req.method === 'GET') {
@@ -152,7 +156,7 @@ beforeAll(async () => {
           description: 'Served straight from the mock hub',
           visibility: 'PRIVATE',
           refines: null,
-          owner: { account: OWNER },
+          owner: { account: owner },
           branches: [{ name: 'main', head_hash: chain[0]?.root_hash ?? null, is_default: true }],
           branch: 'main',
           branch_head_hash: chain[0]?.root_hash ?? null,
@@ -212,13 +216,13 @@ describe('show 直读 hub', () => {
     expect(json(bare.stdout)).toEqual(json(out.stdout));
   });
 
-  it('--doc 输出等于 hub 返回的文档；支头时 stderr 提示 --base，stdout 保持纯 JSON', async () => {
+  it('--doc 输出等于 hub 返回的文档；支头时 stderr 指路 pull，stdout 保持纯 JSON', async () => {
     const home = await hubHome();
     const out = await pop(home, ['show', `${OWNER}/${NAME}`, '--doc']);
     expect(out.code).toBe(0);
     expect(JSON.parse(out.stdout)).toEqual(DOC2);
     expect(out.stderr).toMatch(/v2, the branch head/);
-    expect(out.stderr).toMatch(/--base v2/);
+    expect(out.stderr).toMatch(new RegExp(`to build on it, practi pull ${OWNER}/${NAME}@main`));
   });
 
   it('hub 回来的文档验根不符 → 退出 1，统一错误出口（stdout JSON）', async () => {
@@ -451,6 +455,52 @@ describe('set：PATCH 实例元数据', () => {
     expect(bare.code).toBe(64);
     expect(json(bare.stdout).error.code).toBe('E_USAGE');
     expect(json(bare.stdout).error.message).toMatch(/<owner>\/<name>/);
+  });
+
+  it('改名成功后，本机记着旧地址的工作稿跟着搬（stderr 逐个提示）；别的稿不动', async () => {
+    const home = await hubHome();
+    patchReply = { ok: true, changes: { name: { from: NAME, to: 'renamed-p' } } };
+    const metaOf = (draft: string) =>
+      JSON.parse(fs.readFileSync(path.join(home, 'drafts', `${draft}.meta.json`), 'utf8')) as {
+        source: { owner: string; name: string } | null;
+        last_push: { owner: string; name: string } | null;
+      };
+    expect((await pop(home, ['pull', `${OWNER}/${NAME}`])).code).toBe(0);
+    expect((await pop(home, ['pull', `${OWNER}/${NAME}`, 'copy'])).code).toBe(0);
+    expect((await pop(home, ['new', 'unrelated'])).code).toBe(0);
+    expect(metaOf(NAME).source).toMatchObject({ owner: OWNER, name: NAME });
+
+    const renamed = await pop(home, ['set', `${OWNER}/${NAME}`, '--name', 'renamed-p']);
+    expect(renamed.code, `stderr=${renamed.stderr}`).toBe(0);
+    expect(json(renamed.stdout)).toEqual(patchReply);
+    expect(renamed.stderr).toContain(`draft "${NAME}" now records ${OWNER}/renamed-p — practi push ${NAME} lands there`);
+    expect(renamed.stderr).toContain(`draft "copy" now records ${OWNER}/renamed-p — practi push copy lands there`);
+    expect(renamed.stderr).not.toContain('unrelated');
+    expect(metaOf(NAME).source).toMatchObject({ owner: OWNER, name: 'renamed-p', branch: 'main' });
+    expect(metaOf('copy').source).toMatchObject({ owner: OWNER, name: 'renamed-p' });
+    expect(metaOf('unrelated').source).toBeNull();
+  });
+
+  it('改署名：新地址取 hub 应答的 changes.alias.to（回主名时是账号名）；地址没变就不动稿子', async () => {
+    const home = await hubHome();
+    const metaOf = (draft: string) =>
+      JSON.parse(fs.readFileSync(path.join(home, 'drafts', `${draft}.meta.json`), 'utf8')) as { source: { owner: string; name: string } | null };
+    // 稿子记的是别名名下的旧坐标
+    expect((await pop(home, ['pull', `ghost-alias/${NAME}`, 'signed'])).code).toBe(0);
+    expect(metaOf('signed').source).toMatchObject({ owner: 'ghost-alias', name: NAME });
+
+    patchReply = { ok: true, changes: { alias: { from: 'ghost-alias', to: OWNER } } };
+    const back = await pop(home, ['set', `ghost-alias/${NAME}`, '--alias', '']);
+    expect(back.code, `stderr=${back.stderr}`).toBe(0);
+    expect(back.stderr).toContain(`draft "signed" now records ${OWNER}/${NAME} — practi push signed lands there`);
+    expect(metaOf('signed').source).toMatchObject({ owner: OWNER, name: NAME });
+
+    // 改描述不动地址：没有提示、稿子不变
+    patchReply = { ok: true };
+    const desc = await pop(home, ['set', `${OWNER}/${NAME}`, '--description', 'x']);
+    expect(desc.code).toBe(0);
+    expect(desc.stderr).not.toContain('now records');
+    expect(metaOf('signed').source).toMatchObject({ owner: OWNER, name: NAME });
   });
 });
 

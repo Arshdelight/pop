@@ -36,7 +36,23 @@ const POINTERS: Record<string, string> = {
   config: 'merged into `practi me` — it shows the account, config home and hub',
 };
 
+/** 指路话之外再给一条能直接执行的替代命令——进错误对象的 `hint`（agent 的“下一步”）；没有明确替代的不给 */
+const HINTS: Record<string, string> = {
+  clone: 'practi pull <owner>/<name>',
+  commit: 'practi push <draft>',
+  switch: 'practi pull <owner>/<name>@<branch>',
+  merge: 'practi push <draft>',
+  export: 'practi show <ref> --doc',
+  note: 'practi issue new <ref> --title "<title>"',
+  similar: 'practi search --node <keywords>',
+  list: 'practi ls',
+  remove: 'practi delete <owner>/<name> --yes',
+  publish: 'practi push <draft>',
+  fetch: 'practi pull <owner>/<name>',
+};
+
 export const retiredCommands: CommandSpec[] = Object.entries(POINTERS).map(([name, pointer]) => ({
   name,
   retiredPointer: pointer,
+  ...(HINTS[name] !== undefined ? { retiredHint: HINTS[name] } : {}),
 }));

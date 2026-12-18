@@ -84,6 +84,7 @@ export const toolCommands: CommandSpec[] = [
         summary: 'RETIRED — a draft is a plain file',
         retiredPointer:
           '`practi new <name> --from <file>` seeds a draft from any JSON document (local practice folders are no longer read — their content is on the hub)',
+        retiredHint: 'practi new <name> --from <file>',
       },
       {
         name: 'export',
@@ -91,6 +92,7 @@ export const toolCommands: CommandSpec[] = [
         summary: 'RETIRED — a draft is a plain file',
         retiredPointer:
           '`practi show <ref> --doc` prints a document; a draft is already a plain file (local practice folders are no longer read — their content is on the hub)',
+        retiredHint: 'practi show <ref> --doc',
       },
     ],
   },

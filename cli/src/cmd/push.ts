@@ -268,15 +268,16 @@ export async function runPush(opts: PushOpts): Promise<number> {
           );
         }
         if (landing.addressed && opts.to === undefined) {
-          // 没给 --to、地址来自 meta.source——实例不在场按「可能改名」报错（规格 2.6 第 3 步）
-          const me = await fetchMyUsername(dataDir, remote).catch(() => null);
+          // 没给 --to、地址来自 meta.source——实例不在场按「可能改名」报错（规格 2.6 第 3 步）。
+          // 旧名字在 hub 上不解析（改名或改署名之后）：出路是先找现用名，再 --to 推过去——
+          // 稿子记的基准是那一版的话接得上（resolveBase）；真删了才当新实践推
           throw new CliError(
             e.code,
             `${landing.owner}/${landing.name} does not exist on the hub (or is not readable)`,
             EXIT.FAILED,
             undefined,
             e.status,
-            `it may have been renamed — find it with practi ls me, or push as a new practice: practi push ${name} --to ${me ?? '<your-account>'}/${name}`,
+            `it may have been renamed or moved under another name — find its current name with practi ls me, then push to it: practi push ${name} --to ${landing.owner}/<new-name>; if it was deleted, push it as a new practice: practi push ${name} --to ${landing.owner}/${name}`,
           );
         }
         if (opts.amend === true || opts.force === true) {
@@ -446,17 +447,19 @@ export async function runPush(opts: PushOpts): Promise<number> {
         }
         return rev.root_hash;
       }
-      if (
-        meta.source !== null &&
-        meta.source.kind === 'instance' &&
-        // 同源按**落点地址**比（10.2 第 7 条的前提）：账号改名／实例改名／改署名之后，稿子
-        // 记的还是旧坐标——hub 把旧地址解析到同一个实例（视图的现用名不同），这条路必须
-        // 走得通，meta.base 才用得上、「moved on the hub」的提示才有机会出
-        ownerEquals(meta.source.owner, landing.owner) &&
-        meta.source.name === landing.name &&
-        meta.base !== null
-      ) {
-        return meta.base.root_hash;
+      if (meta.base !== null) {
+        // 同源按**落点地址**比（10.2 第 7 条的前提）：账号改名之后 hub 把旧地址解析到同一个实例
+        // （视图的现用名不同），这条路必须走得通，meta.base 才用得上、「moved on the hub」的提示才有机会出
+        const sameAddress =
+          meta.source !== null &&
+          meta.source.kind === 'instance' &&
+          ownerEquals(meta.source.owner, landing.owner) &&
+          meta.source.name === landing.name;
+        // 地址不同（实例改名后 --to 新名、或推到别的落点）：稿子记的基准是目标实践的一版才算数
+        // ——实例改名之后，一条 `push <稿> --to <新地址>` 就接得回去；hub 的快进检查照旧兜底
+        if (sameAddress || view.revisions.some((r) => r.root_hash === meta.base!.root_hash)) {
+          return meta.base.root_hash;
+        }
       }
       throw new UsageError(
         `onto an existing practice, declare what you based it on with --base, or pull it first (${ref} is at v${headRev?.seq ?? 0})`,
@@ -524,21 +527,29 @@ export async function runPush(opts: PushOpts): Promise<number> {
       meta.pending_blobs = meta.pending_blobs.filter((b) => !args.uploaded.hashes.has(b.hash));
       meta.file_hash = fileFingerprint(file); // 同步点：写回之后记指纹
       saveDraftMeta(dataDir, meta);
-      if (args.action !== 'none') printQualityHints(staged.ws, args.root);
+      // 提示按最终上传的那份文档算：origin 回填之后根与节点哈希都变了，回填前的工作台里
+      // 查不到新节点——拿它来查会一条 W_* 都不出
+      if (args.action !== 'none') {
+        const finalNodes = root === staged.root ? staged.ws.nodes : (tryParseDoc(staged.document)?.nodeHashes ?? staged.ws.nodes);
+        printQualityHints(finalNodes, args.root);
+      }
       if (created) hint(`invisible to others — request publication with: practi visibility ${owner}/${instName} public`);
       // 10.2 第 6 条：镜像实例的第一次内容写入＝退出镜像（旧的 commit --file 有这句）
       if (args.action !== 'none' && view.fork?.mirror_on === true) {
         hint('this practice stopped mirroring its upstream — it now has a version of its own');
       }
-      // 10.2 第 7 条：地址搬家——稿子记的还是旧坐标（账号改名／实例改名／改署名），
-      // meta 已由上面写成新坐标，只差把这件事说出来
+      // 10.2 第 7 条：地址搬家——稿子记的还是旧坐标（账号改名），meta 已由上面写成新坐标，
+      // 只差把这件事说出来
       if (
-        opts.to === undefined &&
         pulledFrom !== null &&
         pulledFrom.kind === 'instance' &&
         (!ownerEquals(pulledFrom.owner, owner) || pulledFrom.name !== instName)
       ) {
-        hint(`this practice moved on the hub (${pulledFrom.owner}/${pulledFrom.name} → ${owner}/${instName}) — the draft now records the new address`);
+        hint(
+          opts.to === undefined
+            ? `this practice moved on the hub (${pulledFrom.owner}/${pulledFrom.name} → ${owner}/${instName}) — the draft now records the new address`
+            : `this draft now follows ${owner}/${instName} (it was pulled from ${pulledFrom.owner}/${pulledFrom.name}) — the next practi push ${name} lands there`,
+        );
       }
       printJson({
         practice: `${owner}/${instName}`,

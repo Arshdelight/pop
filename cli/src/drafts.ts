@@ -232,6 +232,38 @@ export function listDrafts(dataDir: string): string[] {
 }
 
 /**
+ * 实例搬家后把本机的工作稿改记新地址（`practi set --name`／`--alias` 成功后调）：旧地址从此
+ * 在 hub 上不再解析，不改的话这些稿子的下一次 push 会 404。来历（source）与上次推送
+ * （last_push）里记着旧地址的都改；返回改过的稿名（调用方逐个提示）。
+ */
+export function repointDrafts(
+  dataDir: string,
+  from: { owner: string; name: string },
+  to: { owner: string; name: string },
+): string[] {
+  const same = (owner: string, name: string): boolean => owner.toLowerCase() === from.owner.toLowerCase() && name === from.name;
+  const moved: string[] = [];
+  for (const draft of listDrafts(dataDir)) {
+    const meta = loadDraftMeta(dataDir, draft);
+    if (meta === null) continue;
+    let changed = false;
+    if (meta.source !== null && meta.source.kind === 'instance' && same(meta.source.owner, meta.source.name)) {
+      meta.source = { ...meta.source, owner: to.owner, name: to.name };
+      changed = true;
+    }
+    if (meta.last_push !== null && same(meta.last_push.owner, meta.last_push.name)) {
+      meta.last_push = { ...meta.last_push, owner: to.owner, name: to.name };
+      changed = true;
+    }
+    if (changed) {
+      saveDraftMeta(dataDir, meta);
+      moved.push(draft);
+    }
+  }
+  return moved;
+}
+
+/**
  * 一份工作稿的当前状态：
  * - valid 三态：true＝合法 POP 且不含 {hash} 子引用（给得出根哈希）；false＝JSON 或文档
  *   不合法（根哈希 null）；null＝文档含 { "hash": … } 子引用——离线算不出根哈希（根哈希

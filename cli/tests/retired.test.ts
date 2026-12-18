@@ -41,16 +41,23 @@ describe('retired commands: exit 64, E_RETIRED, a pointer in the message', () =>
     }
   });
 
-  it('the pointers in the table and the dispatch agree (every retired entry is reachable)', async () => {
+  it('the pointers in the table and the dispatch agree (every retired entry is reachable); a replacement command rides in `hint`', async () => {
+    let withHint = 0;
     for (const entry of COMMANDS) {
       if (entry.retiredPointer === undefined) continue;
       const r = await pop(tempDataDir(), [entry.name]);
       expect(r.code, entry.name).toBe(64);
-      expect(json(r.stdout).error.message, entry.name).toContain(entry.retiredPointer);
+      const body = json(r.stdout).error;
+      expect(body.message, entry.name).toContain(entry.retiredPointer);
+      // hint＝能直接执行的替代命令（没有明确替代的退役命令不带这个键）
+      expect(body.hint, entry.name).toBe(entry.retiredHint);
+      if (entry.retiredHint !== undefined) withHint += 1;
     }
+    expect(withHint).toBeGreaterThan(5);
+    expect(json((await pop(tempDataDir(), ['clone'])).stdout).error.hint).toBe('practi pull <owner>/<name>');
   });
 
-  it('skill import/export retire at the subcommand level, with their pointer text', async () => {
+  it('skill import/export retire at the subcommand level, with their pointer text and the command to run instead', async () => {
     for (const [sub, needle] of [
       ['import', 'practi new <name> --from <file>'],
       ['export', 'practi show <ref> --doc'],
@@ -62,6 +69,7 @@ describe('retired commands: exit 64, E_RETIRED, a pointer in the message', () =>
       expect(body.message, sub).toContain(`\`practi skill ${sub}\` was retired`);
       expect(body.message, sub).toContain(needle);
       expect(body.message, sub).toContain(LOCAL_NOTE);
+      expect(body.hint, sub).toBe(needle);
     }
   });
 

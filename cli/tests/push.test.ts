@@ -1015,16 +1015,28 @@ describe('push：附件先传再写', () => {
 });
 
 describe('push：自动 origin（diff 在展开文档上做，回填内联节点，引用保持引用）', () => {
-  it('改动节点带上 origin=[旧根]：POST 的 document 与写回的工作稿都有 origin、root_hash 是应用后的根', async () => {
+  it('改动节点带上 origin=[旧根]：POST 的 document 与写回的工作稿都有 origin、root_hash 是应用后的根；W_* 提示照出', async () => {
     resetHub();
     seedInstance(`${OWNER}/tea`, [{ doc: DOC1, message: 'first revision' }, { doc: DOC2, message: 'second revision' }]);
     const home = await hubHome();
     await pop(home, ['pull', `${OWNER}/tea`]);
-    editDraft(home, 'tea', DOC3);
+    // 根从动作变成实践（名字不变、内容大改）→ 根写 origin；新步骤写得很薄 → W_THIN_CONTENT／W_NO_VERIFY
+    const thin = {
+      type: 'practice',
+      name: 'Brew tea',
+      description: 'how a good cup is brewed, with a step',
+      op: 'seq',
+      children: [{ type: 'action', name: 'Boil', content: 'short' }],
+    };
+    editDraft(home, 'tea', thin);
     const out = await pop(home, ['push', 'tea']);
     expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
     expect(out.stderr).toMatch(/origin written to 1 node\(s\)/);
-    const withOrigin = { ...DOC3, origin: [r2] };
+    // 回填 origin 之后 W_* 提示照出（按最终上传的那份文档算——拿回填前的工作台查会一条都不出）
+    expect(out.stderr).toMatch(/quality hints — /);
+    expect(out.stderr).toContain('W_NO_VERIFY');
+    expect(out.stderr).toContain('refuse a push (nothing is sent)');
+    const withOrigin = { ...thin, origin: [r2] };
     const appliedRoot = parseDocument(withOrigin).rootHash;
     expect(revisionPosts[0]!.body.document).toEqual(withOrigin);
     expect(json(out.stdout).root_hash).toBe(appliedRoot);
@@ -1334,5 +1346,53 @@ describe('push：3a 顺手修', () => {
     expect(again.code).toBe(0);
     expect(json(again.stdout).action).toBe('none');
     expect(again.stderr).not.toContain('moved on the hub');
+  });
+
+  it('实例在别处改了名（旧地址 404）：hint 给「ls me 找现用名 → push --to 新地址」；照做一条命令接回去', async () => {
+    resetHub();
+    seedInstance(`${OWNER}/tea`, [{ doc: DOC1, message: 'first revision' }, { doc: DOC2, message: 'second revision' }]);
+    const home = await hubHome();
+    await pop(home, ['pull', `${OWNER}/tea`]);
+    // 别处（网页、另一台机器）把实例改了名：旧名字在 hub 上不再解析
+    instances.set(`${OWNER}/tea-renamed`, instances.get(`${OWNER}/tea`)!);
+    instances.delete(`${OWNER}/tea`);
+    docs.set(r3, DOC3);
+    editDraft(home, 'tea', DOC3);
+
+    const stale = await pop(home, ['push', 'tea', '--no-origin']);
+    expect(stale.code).toBe(1);
+    const err = json(stale.stdout).error;
+    expect(err.code).toBe('E_INSTANCE_NOT_FOUND');
+    expect(err.status).toBe(404);
+    expect(err.hint).toBe(
+      'it may have been renamed or moved under another name — find its current name with practi ls me, then push to it: practi push tea --to tester/<new-name>; if it was deleted, push it as a new practice: practi push tea --to tester/tea',
+    );
+    expect(requestLog).toEqual([]);
+
+    // 稿子记的基准（v2）是新地址那实践的一版 → 不用 --base 就接得上；快进检查照旧
+    const reattached = await pop(home, ['push', 'tea', '--to', `${OWNER}/tea-renamed`, '--no-origin']);
+    expect(reattached.code, `stdout=${reattached.stdout} stderr=${reattached.stderr}`).toBe(0);
+    expect(json(reattached.stdout)).toMatchObject({ practice: `${OWNER}/tea-renamed`, action: 'commit', seq: 3, root_hash: r3 });
+    expect(reattached.stderr).toContain('this draft now follows tester/tea-renamed (it was pulled from tester/tea) — the next practi push tea lands there');
+    expect(readMeta(home, 'tea').source).toMatchObject({ owner: OWNER, name: 'tea-renamed' });
+    expect(instances.get(`${OWNER}/tea-renamed`)!.get('main')!.map((r) => r.root_hash)).toEqual([r3, r2, r1]);
+
+    const again = await pop(home, ['push', 'tea']); // 稿子已改记新地址：直接推得上去
+    expect(again.code).toBe(0);
+    expect(json(again.stdout).action).toBe('none');
+    expect(again.stderr).not.toContain('now follows');
+  });
+
+  it('稿子记的基准不是目标实践的一版 → 仍要 --base（用法错 64，零请求）', async () => {
+    resetHub();
+    seedInstance(`${OWNER}/tea`, [{ doc: DOC1, message: 'first revision' }]);
+    seedInstance(`${OWNER}/other`, [{ doc: DOC3, message: 'unrelated practice' }]);
+    const home = await hubHome();
+    await pop(home, ['pull', `${OWNER}/tea`]);
+    editDraft(home, 'tea', DOC2);
+    const usage = await pop(home, ['push', 'tea', '--to', `${OWNER}/other`, '--no-origin']);
+    expect(usage.code).toBe(64);
+    expect(json(usage.stdout).error.message).toMatch(/declare what you based it on with --base, or pull it first/);
+    expect(requestLog).toEqual([]);
   });
 });

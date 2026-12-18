@@ -43,13 +43,13 @@ const helpCommand: CommandSpec = {
         throw new UsageError(`unknown subcommand: ${name} ${sub}`, entry.usage?.[0]);
       }
       if (subEntry.retiredPointer !== undefined) {
-        throw new RetiredError(`\`practi ${name} ${sub}\` was retired — ${subEntry.retiredPointer}`);
+        throw new RetiredError(`\`practi ${name} ${sub}\` was retired — ${subEntry.retiredPointer}`, subEntry.retiredHint);
       }
       printCommandHelp(subEntry);
       return 0;
     }
     if (entry.retiredPointer !== undefined) {
-      throw new RetiredError(`\`practi ${entry.name}\` was retired — ${entry.retiredPointer}`);
+      throw new RetiredError(`\`practi ${entry.name}\` was retired — ${entry.retiredPointer}`, entry.retiredHint);
     }
     printCommandHelp(entry);
     return 0;

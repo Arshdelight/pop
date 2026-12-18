@@ -81,7 +81,7 @@ export async function runLint(opts: LintOpts): Promise<number> {
     // 路径上有未决的选择时 aggregateView 不产出这两张表——按空表报告
     const view = aggregateView(root, ws.nodes);
 
-    printQualityHints(ws, root);
+    printQualityHints(ws.nodes, root);
     printJson({
       target: arg,
       ...(draftName !== null ? { draft: draftName } : {}),

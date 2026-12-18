@@ -2,11 +2,12 @@ import { HubApiError, normalizeHashRef, patchInstanceMetadata } from '../client.
 import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
 import { CliError, UsageError } from '../cli/errors.js';
-import { printJson } from '../cli/output.js';
+import { hint, printJson } from '../cli/output.js';
 import { cloneRefString, parseCloneRef } from '../ref.js';
 // 改署名的本地预检用 SDK 的名字规则（与 alias 命令同源：@arshdelight/pop-sdk/names）
 import { ACCOUNT_NAME_MAX, validateNameInput } from '@arshdelight/pop-sdk/names';
 import { resolveSigning } from '../signature.js';
+import { repointDrafts } from '../drafts.js';
 
 export interface SetOpts {
   dataDir?: string;
@@ -138,6 +139,19 @@ export async function runSet(opts: SetOpts): Promise<number> {
     throw e;
   }
 
+  // 改名／改署名之后旧地址不再解析：本机记着旧地址的工作稿跟着搬（否则它们的下一次 push 会 404）。
+  // 新地址取 hub 应答的 changes（改署名回主名时 to 是账号名，本机未必知道）
+  const changes = (last.changes ?? {}) as Record<string, { to?: unknown } | undefined>;
+  const aliasTo = typeof changes.alias?.to === 'string' ? changes.alias.to : undefined;
+  const nameTo = typeof changes.name?.to === 'string' ? changes.name.to : undefined;
+  const finalOwner = aliasTo ?? owner;
+  const finalName = nameTo ?? (typeof patch.name === 'string' ? patch.name : name);
+  if (finalOwner.toLowerCase() !== owner.toLowerCase() || finalName !== name) {
+    const to = `${finalOwner}/${finalName}`;
+    for (const draft of repointDrafts(dataDir, { owner, name }, { owner: finalOwner, name: finalName })) {
+      hint(`draft "${draft}" now records ${to} — practi push ${draft} lands there`);
+    }
+  }
   printJson(last);
   return 0;
 }

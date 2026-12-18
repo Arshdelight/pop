@@ -185,15 +185,14 @@ async function showAddress(
   }
 
   if (opts.doc) {
-    // 支头给提交基准（写入门的 --base vN），旧版说明它不是头；不在可见列表里的版本
-    // 不知道是不是头，不打提示——stdout 保持纯 JSON
-    if (rev !== null) {
-      if (hash === view.branch_head_hash) {
-        hint(`note: this is v${rev.seq}, the branch head (${shortHash(hash)}) — when pushing on top of it, pass --base v${rev.seq}`);
-      } else {
-        hint(`note: this is v${rev.seq}, not the branch head (head: v${view.revisions[0]?.seq})`);
+      // 支头说明它是头、旧版说明它不是——想在它上面改，正路是 pull 成工作稿（stdout 保持纯 JSON）
+      if (rev !== null) {
+        if (hash === view.branch_head_hash) {
+          hint(`note: this is v${rev.seq}, the branch head (${shortHash(hash)}) — to build on it, practi pull ${view.ref}@${view.branch}`);
+        } else {
+          hint(`note: this is v${rev.seq}, not the branch head (head: v${view.revisions[0]?.seq}) — to build on it, practi pull ${view.ref}@${view.branch} --rev v${rev.seq}`);
+        }
       }
-    }
     printJson(exportSubtree(doc.root, doc.nodeHashes));
     return 0;
   }
