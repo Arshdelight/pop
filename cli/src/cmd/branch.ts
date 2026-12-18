@@ -7,8 +7,9 @@ import { parseCloneRef } from '../ref.js';
 
 /**
  * practi branch（practi 1.0 第 3b 步，规格 10.4）：直接操作 hub 上实例的分支——
- * 不带支名＝列清单（默认支排第一，seq 与版本数逐支取视图），带支名＝建支（--from 缺省
- * 落默认支头；--from vN 在实例各支的历史里找编号），-d＝删支（默认支不可删）。
+ * 不带支名＝列清单（默认支排第一，seq 与版本数逐支取视图），带支名＝建支（起点：--from 优先；
+ * ref 带 @branch 时落那一条的支头；都没有落默认支头；--from vN 在实例各支的历史里找编号），
+ * -d＝删支（默认支不可删）。
  * 建支／删支前的可写预检（10.2 第 9 条）：hub 对「可读不可写」的写请求回 404
  * E_INSTANCE_NOT_FOUND（requireOwnedInstance，与不存在同口径）——本地先判退出 3，
  * 零写请求。失败一律 throw（统一错误出口）。
@@ -99,6 +100,31 @@ export async function runBranch(opts: BranchOpts): Promise<number> {
   const view = await fetchDirectInstance(dataDir, remote, owner, parsed.name, parsed.seq);
   if (view.writable === false) throw writableError(view);
   let fromHash: string | undefined;
+  if (opts.from === undefined && parsed.branch !== undefined && parsed.branch !== view.branch) {
+    // `branch tea@dev exp`＝从 dev 的支头分出（--from 优先；指的就是默认支时与缺省同义）
+    const start = view.branches.find((b) => b.name === parsed.branch);
+    if (start === undefined) {
+      throw new CliError(
+        'E_BRANCH_NOT_FOUND',
+        `no branch named "${parsed.branch}" on ${view.ref}`,
+        EXIT.FAILED,
+        undefined,
+        undefined,
+        `list them with practi branch ${view.ref}`,
+      );
+    }
+    if (start.head_hash === null) {
+      throw new CliError(
+        'E_NOT_FOUND',
+        `branch "${parsed.branch}" of ${view.ref} has no versions yet — a new branch starts from an existing version`,
+        EXIT.FAILED,
+        undefined,
+        undefined,
+        `pick a starting version with --from, or list the branches with practi branch ${view.ref}`,
+      );
+    }
+    fromHash = start.head_hash;
+  }
   if (opts.from !== undefined) {
     const vm = /^v(\d+)$/i.exec(opts.from.trim());
     if (vm !== null) {

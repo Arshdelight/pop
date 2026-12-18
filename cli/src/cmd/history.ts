@@ -79,6 +79,9 @@ export async function runHistory(opts: HistoryOpts): Promise<number> {
   if (action === 'reword' && opts.message === undefined) {
     throw new UsageError('reword takes the new message: -m "<msg>"', HISTORY_USAGE);
   }
+  if ((action === 'drop' || action === 'reset') && opts.message !== undefined) {
+    throw new UsageError(`${action} takes no -m — only reword and squash take a message`, HISTORY_USAGE);
+  }
   // 哈希不是合法的 <ref>（10.3）——history 改的是实例的历史，内容地址给不了支
   if (rawRef === undefined || parseCloneRef(rawRef) === null || normalizeHashRef(rawRef) !== null) {
     throw new UsageError(`history takes a practice address, not "${rawRef ?? ''}" — <owner>/<name>[@branch], anonymous/<name>/<seq>, or a bare <name> of your own`, HISTORY_USAGE);

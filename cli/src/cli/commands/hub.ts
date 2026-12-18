@@ -81,10 +81,11 @@ const ISSUE_OPTIONS = {
   title: { type: 'string' as const },
   body: { type: 'string' as const },
   message: { type: 'string' as const, short: 'm' },
+  delete: { type: 'string' as const },
 } as const;
 
 /** issue 子命令共用：values → runIssue */
-function issueRun(action: 'list' | 'new' | 'show' | 'comment') {
+function issueRun(action: Parameters<typeof runIssue>[0]['action']) {
   return (args: CommandArgs) =>
     runIssue({
       dataDir: str(args.values['data-dir']),
@@ -94,6 +95,7 @@ function issueRun(action: 'list' | 'new' | 'show' | 'comment') {
       title: args.values.title as string | undefined,
       body: args.values.body as string | undefined,
       message: args.values.message as string | undefined,
+      deleteId: args.values.delete as string | undefined,
     });
 }
 
@@ -181,7 +183,8 @@ export const hubCommands: CommandSpec[] = [
       'or a bare <name> of your own); the listing puts the default branch first',
       'with the head\'s version number (seq) and the version count per branch',
       '',
-      'a new branch starts at the default branch head unless --from picks a',
+      'a new branch starts at the default branch head — or at the head of',
+      'the branch named in the ref (owner/name@dev) — unless --from picks a',
       'starting version (v<N> anywhere in the practice\'s history, or a full',
       'hash); creating and deleting need write access (the owner, an editor',
       'collaborator, or an owning-organization member); the default branch',
@@ -490,7 +493,7 @@ export const hubCommands: CommandSpec[] = [
   {
     name: 'issue',
     usage: ['issue <subcommand>'],
-    summary: 'discussions on a practice (list, open, read, comment)',
+    summary: 'discussions on a practice (list, open, read, comment, close)',
     notes: [
       'discussions live on the hub with the practice; the reply body comes back',
       'as-is (the discussion number is the hub\'s per-practice counter)',
@@ -526,13 +529,35 @@ export const hubCommands: CommandSpec[] = [
       },
       {
         name: 'comment',
-        usage: ['issue comment <ref> <number> -m "<text>"'],
-
-        summary: 'reply to a discussion (the hub reviews the text)',
+        usage: ['issue comment <ref> <number> -m "<text>"', 'issue comment <ref> <number> --delete <comment-id>'],
+        summary: 'reply to a discussion (the hub reviews the text), or delete one of your replies',
+        notes: [
+          'the comment id for --delete is the id in the comments list of',
+          '`practi issue show` — your own replies, or any reply if you manage the practice',
+        ],
         options: ISSUE_OPTIONS,
-        optionNotes: { message: 'the comment body (required)' },
+        optionNotes: {
+          message: 'the comment body (required to post)',
+          delete: 'delete this comment (by its id) instead of posting',
+        },
         positionals: { min: 2, max: 2 },
         run: issueRun('comment'),
+      },
+      {
+        name: 'close',
+        usage: ['issue close <ref> <number>'],
+        summary: 'close a discussion (you manage the practice, or you opened it)',
+        options: ISSUE_OPTIONS,
+        positionals: { min: 2, max: 2 },
+        run: issueRun('close'),
+      },
+      {
+        name: 'reopen',
+        usage: ['issue reopen <ref> <number>'],
+        summary: 'reopen a closed discussion',
+        options: ISSUE_OPTIONS,
+        positionals: { min: 2, max: 2 },
+        run: issueRun('reopen'),
       },
     ],
   },

@@ -10,7 +10,7 @@ import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl } from
  * 实例。mock hub 打桩照真 hub：实例视图带 writable/manageable/privileged、POST branches
  * （from_hash 必须是实例已登记版本、重名 409 E_DUPLICATE）、DELETE branches/<支>（默认支
  * 422 E_DEFAULT_BRANCH）、?force=1 整实例重建（push.test.ts 同款：stable 排序重编号、支表
- * 对齐）、issues 四条路由。配置家用临时目录，全部走 127.0.0.1。
+ * 对齐）、issues 六条路由。配置家用临时目录，全部走 127.0.0.1。
  */
 
 const DOC1 = { type: 'action', name: 'Tea', description: 'first', content: 'The first revision body with enough prose to pass the quality bar.', outputs: [{ name: 'tea', spec: 'exists' }] };
@@ -53,6 +53,10 @@ let issueShowStatus: number;
 let issueShowReply: Record<string, unknown>;
 let issueCommentStatus: number;
 let issueCommentReply: Record<string, unknown>;
+let issuePatchStatus: number;
+let issuePatchReply: Record<string, unknown>;
+let issueCommentDeleteStatus: number;
+let issueCommentDeleteReply: Record<string, unknown>;
 
 const rev = (seq: number, root: string, parent: string | null, message: string): Rev => ({
   seq, root_hash: root, parent_hash: parent, message,
@@ -179,12 +183,14 @@ beforeAll(async () => {
       return;
     }
 
-    /* ── issues 四条（4.3） ── */
-    const issuesMatch = /^\/api\/v1\/instances\/([^/]+)\/([^/]+)\/issues(\/(\d+)(\/comments)?)?$/.exec(p);
+    /* ── issues 六条（4.3：list／new／show／comment／PATCH 状态／删回复） ── */
+    const issuesMatch = /^\/api\/v1\/instances\/([^/]+)\/([^/]+)\/issues(?:\/(\d+)(\/comments(?:\/([^/]+))?)?)?$/.exec(p);
     if (issuesMatch) {
       issueRequests.push({ method: req.method ?? '', path: p, query: url.search, body: {} });
-      const num = issuesMatch[4] !== undefined ? Number(issuesMatch[4]) : null;
-      const isComment = issuesMatch[5] === '/comments';
+      // 组：3 编号、4 '/comments…'、5 回复 id
+      const num = issuesMatch[3] !== undefined ? Number(issuesMatch[3]) : null;
+      const commentsSeg = issuesMatch[4];
+      const commentId = issuesMatch[5];
       if (req.method === 'GET' && num === null) {
         respond(res, issuesListStatus, issuesList);
         return;
@@ -194,13 +200,22 @@ beforeAll(async () => {
         respond(res, issueNewStatus, issueNewReply);
         return;
       }
-      if (req.method === 'GET' && num !== null && !isComment) {
+      if (req.method === 'GET' && num !== null && commentsSeg === undefined) {
         respond(res, issueShowStatus, issueShowReply);
         return;
       }
-      if (req.method === 'POST' && num !== null && isComment) {
+      if (req.method === 'PATCH' && num !== null && commentsSeg === undefined) {
+        (issueRequests[issueRequests.length - 1]!).body = JSON.parse(await readBody(req)) as Record<string, unknown>;
+        respond(res, issuePatchStatus, issuePatchReply);
+        return;
+      }
+      if (req.method === 'POST' && num !== null && commentsSeg === '/comments') {
         (issueRequests[issueRequests.length - 1]!).body = JSON.parse(await readBody(req)) as Record<string, unknown>;
         respond(res, issueCommentStatus, issueCommentReply);
+        return;
+      }
+      if (req.method === 'DELETE' && num !== null && commentsSeg !== undefined && commentId !== undefined) {
+        respond(res, issueCommentDeleteStatus, issueCommentDeleteReply);
         return;
       }
     }
@@ -345,6 +360,10 @@ function resetHub(): void {
   issueShowReply = { number: 2, title: 'Water temperature', state: 'OPEN', timeline: [{ kind: 'comment', body: '80°C works' }] };
   issueCommentStatus = 201;
   issueCommentReply = { number: 2, comments: 2 };
+  issuePatchStatus = 200;
+  issuePatchReply = { status: 'CLOSED' };
+  issueCommentDeleteStatus = 200;
+  issueCommentDeleteReply = { deleted: true };
 }
 
 /** 主实例：main [v1, v2, v3] */
@@ -531,6 +550,14 @@ describe('history：用法错与反例', () => {
 
     const short = await pop(home, ['history', 'drop', `${OWNER}/tea`]);
     expect(short.code).toBe(64);
+
+    // drop／reset 不收说明（给了不被静默忽略）
+    const dropMsg = await pop(home, ['history', 'drop', `${OWNER}/tea`, '2', '-m', 'x']);
+    expect(dropMsg.code).toBe(64);
+    expect(json(dropMsg.stdout).error.message).toBe('drop takes no -m — only reword and squash take a message');
+    const resetMsg = await pop(home, ['history', 'reset', `${OWNER}/tea`, '2', '-m', 'x']);
+    expect(resetMsg.code).toBe(64);
+    expect(json(resetMsg.stdout).error.message).toBe('reset takes no -m — only reword and squash take a message');
     expect(forcePosts).toHaveLength(0);
   });
 
@@ -616,6 +643,40 @@ describe('branch', () => {
     expect(instances.get(`${OWNER}/tea`)!.branches.get('backport')!.map((r) => r.root_hash)).toEqual([r1]);
   });
 
+  it('ref 带 @branch＝从那一条的支头分出（--from 优先；指默认支与缺省同义；空支／查无不放行）', async () => {
+    resetHub();
+    seedTea();
+    const main = instances.get(`${OWNER}/tea`)!.branches.get('main')!;
+    instances.get(`${OWNER}/tea`)!.branches.set('dev', main.slice(1).map((r) => ({ ...r }))); // [v2, v1]
+    instances.get(`${OWNER}/tea`)!.branches.set('fresh', []);
+    const home = await hubHome();
+
+    const offDev = await pop(home, ['branch', `${OWNER}/tea@dev`, 'exp']);
+    expect(offDev.code, `stdout=${offDev.stdout} stderr=${offDev.stderr}`).toBe(0);
+    expect(branchPosts[0]!.body).toEqual({ name: 'exp', from_hash: r2 });
+    expect(json(offDev.stdout)).toEqual({ practice: `${OWNER}/tea`, branch: 'exp', head_hash: r2, created: true });
+
+    const offMain = await pop(home, ['branch', `${OWNER}/tea@main`, 'exp2']);
+    expect(offMain.code).toBe(0);
+    expect(branchPosts[1]!.body).toEqual({ name: 'exp2' }); // 指的就是默认支：from_hash 不出现
+
+    const fromWins = await pop(home, ['branch', `${OWNER}/tea@dev`, 'exp3', '--from', 'v1']);
+    expect(fromWins.code).toBe(0);
+    expect(branchPosts[2]!.body).toEqual({ name: 'exp3', from_hash: r1 });
+
+    const empty = await pop(home, ['branch', `${OWNER}/tea@fresh`, 'exp4']);
+    expect(empty.code).toBe(1);
+    const emptyErr = json(empty.stdout).error;
+    expect(emptyErr.code).toBe('E_NOT_FOUND');
+    expect(emptyErr.message).toBe(`branch "fresh" of ${OWNER}/tea has no versions yet — a new branch starts from an existing version`);
+    expect(emptyErr.hint).toMatch(/--from/);
+
+    const unknown = await pop(home, ['branch', `${OWNER}/tea@nope`, 'exp5']);
+    expect(unknown.code).toBe(1);
+    expect(json(unknown.stdout).error.code).toBe('E_BRANCH_NOT_FOUND');
+    expect(branchPosts).toHaveLength(3); // 后两次都没发建支请求
+  });
+
   it('--from v99 找不到 → E_NOT_FOUND（exit 1，零建支请求）；重名 → 409 E_DUPLICATE 的 hint 指清单', async () => {
     resetHub();
     seedTea();
@@ -673,7 +734,7 @@ describe('branch', () => {
   });
 });
 
-describe('issue：讨论区四条', () => {
+describe('issue：讨论区六条', () => {
   it('list：应答体原样输出；--state closed 进查询串', async () => {
     resetHub();
     seedTea();
@@ -754,5 +815,63 @@ describe('issue：讨论区四条', () => {
     const out = await pop(home, ['issue', 'list', 'tea']);
     expect(out.code).toBe(0);
     expect(issueRequests[0]!.path).toBe(`/api/v1/instances/${OWNER}/tea/issues`);
+  });
+
+  it('close／reopen：PATCH { status }、应答原样；编号不是正整数 → 64；hub 403 → 退出 3', async () => {
+    resetHub();
+    seedTea();
+    const home = await hubHome();
+
+    const closed = await pop(home, ['issue', 'close', `${OWNER}/tea`, '2']);
+    expect(closed.code, `stdout=${closed.stdout} stderr=${closed.stderr}`).toBe(0);
+    expect(json(closed.stdout)).toEqual({ status: 'CLOSED' });
+    expect(issueRequests[0]).toMatchObject({ method: 'PATCH', path: `/api/v1/instances/${OWNER}/tea/issues/2`, body: { status: 'CLOSED' } });
+
+    issuePatchReply = { status: 'OPEN' };
+    const reopened = await pop(home, ['issue', 'reopen', 'tea', '2']);
+    expect(reopened.code).toBe(0);
+    expect(json(reopened.stdout)).toEqual({ status: 'OPEN' });
+    expect(issueRequests[1]!.body).toEqual({ status: 'OPEN' });
+
+    const bad = await pop(home, ['issue', 'close', 'tea', 'two']);
+    expect(bad.code).toBe(64);
+    expect(issueRequests).toHaveLength(2);
+
+    issuePatchStatus = 403;
+    issuePatchReply = { code: 'E_FORBIDDEN', message: 'Only the instance owner or issue author can change status' };
+    const forbidden = await pop(home, ['issue', 'close', 'tea', '2']);
+    expect(forbidden.code).toBe(3);
+    expect(json(forbidden.stdout).error.code).toBe('E_FORBIDDEN');
+  });
+
+  it('comment --delete <id>：DELETE …/comments/<id>、应答原样；与 -m 互斥、都不给、空 id → 64 不发请求', async () => {
+    resetHub();
+    seedTea();
+    const home = await hubHome();
+
+    const del = await pop(home, ['issue', 'comment', `${OWNER}/tea`, '2', '--delete', 'cmt_1']);
+    expect(del.code, `stdout=${del.stdout} stderr=${del.stderr}`).toBe(0);
+    expect(json(del.stdout)).toEqual({ deleted: true });
+    expect(issueRequests[0]).toMatchObject({ method: 'DELETE', path: `/api/v1/instances/${OWNER}/tea/issues/2/comments/cmt_1`, body: {} });
+
+    const both = await pop(home, ['issue', 'comment', `${OWNER}/tea`, '2', '-m', 'x', '--delete', 'cmt_1']);
+    expect(both.code).toBe(64);
+    expect(json(both.stdout).error.message).toMatch(/not both/);
+    expect(json(both.stdout).error.usage).toContain('--delete <comment-id>'); // 用法行带两个形态
+
+    const neither = await pop(home, ['issue', 'comment', `${OWNER}/tea`, '2']);
+    expect(neither.code).toBe(64);
+    expect(json(neither.stdout).error.message).toMatch(/needs a body/);
+
+    const blank = await pop(home, ['issue', 'comment', `${OWNER}/tea`, '2', '--delete', '  ']);
+    expect(blank.code).toBe(64);
+    expect(json(blank.stdout).error.message).toMatch(/--delete takes the comment id/);
+    expect(issueRequests).toHaveLength(1); // 三次用法错都没发请求
+
+    issueCommentDeleteStatus = 404;
+    issueCommentDeleteReply = { code: 'E_NOT_FOUND', message: 'Comment not found' };
+    const missing = await pop(home, ['issue', 'comment', 'tea', '2', '--delete', 'cmt_nope']);
+    expect(missing.code).toBe(1);
+    expect(json(missing.stdout).error.code).toBe('E_NOT_FOUND');
   });
 });
