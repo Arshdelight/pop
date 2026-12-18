@@ -342,9 +342,9 @@ export async function runOrg(opts: OrgOpts): Promise<number> {
     case 'avatar': {
       // 组织头像（规格 4.4）：照 alias avatar 的做法——本地拦名字/扩展名/读不到/空文件/
       // 超 5MB，手工拼 multipart POST（字段 file）；--remove 走 DELETE（hub 幂等，本来就
-      // 没有也回 ok）。两个形态互斥，都不给 → UsageError；成功 stdout＝hub 应答原样
-      // （{ avatarUrl } / { ok: true }），失败一律统一错误出口（查无 404、非管理员 403
-      // 等，membershipHint 配专项 hint）
+      // 没有也回 ok）。两个形态互斥，都不给 → UsageError。输出与另两个头像命令同形：
+      // { avatar_url }（hub 的组织端点回的是 avatarUrl／{ ok: true }，这里归一），失败一律
+      // 统一错误出口（查无 404、非管理员 403 等，membershipHint 配专项 hint）
       const org = checkName(opts.positional[0] ?? '', 'organization', usage);
       const file = opts.positional[1];
       if (opts.avatarRemove === true && file !== undefined) {
@@ -354,7 +354,8 @@ export async function runOrg(opts: OrgOpts): Promise<number> {
         throw new UsageError('give an image file, or --remove to drop the organization avatar', usage);
       }
       if (opts.avatarRemove === true) {
-        printJson(await orgRequest(dataDir, 'DELETE', `/api/v1/orgs/${encodeURIComponent(org)}/avatar`));
+        await orgRequest(dataDir, 'DELETE', `/api/v1/orgs/${encodeURIComponent(org)}/avatar`);
+        printJson({ avatar_url: null });
         return 0;
       }
       const mime = AVATAR_MIME[path.extname(file!).toLowerCase()];
@@ -398,7 +399,11 @@ export async function runOrg(opts: OrgOpts): Promise<number> {
       } catch {
         parsed = {};
       }
-      printJson(parsed);
+      const avatarUrl = typeof parsed.avatarUrl === 'string' ? parsed.avatarUrl : '';
+      if (avatarUrl === '') {
+        throw new CliError('E_HUB_ERROR', 'hub reply carries no avatarUrl', EXIT.FAILED);
+      }
+      printJson({ avatar_url: avatarUrl });
       return 0;
     }
     default: {

@@ -953,14 +953,14 @@ describe('org rename / set：PATCH 的请求体、本地预检与失败 hint（�
 });
 
 describe('org avatar（1.0 第 3b 步，规格 4.4）：multipart 字段 file、--remove 走 DELETE', () => {
-  it('传文件 → POST multipart/form-data（字段 file、带 filename），stdout＝hub 应答原样（{ avatarUrl }）', async () => {
+  it('传文件 → POST multipart/form-data（字段 file、带 filename），stdout＝{ avatar_url }（与 alias／account 头像同形）', async () => {
     resetHub();
     const home = await hubHome();
     const pic = path.join(tempDataDir(), 'pic.png');
     fs.writeFileSync(pic, Buffer.from('png bytes for the org avatar test', 'utf8'));
     const r = await pop(home, ['org', 'avatar', ORG, pic]);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    expect(json(r.stdout)).toEqual({ avatarUrl: 'https://cdn.example.example/org-avatar.png' });
+    expect(json(r.stdout)).toEqual({ avatar_url: 'https://cdn.example.example/org-avatar.png' });
     expect(mock.avatarRequests).toHaveLength(1);
     const req = mock.avatarRequests[0]!;
     expect(req).toMatchObject({ org: ORG, method: 'POST' });
@@ -970,12 +970,12 @@ describe('org avatar（1.0 第 3b 步，规格 4.4）：multipart 字段 file、
     expect(req.body).toContain('png bytes for the org avatar test');
   });
 
-  it('--remove → DELETE，幂等应答 { ok: true }；文件与 --remove 同给 → 64 零请求', async () => {
+  it('--remove → DELETE，stdout＝{ avatar_url: null }；文件与 --remove 同给 → 64 零请求', async () => {
     resetHub();
     const home = await hubHome();
     const r = await pop(home, ['org', 'avatar', ORG, '--remove']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    expect(json(r.stdout)).toEqual({ ok: true });
+    expect(json(r.stdout)).toEqual({ avatar_url: null });
     expect(mock.avatarRequests[0]).toMatchObject({ org: ORG, method: 'DELETE' });
 
     const pic = path.join(tempDataDir(), 'pic.png');
