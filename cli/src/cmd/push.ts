@@ -9,6 +9,7 @@ import {
   fetchDirectInstance,
   fetchDirectRevision,
   fetchMyUsername,
+  fetchPopDocument,
   grantedScopes,
   hubRefPath,
   normalizeHashRef,
@@ -22,6 +23,7 @@ import { hint, printJson } from '../cli/output.js';
 import { printQualityHints } from '../quality.js';
 import { shortHash } from '../render.js';
 import { autoOrigin } from '../origin.js';
+import { planRewrite, sendRewrite, type RewriteTarget } from '../rewrite.js';
 import { resolveSigning, type Signing } from '../signature.js';
 import { assertOrgLanding } from '../org.js';
 import { parseCloneRef } from '../ref.js';
@@ -132,12 +134,30 @@ function ownerEquals(a: string, b: string): boolean {
 }
 
 /**
+ * 10.2 第 8/9 条的本地 E_FORBIDDEN（退出 3，零写请求）：hub 对「可读而不可写」的写请求一律
+ * 回 404 E_INSTANCE_NOT_FOUND（requireOwnedInstance，与不存在同口径）——不在本地先判的话，
+ * 协作者 viewer 与「拉了别人的公开实践想推回去」看到的都是「实例不存在」。viewer 情形把
+ * 话说准（加一句 you are a viewer on it）；hint 两条出路照 10.2 第 8 条。
+ */
+function forbiddenError(message: string, ref: string, viewerNote: boolean): CliError {
+  return new CliError(
+    'E_FORBIDDEN',
+    viewerNote ? `${message} — you are a viewer on it` : message,
+    EXIT.FORBIDDEN,
+    undefined,
+    undefined,
+    `fork it and push to your own copy (practi fork ${ref}), or ask the owner to add you as an editor (practi collaborator invite ${ref} <account> --role editor)`,
+  );
+}
+
+/**
  * practi push <稿名> [--to …] [--base …] [--amend] [--force] [--no-origin] [-m <msg>]
  * （practi 1.0，规格 2.6）：把一份工作稿推上 hub。预检（preflight，与 lint 共用）→ 定落点
  * （--to / meta.source / 新建）→ 实例视图（不在场按 --to 新建，支不在场隐式建支）→ 基准解析
  * （--base 优先，否则 meta.base，都没有是用法错；基准≠支头本地拒 E_HEAD_MOVED）→ 自动 origin
  * （diff 在两份展开文档上做，origin 回填到作者文档的内联节点）→ 待传附件逐个 PUT → 写
- * （追加 / 新建 / --amend / --force）。成功后把实际上传的那份写回工作稿并更新 meta
+ * （追加 / 新建；--amend／--force 经 rewrite.ts 的整实例改写——别的支够得着的版本一律留下）。
+ * 成功后把实际上传的那份写回工作稿并更新 meta
  * （source/base/last_push/file_hash，移除已上传的 pending_blobs）。失败一律 throw。
  */
 export async function runPush(opts: PushOpts): Promise<number> {
@@ -160,6 +180,8 @@ export async function runPush(opts: PushOpts): Promise<number> {
   }
   const file = draftFile(dataDir, name);
   const meta: DraftMeta = loadDraftMeta(dataDir, name) ?? newDraftMeta(name);
+  // 10.2 第 7 条的搬家比对要用改写前的来历——finish() 会把 meta.source 重写成落点坐标
+  const pulledFrom = meta.source;
   const remote = hubUrl();
 
   // 预检（规格 2.6 第 1 步）：文档本身的问题与根子树校验问题都变成 E_LOCAL（details 带 findings）
@@ -195,6 +217,9 @@ export async function runPush(opts: PushOpts): Promise<number> {
         addressed: true,
         ...(meta.source.seq !== null ? { seq: meta.source.seq } : {}),
       };
+    } else if (meta.source !== null && meta.source.kind === 'hash') {
+      // 10.2 第 3 条：按裸哈希拉的稿不猜落点——拿 8 位哈希当实例名新建会造出一个莫名其妙的实例
+      throw new UsageError(`this draft was pulled by hash — say where it goes: practi push ${name} --to <owner>/<name>`, PUSH_USAGE);
     } else {
       // 新建意图：owner＝三级署名选法的当前结果（''＝主账号），实例名＝稿名
       const signing = resolveSigning(dataDir, undefined);
@@ -212,6 +237,14 @@ export async function runPush(opts: PushOpts): Promise<number> {
         // 隐式建支：from_hash 仅当 base.root_hash 是这个实例已登记的版本时带上（默认支视图查证）
         const baseRootOfMeta = meta.base?.root_hash ?? null;
         const def = await fetchDirectInstance(dataDir, remote, landing.owner, landing.name, landing.seq);
+        // 10.2 第 9 条：建支也要写权限——本地先判，零写请求（hub 对可读不可写的写请求回 404）
+        if (def.writable === false) {
+          throw forbiddenError(
+            `creating or deleting branches needs write access — ${landing.owner}/${landing.name}@${landing.branch} is not yours to write`,
+            `${landing.owner}/${landing.name}`,
+            false,
+          );
+        }
         const registered = baseRootOfMeta !== null && def.revisions.some((r) => r.root_hash === baseRootOfMeta);
         const mk = await authedFetch(dataDir, `/api/v1/instances/${hubRefPath(landing.owner, landing.name, landing.seq)}/branches`, {
           method: 'POST',
@@ -249,6 +282,14 @@ export async function runPush(opts: PushOpts): Promise<number> {
         if (opts.amend === true || opts.force === true) {
           throw new UsageError(`--${opts.amend === true ? 'amend' : 'force'} needs an existing practice — ${landing.owner}/${landing.name} does not exist on the hub yet`, PUSH_USAGE);
         }
+        // 10.2 第 1 条：新实例的首版只能落默认支——带 @<非 main 的支> 直接教怎么走
+        // （不建实例也不建支：否则会留下一个默认支为空的实例）
+        if (landing.branch !== undefined && landing.branch !== 'main') {
+          throw new UsageError(
+            `a new practice's first version goes to its default branch — push without @${landing.branch} first, then start the branch: practi push ${name} --to ${landing.owner}/${landing.name}@${landing.branch}`,
+            PUSH_USAGE,
+          );
+        }
         // 新建模式：POST /instances → 私有实例；落点主体按 --to 的 owner 归类（或署名选法）
         const signing = resolveSigning(dataDir, undefined);
         let subject: Record<string, unknown>;
@@ -271,16 +312,6 @@ export async function runPush(opts: PushOpts): Promise<number> {
         // 带组织落点时校验落点真的进了组织（老 hub 对 org 键静默忽略）
         assertOrgLanding(createdReply, typeof subject.org === 'string' ? subject.org : undefined, { noun: 'practice', owner: landing.owner, name: landing.name });
         created = true;
-        const targetBranch = landing.branch ?? 'main';
-        if (targetBranch !== 'main') {
-          // 新实例上没有任何已登记版本——建支不带 from_hash
-          const mk = await authedFetch(dataDir, `/api/v1/instances/${hubRefPath(landing.owner, landing.name)}/branches`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ name: targetBranch }),
-          });
-          if (!mk.ok) throw await hubFailure(mk, undefined, grantedScopes(dataDir));
-        }
         view = await fetchDirectInstance(dataDir, remote, landing.owner, landing.name, undefined, landing.branch);
       } else {
         throw e;
@@ -296,19 +327,37 @@ export async function runPush(opts: PushOpts): Promise<number> {
     const head = view.branch_head_hash;
     const headRev = head !== null ? view.revisions.find((r) => r.root_hash === head) ?? null : null;
 
+    // 10.2 第 8 条 可写预检（第 3 步之后、解析基准之前；刚建出来的实例必是自己的，不判）：
+    // hub 对可读不可写的推送回 404，本地先判——协作者 viewer 与「拉了别人的公开实践想推回去」
+    // 看到的不是「实例不存在」，而是这句话
+    if (!created && view.writable === false) {
+      throw forbiddenError(
+        `this practice is not yours to write — ${owner}/${instName} belongs to someone else`,
+        `${owner}/${instName}`,
+        view.privileged === true,
+      );
+    }
+
     let root = staged.root;
     // document 是 staged.document 本体（origin 回填原地改写它，引用保持引用）
 
-    /* ── 自动 origin（第 5 步）：追加以基准文档、amend 以被替换那版的父文档做 diff ── */
-    const applyOrigin = async (baseHash: string | null): Promise<string | null> => {
+    /* ── 自动 origin（第 5 步）：追加以基准文档、amend 以被替换那版的父文档做 diff；新建
+     *    落点以来历（meta.base）的文档做 diff（10.2 第 4 条——「pull 别人的实践 → 改 →
+     *    push --to 我/<新名>」也带上来路，不只 fork 一条路）。diff 在两份展开后的文档上做，
+     *    写出的 origin 回填到 document 的内联节点上（引用保持引用）。fetchBase 缺省＝在目标
+     *    实例上读基准修订；新建落点的基准文档在来历实例（或哈希地址）上，调用方给取法。 ── */
+    const applyOrigin = async (baseHash: string | null, fetchBase?: (hash: string) => Promise<unknown>): Promise<string | null> => {
       if (opts.noOrigin === true || baseHash === null || baseHash === staged.root) return null;
       const skip = (): null => {
         hint('origin skipped: base document unavailable');
         return null;
       };
       try {
-        const baseRev = await fetchDirectRevision(dataDir, remote, owner, instName, landing.seq, baseHash);
-        const baseParsed = tryParseDoc(baseRev.document);
+        const baseDoc =
+          fetchBase !== undefined
+            ? await fetchBase(baseHash)
+            : (await fetchDirectRevision(dataDir, remote, owner, instName, landing.seq, baseHash)).document;
+        const baseParsed = tryParseDoc(baseDoc);
         const newParsed = tryParseDoc(staged.expanded);
         if (baseParsed === null || newParsed === null) return skip();
         const result = autoOrigin({
@@ -400,8 +449,11 @@ export async function runPush(opts: PushOpts): Promise<number> {
       if (
         meta.source !== null &&
         meta.source.kind === 'instance' &&
-        ownerEquals(meta.source.owner, owner) &&
-        meta.source.name === instName &&
+        // 同源按**落点地址**比（10.2 第 7 条的前提）：账号改名／实例改名／改署名之后，稿子
+        // 记的还是旧坐标——hub 把旧地址解析到同一个实例（视图的现用名不同），这条路必须
+        // 走得通，meta.base 才用得上、「moved on the hub」的提示才有机会出
+        ownerEquals(meta.source.owner, landing.owner) &&
+        meta.source.name === landing.name &&
         meta.base !== null
       ) {
         return meta.base.root_hash;
@@ -423,7 +475,8 @@ export async function runPush(opts: PushOpts): Promise<number> {
         status,
         `pull the latest into a fresh draft and redo your edit there (practi pull ${ref} ${name}-2), ` +
           `or push as a new practice (practi push ${name} --to ${me}/${name}), ` +
-          `or start a new branch (practi push ${name} --to ${ref}@<new-branch>)`,
+          // 第三条路不带支段（ref 自带 @支，再拼一个 @ 会变成两个 @，10.2 第 2 条）
+          `or start a new branch (practi push ${name} --to ${owner}/${instName}@<new-branch>)`,
       );
     };
 
@@ -473,6 +526,20 @@ export async function runPush(opts: PushOpts): Promise<number> {
       saveDraftMeta(dataDir, meta);
       if (args.action !== 'none') printQualityHints(staged.ws, args.root);
       if (created) hint(`invisible to others — request publication with: practi visibility ${owner}/${instName} public`);
+      // 10.2 第 6 条：镜像实例的第一次内容写入＝退出镜像（旧的 commit --file 有这句）
+      if (args.action !== 'none' && view.fork?.mirror_on === true) {
+        hint('this practice stopped mirroring its upstream — it now has a version of its own');
+      }
+      // 10.2 第 7 条：地址搬家——稿子记的还是旧坐标（账号改名／实例改名／改署名），
+      // meta 已由上面写成新坐标，只差把这件事说出来
+      if (
+        opts.to === undefined &&
+        pulledFrom !== null &&
+        pulledFrom.kind === 'instance' &&
+        (!ownerEquals(pulledFrom.owner, owner) || pulledFrom.name !== instName)
+      ) {
+        hint(`this practice moved on the hub (${pulledFrom.owner}/${pulledFrom.name} → ${owner}/${instName}) — the draft now records the new address`);
+      }
       printJson({
         practice: `${owner}/${instName}`,
         branch,
@@ -486,7 +553,7 @@ export async function runPush(opts: PushOpts): Promise<number> {
       return 0;
     };
 
-    /* ── --amend：经 force 端点替换支头那条（更早的版本保留） ── */
+    /* ── --amend：经 rewrite 模块替换支头那条（更早的版本保留；别的支够得着的版本一律留下） ── */
     if (opts.amend === true) {
       if (head === null || headRev === null) {
         throw new CliError('E_LOCAL', `${ref} has no revisions to amend`, EXIT.FAILED);
@@ -496,78 +563,60 @@ export async function runPush(opts: PushOpts): Promise<number> {
       const applied = await applyOrigin(staged.root === head ? null : headRev.parent_hash);
       if (applied !== null) root = applied;
       const uploaded = await uploadPending();
-      // 新链＝目标支自己的旧版本（支头除外）＋其他支的历史，按 root 去重；指着旧头的
-      // 其他支落到旧头的 parent。documents 只带新文档——其余的 hub 都已有
-      const commits: { root_hash: string; parent_hash: string | null; message: string }[] = [
-        { root_hash: root, parent_hash: headRev.parent_hash, message: newMessage },
-      ];
-      const seen = new Set<string>([head]);
-      const addHistory = (revs: DirectInstanceView['revisions']): void => {
-        for (const r of revs) {
-          if (seen.has(r.root_hash)) continue;
-          seen.add(r.root_hash);
-          commits.push({ root_hash: r.root_hash, parent_hash: r.parent_hash, message: r.message });
-        }
-      };
-      addHistory(view.revisions);
-      const branchTable: Record<string, string | null> = { [branch]: root };
-      for (const b of view.branches) {
-        if (b.name === branch) continue;
-        const bv = await fetchDirectInstance(dataDir, remote, owner, instName, landing.seq, b.name);
-        addHistory(bv.revisions);
-        branchTable[b.name] = b.head_hash === head ? headRev.parent_hash : b.head_hash;
-      }
-      // 复查支头：准备期间被别人动过就中止（防止替换掉别人刚推的版本），零写请求
-      const recheck = await fetchDirectInstance(dataDir, remote, owner, instName, landing.seq, branch);
-      if (recheck.branch_head_hash !== head) {
-        throw new CliError(
-          'E_LOCAL',
-          `the head of ${ref} moved while this document was being prepared (now ${recheck.branch_head_hash === null ? 'empty' : shortHash(recheck.branch_head_hash)})`,
-          EXIT.FAILED,
-          undefined,
-          undefined,
-          `re-read it with practi show ${ref} --doc and try again`,
-        );
-      }
-      const res = await authedFetch(dataDir, `${instBase}/branches/${encodeURIComponent(branch)}/revisions?force=1`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ commits, documents: [{ root_hash: root, document: staged.document }], branches: branchTable }),
+      const target: RewriteTarget = { owner, name: instName, seq: landing.seq, branch };
+      // 新链＝被替换那条换成新根（parent、说明沿用），其余版本原样——指着旧头的其它支不动：
+      // 旧头出的是目标支的链，只要还有别的支够得着它，就以那支的历史留在 commits 里。
+      // documents 只带新文档——其余的 hub 都已有。复查支头在 sendRewrite 里那一次，不重复取
+      const plan = await planRewrite(dataDir, remote, target, {
+        transform: (chain) => [{ root_hash: root, parent_hash: chain[0]?.parent_hash ?? null, message: newMessage }, ...chain.slice(1)],
+        newRoot: root,
       });
-      const resBody = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-      if (!res.ok) await failWrite(res, resBody);
-      return finish({ root, action: 'amend', seq: headRev.seq, message: newMessage, uploaded });
+      await sendRewrite(dataDir, target, plan, [{ root_hash: root, document: staged.document }]);
+      // 成功后重取目标支视图：seq 取新头那条的实际编号（hub 重排过）
+      const after = await fetchDirectInstance(dataDir, remote, owner, instName, landing.seq, branch);
+      const newSeq = after.revisions.find((r) => r.root_hash === plan.head)?.seq ?? headRev.seq;
+      return finish({ root, action: 'amend', seq: newSeq, message: newMessage, uploaded });
     }
 
-    /* ── --force：这一份文档替换整条支链（之前的版本不可达） ── */
-    if (opts.force === true) {
+    /* ── --force：这一份文档替换整条目标支链；别的支够得着的版本一律留下（10.2）。
+     *    目标支为空时 --force 没有意义——跳过，落到下面的追加路径照常出首版 ── */
+    if (opts.force === true && head !== null) {
       const message = opts.message ?? (typeof staged.document.name === 'string' ? staged.document.name : '');
       const uploaded = await uploadPending();
-      const res = await authedFetch(dataDir, `${instBase}/branches/${encodeURIComponent(branch)}/revisions?force=1`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          commits: [{ root_hash: staged.root, parent_hash: null, message }],
-          documents: [{ root_hash: staged.root, document: staged.document }],
-          branches: { [branch]: staged.root },
-        }),
+      const target: RewriteTarget = { owner, name: instName, seq: landing.seq, branch };
+      const plan = await planRewrite(dataDir, remote, target, {
+        transform: () => [{ root_hash: staged.root, parent_hash: null, message }],
+        newRoot: staged.root,
       });
-      const resBody = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-      if (!res.ok) await failWrite(res, resBody);
+      const resBody = await sendRewrite(dataDir, target, plan, [{ root_hash: staged.root, document: staged.document }]);
       const dropped = typeof resBody.dropped === 'number' ? { dropped: resBody.dropped } : {};
       return finish({ root: staged.root, action: 'force', seq: 1, message, uploaded, extra: dropped });
     }
 
     /* ── 追加／新建首版（第 4 步起） ── */
     let baseRoot: string | null;
+    let originBase: string | null;
+    let originFrom: ((hash: string) => Promise<unknown>) | undefined;
     if (head === null) {
       // 空支（新建实例的 main／隐式建的支）：没有可声明的基准，文档就是第一版
       if (opts.base !== undefined) {
         throw new CliError('E_LOCAL', `--base ${opts.base} is not in the history of ${ref} (this branch has no revisions)`, EXIT.FAILED);
       }
       baseRoot = null;
+      originBase = null;
+      // 10.2 第 4 条：新建落点也写 origin——diff 基准＝meta.base 的那一版文档，按来历取
+      // （instance 源用来历实例的修订读取，hash 源用 pop/<哈希>）
+      if (created && meta.base !== null && meta.source !== null && meta.base.root_hash !== staged.root) {
+        originBase = meta.base.root_hash;
+        const src = meta.source;
+        originFrom =
+          src.kind === 'instance'
+            ? (hash: string) => fetchDirectRevision(dataDir, remote, src.owner, src.name, src.seq ?? undefined, hash).then((r) => r.document)
+            : (hash: string) => fetchPopDocument(dataDir, remote, hash);
+      }
     } else {
       baseRoot = resolveBase();
+      originBase = baseRoot;
       if (baseRoot !== head) {
         throw await headMovedError(
           `this draft is based on ${shortHash(baseRoot)} but the head of ${ref} is v${headRev?.seq} (${shortHash(head)})`,
@@ -584,8 +633,8 @@ export async function runPush(opts: PushOpts): Promise<number> {
         });
       }
     }
-    // 自动 origin：diff 基准＝基准修订（==支头）的文档
-    const applied = await applyOrigin(baseRoot);
+    // 自动 origin：追加 diff 基准＝基准修订（==支头）的文档；新建 diff 基准＝来历的那一版
+    const applied = await applyOrigin(originBase, originFrom);
     if (applied !== null) root = applied;
     if (head !== null && root === head) {
       // 应用 origin 后与支头相同 → 工作稿缺的只是 origin，none，零写请求

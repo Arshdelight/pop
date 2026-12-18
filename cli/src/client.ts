@@ -889,6 +889,14 @@ export interface DirectInstanceView {
   fork: DirectForkInfo | null;
   /** 讨论开关 */
   issues_enabled: boolean;
+  /** 当前观察者能否写内容（hub 的 writable 位，10.1 第 1 条的本地预检用）；旧版 hub
+   *  不给这个键 → undefined（预检随之跳过，写请求由 hub 的门接） */
+  writable?: boolean;
+  /** 当前观察者是否主人级（hub 的 manageable 位，历史改写的本地预检用）；旧版 hub 不给 → undefined */
+  manageable?: boolean;
+  /** 内部读者位（协作者／组织成员在列，hub 的 privileged）——区分「viewer 协作者」与
+   *  「旁人」好把话说准；旧版 hub 不给 → undefined */
+  privileged?: boolean;
 }
 
 /** hub 应答的非 2xx：带 status 与 E_ 码，写路径按码给可执行的下一步
@@ -984,6 +992,10 @@ export async function fetchDirectInstance(
       })),
     fork,
     issues_enabled: typeof body.issues_enabled === 'boolean' ? body.issues_enabled : true,
+    // 三个权限位：hub 给了布尔才带（旧版 hub 不给 → undefined）
+    ...(typeof body.writable === 'boolean' ? { writable: body.writable } : {}),
+    ...(typeof body.manageable === 'boolean' ? { manageable: body.manageable } : {}),
+    ...(typeof body.privileged === 'boolean' ? { privileged: body.privileged } : {}),
   };
 }
 

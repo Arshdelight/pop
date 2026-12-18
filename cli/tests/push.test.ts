@@ -97,7 +97,12 @@ let blobRejectOnce: string | null;
 let failNextRevision: { status: number; body: Record<string, unknown> } | null;
 /** POST /instances 的覆写应答（模拟视图取到与创建之间被并发建走的竞态） */
 let createReplyOverride: { status: number; body: Record<string, unknown> } | null;
-let forceDropped: number;
+/** 实例视图的权限位覆写（`owner/name` → writable/manageable/privileged；缺省＝主人 true/true/true） */
+let viewAccess: Map<string, { writable: boolean; manageable: boolean; privileged: boolean }>;
+/** 视图带 fork.mirror_on = true 的实例（10.2 第 6 条的退出镜像提示用） */
+let forkMirrorOn: Set<string>;
+/** 视图应答改报的现用名（模拟账号／实例改名后旧地址仍可达） */
+let viewRename: { account?: string; name: string } | null;
 /** 第 N 次取实例视图时往该支塞一条并发修订（amend 复查用） */
 let swapHeadOnViewNo: number;
 let viewFetches: number;
@@ -154,7 +159,9 @@ function resetHub(opts: { aliases?: string[] } = {}): void {
   blobRejectOnce = null;
   failNextRevision = null;
   createReplyOverride = null;
-  forceDropped = 0;
+  viewAccess = new Map();
+  forkMirrorOn = new Set();
+  viewRename = null;
   swapHeadOnViewNo = 0;
   viewFetches = 0;
 }
@@ -322,6 +329,10 @@ beforeAll(async () => {
           revisions: chain,
           fork: null,
           issues_enabled: true,
+          // 权限位照 hub：这里按「请求者就是匿名化的主人」建模（append 用例要过本地预检）
+          writable: true,
+          manageable: true,
+          privileged: true,
         });
         return;
       }
@@ -389,17 +400,25 @@ beforeAll(async () => {
           docs.set(rival, { ...DOC3, content: 'A rival revision pushed concurrently.' });
           chain.unshift(rev((chain[0]!.seq ?? 0) + 1, rival, head, 'rival push'));
         }
+        const viewKey = `${decodeURIComponent(owner)}/${decodeURIComponent(name)}`;
+        // 权限位照 hub 的 getInstance（owner true/true/true；用例可覆写成 editor/viewer/旁人）
+        const access = viewAccess.get(viewKey) ?? { writable: true, manageable: true, privileged: true };
         respond(res, 200, {
-          name: decodeURIComponent(name),
+          name: viewRename?.name ?? decodeURIComponent(name),
           description: 'Served by the push mock hub',
           visibility: 'PRIVATE',
-          owner: { account: decodeURIComponent(owner) },
+          owner: { account: viewRename?.account ?? decodeURIComponent(owner) },
           branches: [...branches.entries()].map(([b, ch]) => ({ name: b, head_hash: ch[0]?.root_hash ?? null, is_default: b === 'main' })),
           branch: wanted,
           branch_head_hash: chain[0]?.root_hash ?? null,
           revisions: chain,
-          fork: null,
+          fork: forkMirrorOn.has(viewKey)
+            ? { upstream_available: true, upstream: { owner: 'upstream', name: 'orig', ref: 'upstream/orig' }, mirror_on: true, upstream_lost: false, can_mirror: true }
+            : null,
           issues_enabled: true,
+          writable: access.writable,
+          manageable: access.manageable,
+          privileged: access.privileged,
         });
         return;
       }
@@ -440,24 +459,55 @@ beforeAll(async () => {
         if (url.searchParams.get('force') === '1') {
           requestLog.push('revision');
           revisionPosts.push({ owner: decodeURIComponent(owner), name: decodeURIComponent(name), branch: target, force: true, body });
-          // 与真 hub 同款：每条提交的 parent 必须在链上；支指针必须落在新链上
+          // 照真 hub 的 forceRewriteBranch（hub 仓 instances.ts 4188–4503）：整实例重建——
+          // parent 缺失 400 E_SCHEMA、stable 排序重编号 1..n、支表对齐（缺席的非默认支删、
+          // 默认支挪到新链头）、应答 { ok, instance_id, head, dropped, commits }
           const commits = body.commits as { root_hash: string; parent_hash: string | null; message: string }[];
-          const roots = new Set(commits.map((c) => c.root_hash));
-          const broken = commits.find((c) => c.parent_hash !== null && !roots.has(c.parent_hash));
+          if (!Array.isArray(commits) || commits.length === 0) {
+            respond(res, 400, { code: 'E_SCHEMA', message: 'force push must carry a non-empty `commits` array' });
+            return;
+          }
+          const seenRoots = new Set<string>();
+          for (const c of commits) {
+            if (seenRoots.has(c.root_hash)) {
+              respond(res, 400, { code: 'E_SCHEMA', message: 'the chain carries the same root twice (§9.1: one row per root)' });
+              return;
+            }
+            seenRoots.add(c.root_hash);
+          }
+          const rootsInCommits = new Set(commits.map((c) => c.root_hash));
+          const broken = commits.find((c) => c.parent_hash !== null && !rootsInCommits.has(c.parent_hash));
           if (broken) {
             respond(res, 400, { code: 'E_SCHEMA', message: 'the chain is broken (a parent is missing from `commits`)' });
             return;
           }
-          const pointers = (body.branches ?? {}) as Record<string, string | null>;
-          const dangling = Object.entries(pointers).find(([, r]) => r !== null && !roots.has(r));
+          const sorted = [...commits].sort((a, b) => (a.parent_hash === null ? -1 : b.parent_hash === null ? 1 : 0));
+          const placed = new Set<string | null>([null]);
+          const ordered: { root_hash: string; parent_hash: string | null; message: string; seq: number }[] = [];
+          while (ordered.length < sorted.length) {
+            const next = sorted.find((c) => placed.has(c.parent_hash) && !placed.has(c.root_hash));
+            if (!next) {
+              respond(res, 400, { code: 'E_SCHEMA', message: 'the chain is broken (a parent is missing from `commits`)' });
+              return;
+            }
+            ordered.push({ ...next, seq: ordered.length + 1 });
+            placed.add(next.root_hash);
+          }
+          const newRoots = new Set(ordered.map((c) => c.root_hash));
+          const head = ordered[ordered.length - 1]!.root_hash;
+          const pointers = { ...((body.branches ?? {}) as Record<string, string | null>) };
+          const dangling = Object.entries(pointers).find(([, r]) => r !== null && !newRoots.has(r));
           if (dangling) {
             respond(res, 400, { code: 'E_SCHEMA', message: `branch "${dangling[0]}" points at ${dangling[1]}, which is not on the new chain` });
             return;
           }
+          // 缺席的目标支（这条路径上的默认）落新链头
+          if (!(target in pointers)) pointers[target] = head;
           for (const d of (body.documents as { root_hash: string; document: unknown }[] | undefined) ?? []) {
             docs.set(d.root_hash, d.document);
           }
-          const byRoot = new Map(commits.map((c) => [c.root_hash, c]));
+          const seqByRoot = new Map(ordered.map((c) => [c.root_hash, c.seq]));
+          const byRoot = new Map(ordered.map((c) => [c.root_hash, c]));
           const historyFrom = (headRoot: string | null): Revision[] => {
             const path: { root_hash: string; parent_hash: string | null; message: string }[] = [];
             for (let cur = headRoot; cur !== null; ) {
@@ -465,16 +515,17 @@ beforeAll(async () => {
               path.push(c);
               cur = c.parent_hash;
             }
-            return path.map((c, i) => rev(path.length - i, c.root_hash, c.parent_hash, c.message));
+            return path.map((c) => rev(seqByRoot.get(c.root_hash)!, c.root_hash, c.parent_hash, c.message));
           };
+          const oldRoots = new Set<string>();
+          for (const ch of branches.values()) for (const r of ch) oldRoots.add(r.root_hash);
           const next = new Map<string, Revision[]>();
           for (const [b, headRoot] of Object.entries(pointers)) next.set(b, historyFrom(headRoot));
-          if (!next.has('main')) {
-            const parents = new Set(commits.map((c) => c.parent_hash));
-            next.set('main', historyFrom(commits.find((c) => !parents.has(c.root_hash))?.root_hash ?? null));
-          }
+          // 缺席的默认支（main）不删——挪到新链头；其余缺席的支随重建消失
+          if (!next.has('main')) next.set('main', historyFrom(head));
           instances.set(key, next);
-          respond(res, 200, { ok: true, dropped: forceDropped });
+          const dropped = [...oldRoots].filter((r) => !newRoots.has(r)).length;
+          respond(res, 200, { ok: true, instance_id: 'inst-force', head, dropped, commits: ordered.length });
           return;
         }
         requestLog.push('revision');
@@ -555,6 +606,7 @@ const draftFile = (home: string, name: string): string => path.join(home, 'draft
 const metaFile = (home: string, name: string): string => path.join(home, 'drafts', `${name}.meta.json`);
 const readMeta = (home: string, name: string): Record<string, unknown> =>
   JSON.parse(fs.readFileSync(metaFile(home, name), 'utf8')) as Record<string, unknown>;
+const readDraft = (home: string, name: string): unknown => JSON.parse(fs.readFileSync(draftFile(home, name), 'utf8'));
 const hexOf = (file: string): string => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
 /** 编辑工作稿（原样改内容，文档仍是合法 POP） */
@@ -711,6 +763,9 @@ describe('push：追加', () => {
     expect(err.hint).toMatch(/practi pull tester\/tea3@main/);
     expect(err.hint).toMatch(/practi push stale --to tester\//);
     expect(err.hint).toContain('@<new-branch>');
+    // 10.2 第 2 条：ref 自带 @支 时不再拼出两个 @（旧话是 tester/tea3@main@<new-branch>）
+    expect(err.hint).toMatch(/practi push stale --to tester\/tea3@<new-branch>/);
+    expect(err.hint).not.toContain('@main@');
     expect(revisionPosts).toHaveLength(2); // 前两次成功，本地拒零请求
   });
 
@@ -1025,16 +1080,18 @@ describe('push：--amend 与 --force', () => {
     expect(readMeta(home, 'tea').base).toEqual({ seq: 2, root_hash: appliedRoot });
   });
 
-  it('--amend 复查支头被动 → 中止零写请求；空支上 --amend → 报错「没有可替换的版本」', async () => {
+  it('--amend 复查支头被动 → E_HEAD_MOVED 中止零写请求；空支上 --amend → 报错「没有可替换的版本」', async () => {
     resetHub();
     seedInstance(`${OWNER}/tea`, [{ doc: DOC1, message: 'first revision' }, { doc: DOC2, message: 'second revision' }]);
     const home = await hubHome();
     await pop(home, ['pull', `${OWNER}/tea`]);
     editDraft(home, 'tea', DOC3);
-    swapHeadOnViewNo = 3; // pull 占了 #1；push 的初取视图是 #2、复查是 #3
+    swapHeadOnViewNo = 5; // pull 占 #1；push 初取视图 #2、planRewrite 的默认视图 #3、逐支 #4、sendRewrite 复查 #5
     const out = await pop(home, ['push', 'tea', '--amend']);
     expect(out.code).toBe(1);
-    expect(json(out.stdout).error.message).toMatch(/moved while this document was being prepared/);
+    expect(json(out.stdout).error.code).toBe('E_HEAD_MOVED');
+    expect(json(out.stdout).error.message).toMatch(/moved while the rewrite was being prepared/);
+    expect(json(out.stdout).error.hint).toContain('run the command again');
     expect(revisionPosts).toHaveLength(0);
     expect(requestLog).toEqual([]);
 
@@ -1049,7 +1106,6 @@ describe('push：--amend 与 --force', () => {
   it('--force：单条提交 parent null、支表只留目标支、dropped 回传；meta.base 落新头 seq 1', async () => {
     resetHub();
     seedInstance(`${OWNER}/tea`, [{ doc: DOC1, message: 'first revision' }, { doc: DOC2, message: 'second revision' }]);
-    forceDropped = 2;
     const home = await hubHome();
     await pop(home, ['pull', `${OWNER}/tea`]);
     editDraft(home, 'tea', DOC3);
@@ -1088,5 +1144,195 @@ describe('push：--amend 与 --force', () => {
     expect(json(amendCreate.stdout).error.message).toMatch(/needs an existing practice/);
     expect(instancePosts).toHaveLength(0); // 没有建出实例
     expect(requestLog).toEqual([]);
+  });
+});
+
+describe('push：历史改写统一（3a）——别的支够得着的版本一律留下', () => {
+  it('--force 之后别的支还在：支表带齐它们的头，历史以那支的链留在这份实例里；dropped 只算谁也够不着的', async () => {
+    resetHub();
+    seedInstance(`${OWNER}/tea`, [{ doc: DOC1, message: 'first revision' }, { doc: DOC2, message: 'second revision' }]);
+    // dev 支从 main 的整条链分出（照 mock 建支路由的语义）
+    const main = instances.get(`${OWNER}/tea`)!.get('main')!;
+    instances.get(`${OWNER}/tea`)!.set('dev', main.map((r) => ({ ...r })));
+    const home = await hubHome();
+    await pop(home, ['pull', `${OWNER}/tea`]);
+    editDraft(home, 'tea', DOC3);
+    const out = await pop(home, ['push', 'tea', '--force']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    const post = revisionPosts[0]!;
+    expect(post.force).toBe(true);
+    // 目标支新链在先，dev 的历史接后（r1、r2 仍被 dev 够得着 → 留下）
+    expect(post.body.commits).toEqual([
+      { root_hash: r3, parent_hash: null, message: 'Brew tea' },
+      { root_hash: r2, parent_hash: r1, message: 'second revision' },
+      { root_hash: r1, parent_hash: null, message: 'first revision' },
+    ]);
+    expect(post.body.branches).toEqual({ main: r3, dev: r2 });
+    const state = instances.get(`${OWNER}/tea`)!;
+    expect(state.get('main')!.map((r) => r.root_hash)).toEqual([r3]);
+    expect(state.get('dev')!.map((r) => r.root_hash)).toEqual([r2, r1]); // dev 原样
+    expect(json(out.stdout)).toMatchObject({ action: 'force', root_hash: r3, dropped: 0 });
+  });
+
+  it('空支上 --force 没有意义：走普通首版（不是 force 端点），照常出 commit', async () => {
+    resetHub();
+    seedInstance(`${OWNER}/blank`, []); // 实例在、main 空链
+    const home = await hubHome();
+    await pop(home, ['new', 'tea', '--from', '-'], { input: JSON.stringify(DOC3) });
+    const out = await pop(home, ['push', 'tea', '--to', `${OWNER}/blank`, '--force']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(revisionPosts).toHaveLength(1);
+    expect(revisionPosts[0]!.force).toBe(false); // 普通写入门，不是 ?force=1
+    expect(revisionPosts[0]!.body.parent_hash).toBeNull();
+    expect(json(out.stdout)).toMatchObject({ practice: `${OWNER}/blank`, action: 'commit', seq: 1, root_hash: r3 });
+  });
+
+  it('新实例＋@非 main 的支 → 用法错（不建实例、不建支，指到默认支与建支的路）', async () => {
+    resetHub();
+    const home = await hubHome();
+    await pop(home, ['new', 'tea', '--from', '-'], { input: JSON.stringify(DOC3) });
+    const out = await pop(home, ['push', 'tea', '--to', `${OWNER}/brand-new@dev`]);
+    expect(out.code).toBe(64);
+    const err = json(out.stdout).error;
+    expect(err.code).toBe('E_USAGE');
+    expect(err.message).toMatch(/a new practice's first version goes to its default branch/);
+    expect(err.message).toContain(`practi push tea --to ${OWNER}/brand-new@dev`);
+    expect(instancePosts).toHaveLength(0);
+    expect(branchPosts).toHaveLength(0);
+    expect(revisionPosts).toHaveLength(0);
+  });
+});
+
+describe('push：3a 顺手修', () => {
+  it('按哈希拉的稿：不带 --to 用法错；带 --to 照常新建且带 origin（diff 基准＝meta.base 的文档）', async () => {
+    resetHub();
+    seedDoc(DOC1);
+    const home = await hubHome();
+    const pulled = await pop(home, ['pull', r1]);
+    expect(pulled.code).toBe(0);
+    const draft = json(pulled.stdout).draft as string;
+
+    const noTo = await pop(home, ['push', draft]);
+    expect(noTo.code).toBe(64);
+    const err = json(noTo.stdout).error;
+    expect(err.code).toBe('E_USAGE');
+    expect(err.message).toMatch(/this draft was pulled by hash — say where it goes/);
+    expect(err.message).toContain(`practi push ${draft} --to <owner>/<name>`);
+    expect(requestLog).toEqual([]); // 用法错零请求
+
+    // 改内容不改名（autoOrigin 按名字匹配——改名不写 origin）
+    editDraft(home, draft, DOC3);
+    const out = await pop(home, ['push', draft, '--to', `${OWNER}/from-hash`]);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    const withOrigin = { ...DOC3, origin: [r1] }; // diff 基准＝meta.base（r1）的文档
+    expect(revisionPosts[0]!.body.document).toEqual(withOrigin);
+    expect(json(out.stdout)).toMatchObject({ practice: `${OWNER}/from-hash`, action: 'create', root_hash: parseDocument(withOrigin).rootHash });
+    expect(readMeta(home, draft).source).toEqual({ kind: 'instance', owner: OWNER, name: 'from-hash', branch: 'main', seq: null });
+  });
+
+  it('pull 空实践给骨架稿，改完 push 落回那条支（parent null、commit）', async () => {
+    resetHub();
+    seedInstance(`${OWNER}/empty-practice`, []);
+    const home = await hubHome();
+    const pl = await pop(home, ['pull', `${OWNER}/empty-practice`]);
+    expect(pl.code, `stdout=${pl.stdout} stderr=${pl.stderr}`).toBe(0);
+    expect(json(pl.stdout).action).toBe('created');
+    expect(json(pl.stdout).base).toBeNull();
+    expect(readDraft(home, 'empty-practice')).toEqual({ name: 'empty-practice', description: '' });
+    expect(readMeta(home, 'empty-practice').source).toEqual({ kind: 'instance', owner: OWNER, name: 'empty-practice', branch: 'main', seq: null });
+    expect(pl.stderr).toMatch(/this practice has no versions yet — the next practi push empty-practice lands here/);
+
+    editDraft(home, 'empty-practice', DOC1);
+    const out = await pop(home, ['push', 'empty-practice', '--no-origin']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(revisionPosts[0]!.body.parent_hash).toBeNull();
+    expect(json(out.stdout)).toMatchObject({ practice: `${OWNER}/empty-practice`, action: 'commit', seq: 1 });
+    expect(readMeta(home, 'empty-practice').base).toEqual({ seq: 1, root_hash: r1 });
+  });
+
+  it('view.writable === false → 本地 E_FORBIDDEN 退出 3 零写请求（viewer 措辞；旁人没有那句）', async () => {
+    resetHub();
+    seedInstance(`${OWNER}/tea`, [{ doc: DOC1, message: 'first revision' }]);
+    const home = await hubHome();
+    await pop(home, ['new', 'tea', '--from', '-'], { input: JSON.stringify(DOC3) });
+
+    // viewer 协作者：可读（privileged 在列）但不可写
+    viewAccess.set(`${OWNER}/tea`, { writable: false, manageable: false, privileged: true });
+    const viewer = await pop(home, ['push', 'tea', '--to', `${OWNER}/tea`, '--base', 'v1']);
+    expect(viewer.code).toBe(3);
+    const err = json(viewer.stdout).error;
+    expect(err.code).toBe('E_FORBIDDEN');
+    expect(err.message).toMatch(/this practice is not yours to write — tester\/tea belongs to someone else/);
+    expect(err.message).toContain('you are a viewer on it');
+    expect(err.hint).toMatch(/practi fork tester\/tea/);
+    expect(err.hint).toMatch(/practi collaborator invite tester\/tea <account> --role editor/);
+    expect(revisionPosts).toHaveLength(0);
+    expect(instancePosts).toHaveLength(0);
+
+    // 旁人（对公开行）：没有 viewer 那句
+    seedInstance(`${OWNER}/open`, [{ doc: DOC1, message: 'first revision' }]);
+    viewAccess.set(`${OWNER}/open`, { writable: false, manageable: false, privileged: false });
+    const stranger = await pop(home, ['push', 'tea', '--to', `${OWNER}/open`, '--base', 'v1']);
+    expect(stranger.code).toBe(3);
+    expect(json(stranger.stdout).error.code).toBe('E_FORBIDDEN');
+    expect(json(stranger.stdout).error.message).not.toContain('viewer');
+    expect(revisionPosts).toHaveLength(0);
+  });
+
+  it('view.manageable === false → --amend／--force 本地 E_FORBIDDEN 退出 3 零写请求（editor 协作者）', async () => {
+    resetHub();
+    seedInstance(`${OWNER}/tea`, [{ doc: DOC1, message: 'first revision' }, { doc: DOC2, message: 'second revision' }]);
+    viewAccess.set(`${OWNER}/tea`, { writable: true, manageable: false, privileged: true }); // editor：能推不能改历史
+    const home = await hubHome();
+    await pop(home, ['pull', `${OWNER}/tea`]);
+    editDraft(home, 'tea', DOC3);
+
+    const amend = await pop(home, ['push', 'tea', '--amend']);
+    expect(amend.code).toBe(3);
+    const err = json(amend.stdout).error;
+    expect(err.code).toBe('E_FORBIDDEN');
+    expect(err.message).toMatch(/rewriting history needs the owner or an organization admin — collaborators cannot/);
+    expect(err.hint).toMatch(/practi fork tester\/tea/);
+    expect(revisionPosts).toHaveLength(0);
+
+    const force = await pop(home, ['push', 'tea', '--force']);
+    expect(force.code).toBe(3);
+    expect(json(force.stdout).error.message).toMatch(/rewriting history needs the owner or an organization admin/);
+    expect(revisionPosts).toHaveLength(0);
+  });
+
+  it('镜像实例上 push 成功 → stderr 一行「退出镜像」提示；非镜像没有', async () => {
+    resetHub();
+    seedInstance(`${OWNER}/tea`, [{ doc: DOC1, message: 'first revision' }, { doc: DOC2, message: 'second revision' }]);
+    forkMirrorOn.add(`${OWNER}/tea`);
+    const home = await hubHome();
+    await pop(home, ['pull', `${OWNER}/tea`]);
+    editDraft(home, 'tea', DOC3);
+    const out = await pop(home, ['push', 'tea', '--no-origin']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(out.stderr).toContain('this practice stopped mirroring its upstream — it now has a version of its own');
+  });
+
+  it('meta.source 与视图现用名不同 → 「moved on the hub」一行，meta 记新坐标；下一次不再出', async () => {
+    resetHub();
+    seedInstance(`${OWNER}/tea`, [{ doc: DOC1, message: 'first revision' }, { doc: DOC2, message: 'second revision' }]);
+    // 模拟实例改名：旧地址仍可达（两个键同一份状态），视图应答现用名 tea-new
+    instances.set(`${OWNER}/tea-new`, instances.get(`${OWNER}/tea`)!);
+    const home = await hubHome();
+    await pop(home, ['pull', `${OWNER}/tea`]); // 此时稿子记的还是 tea
+    expect(readMeta(home, 'tea').source).toMatchObject({ name: 'tea' });
+    viewRename = { account: OWNER, name: 'tea-new' };
+    editDraft(home, 'tea', DOC3);
+
+    const out = await pop(home, ['push', 'tea', '--no-origin']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(out.stderr).toContain('this practice moved on the hub (tester/tea → tester/tea-new) — the draft now records the new address');
+    expect(json(out.stdout).practice).toBe('tester/tea-new');
+    expect(readMeta(home, 'tea').source).toMatchObject({ owner: OWNER, name: 'tea-new' });
+
+    const again = await pop(home, ['push', 'tea']); // 文档已是支头 → none；坐标已是新名 → 没有提示
+    expect(again.code).toBe(0);
+    expect(json(again.stdout).action).toBe('none');
+    expect(again.stderr).not.toContain('moved on the hub');
   });
 });

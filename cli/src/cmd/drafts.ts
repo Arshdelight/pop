@@ -137,13 +137,13 @@ function withNotFoundHint(e: unknown): never {
   throw e as Error;
 }
 
-/** 两种来源同一份结果对象（stdout）；base 是这次取到的那一版 */
+/** 两种来源同一份结果对象（stdout）；base 是这次取到的那一版（空实践的骨架稿为 null） */
 interface PullOutcome {
   action: 'created' | 'updated' | 'unchanged';
   draft: string;
   path: string;
   source: DraftSource;
-  base: DraftBase;
+  base: DraftBase | null;
 }
 
 function sourceEquals(a: DraftSource | null, b: DraftSource): boolean {
@@ -171,7 +171,8 @@ function emitPull(outcome: PullOutcome): number {
  * practi pull <ref> [draft] [--rev <hash|vN>]：把一份 POP（不是实例）拉成工作稿。
  * ref＝实例地址（<owner>/<name>[@branch]、匿名三段）、完整哈希（sha256: 前缀可省）、
  * 或裸 <name>＝我自己的实例（owner 补当前账号名）。只取一版的文档，记下来历（source）
- * 与基准（base：支上的 seq＋根哈希；哈希源 seq 为 null）。同名工作稿已存在时三态：
+ * 与基准（base：支上的 seq＋根哈希；哈希源 seq 为 null）。还没有任何版本的实践（空支）
+ * 答一份骨架工作稿（文档同 new，base 为 null）——下一次 push 落回那条支。同名工作稿已存在时三态：
  * 未改过且根相同 → unchanged 不写；未改过、同源、根不同（头往前走了）→ updated；
  * 改过或来源不同 → E_DRAFT_EXISTS（不覆盖、不自动起名）。
  */
@@ -253,7 +254,19 @@ async function pullInstance(
   } else {
     const head = view.branch_head_hash;
     if (head === null) {
-      throw new CliError('E_LOCAL', `${ref} has no revisions yet`, EXIT.FAILED);
+      // 10.2 第 5 条：空支＝还没有版本的实践——给骨架工作稿（文档同 new），把它与这条支
+      // 绑在一起：实例页的空态提示对空实践与非空实践是同一句 pull → 改 → push
+      const draftDoc = { name: draftName, description: '' };
+      const skeletonSource: DraftSource = {
+        kind: 'instance',
+        owner: view.owner.account,
+        name: view.name,
+        branch: view.branch,
+        seq: parsed.seq ?? null,
+      };
+      const outcome = settlePull(dataDir, draftName, draftDoc, skeletonSource, null, ref);
+      hint(`this practice has no versions yet — the next practi push ${draftName} lands here`);
+      return outcome;
     }
     target = head;
     seq = view.revisions.find((r) => r.root_hash === head)?.seq ?? null;
@@ -316,13 +329,14 @@ function verifyRoot(requested: string, responseRoot: string | null, document: un
   return expected;
 }
 
-/** 同名工作稿已存在时的三态（unchanged 不写；updated 只动来历；改过或换源 → E_DRAFT_EXISTS） */
+/** 同名工作稿已存在时的三态（unchanged 不写；updated 只动来历；改过或换源 → E_DRAFT_EXISTS）。
+ *  base 为 null＝空实践的骨架稿（还没有可对照的基准，unchanged 判不出，照三态的其余规则走） */
 function settlePull(
   dataDir: string,
   draftName: string,
   document: unknown,
   source: DraftSource,
-  base: DraftBase,
+  base: DraftBase | null,
   ref: string,
 ): PullOutcome {
   if (!draftExists(dataDir, draftName)) {
@@ -348,7 +362,7 @@ function settlePull(
       `this draft has changes of its own — pull under a new name: practi pull ${ref} ${draftName}-2`,
     );
   // 未改过且这次取到的根就是基准根 → 内容已经一致（换过源也一样），不写
-  if (!status.changed && meta.base !== null && meta.base.root_hash === base.root_hash) {
+  if (base !== null && !status.changed && meta.base !== null && meta.base.root_hash === base.root_hash) {
     return { action: 'unchanged', draft: draftName, path: draftFile(dataDir, draftName), source, base };
   }
   if (status.changed || !sourceEquals(meta.source, source)) throw existsError();

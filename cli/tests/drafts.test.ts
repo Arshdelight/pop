@@ -494,6 +494,37 @@ describe('practi pull：同名工作稿三态', () => {
   });
 });
 
+describe('practi pull：空实践（10.2 第 5 条）', () => {
+  it('空支 → 骨架工作稿（文档同 new），source 记实例与支、base null；stderr 一行指 push', async () => {
+    const home = await hubHome();
+    instances.set(`${OWNER}/blank`, []);
+    const out = await pop(home, ['pull', `${OWNER}/blank`]);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(json(out.stdout)).toEqual({
+      action: 'created',
+      draft: 'blank',
+      path: draftFile(home, 'blank'),
+      source: { kind: 'instance', owner: OWNER, name: 'blank', branch: 'main', seq: null },
+      base: null,
+    });
+    expect(readDraft(home, 'blank')).toEqual({ name: 'blank', description: '' });
+    expect(readMeta(home, 'blank').source).toEqual({ kind: 'instance', owner: OWNER, name: 'blank', branch: 'main', seq: null });
+    expect(readMeta(home, 'blank').base).toBeNull();
+    expect(readMeta(home, 'blank').file_hash).toBe(hexOf(draftFile(home, 'blank')));
+    expect(out.stderr).toContain('this practice has no versions yet — the next practi push blank lands here');
+  });
+
+  it('--rev 在空支上照旧报错（vN 查无 → E_LOCAL，不落盘）', async () => {
+    const home = await hubHome();
+    instances.set(`${OWNER}/blank2`, []);
+    const out = await pop(home, ['pull', `${OWNER}/blank2`, '--rev', 'v1']);
+    expect(out.code).toBe(1);
+    expect(json(out.stdout).error.code).toBe('E_LOCAL');
+    expect(json(out.stdout).error.message).toMatch(/no revision v1/);
+    expect(fs.existsSync(draftFile(home, 'blank2'))).toBe(false);
+  });
+});
+
 describe('practi edit：交回路径与状态', () => {
   it('new 出的骨架：合法动作节点 → valid true、root_hash 是骨架的根、刚建好 changed false；stdout 形状照契约', async () => {
     const home = tempDataDir();
