@@ -3,16 +3,17 @@ name: use-practi
 description: Reuse and publish practices on practihub with the practi CLI.
   Use it proactively before starting any task you are not confident to get
   right on the first try — search practihub for an existing practice first;
-  follow or adapt it when one hits, and when nothing does, record what
-  actually worked as a POP once you are done and push it for the next
-  person. Also whenever the user wants to save what was just done as a
-  reusable practice ("record this practice", "save this session"), version
-  or rewrite one ("commit this", "amend"), search or read practices ("is
-  there a public practice about X", "what do I have on practihub"), update
-  a practice that lives on the hub, convert between skills and POPs, manage
-  practihub aliases, collections or organizations, or calls any practi CLI
-  command (new, commit, push, show, search, api, fork, …) — even when practi
-  is not mentioned by name.
+  follow or adapt it when one hits, and when nothing does, offer to record
+  what actually worked as a POP and push it once the user agrees. Also
+  whenever the user wants to save what was just done as a reusable practice
+  ("record this practice", "save this session"), version or rewrite one
+  ("commit this practice", "amend the practice"), search or read practices
+  ("is there a public practice about X", "what do I have on practihub"),
+  update a practice that lives on the hub, convert between skills and POPs,
+  manage practihub aliases, collections or organizations, or calls a practi
+  command by name (practi new, practi push, blob add, --refines, practi
+  api, …). The natural-language requests count even when practi is not
+  mentioned by name.
 ---
 
 One JSON document = one practice tree. Leaves are **actions** — atomic skills; interior nodes are **practices** — compositions. Everything except `name` is optional, and type is inferred: a node with `children` is a practice, one without is an action.
@@ -38,10 +39,11 @@ The config home (default `~/.practi`) stores credentials **per account**: `accou
 ## Setup
 
 ```bash
-npm install -g @arshdelight/practi
-practi me            # version, config home, hub and the signed-in identity
-                     # (nothing to init — the config home builds itself on
-                     # login; the hub is practihub.com)
+practi me            # run this first — version, config home, hub and the signed-in
+                     # identity (nothing to init — the config home builds itself
+                     # on login; the hub is practihub.com). If the CLI is not
+                     # installed, `npm install -g @arshdelight/practi` — that is a
+                     # global install, so tell the user before running it
 practi --checkversion   # force a version check now (otherwise every command
                      # quietly checks the registry once per 10 min — cached,
                      # failures included)
@@ -135,7 +137,7 @@ So the standard is not "as detailed as possible". It is: **as short as possible 
 ## From a session to a practice
 
 1. **Write the promise.** Root `name` = the result; `description` = one sentence describing the whole practice more concretely: where it starts, by what route, to what result.
-2. **Check the hub before writing operational steps, and pick one of four moves.** Procedures, verification routines, install flows — anything another practitioner likely recorded — may exist already: `practi search --remote --node <keywords>`, then:
+2. **Check the hub before writing operational steps, and pick one of four moves.** Procedures, verification routines, install flows — anything another practitioner likely recorded — may exist already, and common tasks are worth the search even when you feel confident: that is where prior art is densest. `practi search --remote --node <keywords>`, then:
    - **① usable as is → reuse verbatim, no `origin`.** On a match with `review_result: "APPROVED"`, take the bytes by hash — `GET /api/v1/pop/<node_hash>` on the hub (`practi api GET /api/v1/pop/<node_hash>` when signed in, a plain anonymous GET otherwise) — and paste the `document` field in **verbatim** as a child. A verbatim copy *is* the original node (same hash), so credit, review verdicts and trust ride on exact bytes; adding `origin` to a verbatim copy forks the content into a new node and cuts the original author's credit — that is the wrong move.
    - **② right idea, needs changes → reuse and improve.** Change the pasted subtree, and declare `origin: ["<original node hash>"]` on every node you actually changed (a local `commit` writes this automatically when the changed node's name is the **only one of that name** in the parent revision and more than its wiring changed — a `from` re-attached to the new producer is the tool's doing, not a rewrite; a hand-assembled cross-document edit writes it by hand).
    - **③ the whole practice falls short → improve it at the source.** Open a collaboration on it, or fork it and declare the improvement with `practi set --refines` (instance-level mechanisms, unchanged).
@@ -146,7 +148,7 @@ So the standard is not "as detailed as possible". It is: **as short as possible 
 5. **Wire the products.** Every input that is another step's output gets `from`.
 6. **Choose the shape.** `seq` unless the reader's path branches (`choice`), repeats (`loop`) or genuinely does not care about order (`par`). Group past 8 steps.
 7. **Check the derived lists.** `practi new <name> --base doc.json`, then `practi show <hash>`: *external inputs* and *final outputs* must read like the shopping list and the deliverable — ask of every line in the first: *would the reader have to go and get this?* Leave the root `content` empty unless the reader needs a line of guidance to do it.
-8. **Read it once as a newcomer.** Resolve every `W_*`; every question you would have to ask is a missing field; every line you would skip is a cut.
+8. **Read it once as a newcomer.** Resolve every `W_*`; every question you would have to ask is a missing field; every line you would skip is a cut. Then clear author-specific values against the **Sanitized** rules in `references/authoring.md` — attachment bytes (screenshots, logs) included — before anything is pushed.
 
 Write your own words only for what no subtree covers — notices, acceptance checks, case-specific judgment. When a shared step must diverge, include it verbatim first and vary a copy: variation is evolution material, but it belongs after the anchor.
 
@@ -168,7 +170,9 @@ So: **`W_*` are prompts, not errors — seeing one means "go back and fix it", n
 practi new <name> --base <doc.json>          # birth a practice folder from a pop document
 practi commit [-m <msg>] [--amend]           # snapshot the working file as a new revision (local)
 practi push [--force] [--org <org>] [--alias <name>]
-                                             # sync to practihub; the first push creates the instance
+                                             # sync to practihub; the first push creates the
+                                             # instance (lands private — the public step and
+                                             # its go-ahead rule: Workflow quick reference)
 practi pull                                  # fetch + fast-forward (refuses when dirty)
 practi log                                   # commit history, tip first; revisions[].pushed says
                                              # what is on the hub already
@@ -197,7 +201,7 @@ To read one in the reader: `practi new <name> --base <this-skill-dir>/examples/<
 
 ## Workflow quick reference
 
-- **Turn a session into a practice** — extract the *practices* the conversation produced → for each, follow “From a session to a practice” above (promise → the reader's steps → per step `inputs` / `content` / `outputs` / `notice` → wire the products → shape → check the derived lists; match the nearest exemplar) → `practi new <name> --base doc.json -m "first"` → resolve every `W_*` and re-read it as a newcomer (edit the working file, `commit` again) → `practi push` when it should live on the hub.
+- **Turn a session into a practice** — extract the *practices* the conversation produced → for each, follow “From a session to a practice” above (promise → the reader's steps → per step `inputs` / `content` / `outputs` / `notice` → wire the products → shape → check the derived lists; match the nearest exemplar) → `practi new <name> --base doc.json -m "first"` → resolve every `W_*` and re-read it as a newcomer (edit the working file, `commit` again) → before `practi push`: clear author-specific values per **Sanitized** (`references/authoring.md`), attachments included — push lands private, and turning it public (`practi visibility <owner>/<name> public`) is an outward action: without the user's pre-authorization (AGENTS.md wording counts), get their go-ahead first.
 - **Find prior art** — `cd` into the practice → `practi search <query>` (add `--notes`; `field:` when you know the field) → `practi show <hash>`. No wording recall? `practi similar <hash>` from a node you do have.
 - **Learn from a practice** — reproduce it, then pin what you learned: `practi note add <node-hash> -m "…"`. Fold it back by editing the working file and committing.
 - **Improve a practice** — edit `<name>.json` → `practi commit -m "what changed"` → `practi push`. Oops: `commit --amend`, `history reset <seq>` (working file kept — keep or discard), or `export <head>` and re-edit. Improving someone else's practice starts from a fork: `practi fork <owner>/<name>` (it records the upstream), then edit and push; when the fork is a deliberate refinement, also declare what it improves with `practi set <owner>/<name> --refines <hash>` (§9.1).

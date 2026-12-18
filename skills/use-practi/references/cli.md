@@ -120,8 +120,11 @@ A token that lacks a scope gets hub `403 E_SCOPE` (exit 3); `error.hint` carries
 practi new <name> --base <file.json> -m "first"   # birth locally; the hub copy is born by
                                                    # the first push
 practi push [--force] [--org <org>]       # sync to the hub: first push creates the instance
-                                           # there (--org <org> lands that first push under
-                                           # an organization); FF pushes append commits;
+                                           # there, landing private (visibility PRIVATE —
+                                           # `practi visibility <owner>/<name> public` turns
+                                           # it public once the head passes review); --org
+                                           # <org> lands that first push under an
+                                           # organization; FF pushes append commits;
                                            # divergence errors — --force overwrites and the
                                            # hub drops unreachable revisions
 practi pull                               # fetch missing revisions, fast-forward the branch,
@@ -388,7 +391,7 @@ practi skill import <dir>                # replay a `practi skill export` direct
 
 ## Error codes
 
-`E_*` refuse a revision (born-empty folder on `new --base`, chain rollback on `commit`). `W_*` never do — see `references/authoring.md`.
+`E_*` refuse a revision (born-empty folder on `new --base`, chain rollback on `commit`). `W_*` never do — the full list and the E_/W_ semantics are in SKILL.md's "E_ blocks, W_ only prompts".
 
 | Code | Trigger |
 |---|---|

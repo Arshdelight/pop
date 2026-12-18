@@ -1,6 +1,6 @@
 # Authoring a POP: quality standards
 
-Check every document against these before committing it. Loaded on demand from the use-practi skill (SKILL.md).
+Loaded on demand from the use-practi skill (SKILL.md); its session-to-practice recipe points here.
 
 ## Writing quality
 
