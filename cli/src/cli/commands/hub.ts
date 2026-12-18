@@ -1,7 +1,6 @@
-import { runLs } from '../../cmd/ls.js';
+import { runDraftPull, runDraftLs } from '../../cmd/drafts.js';
 import { runSet } from '../../cmd/set.js';
 import { runPush } from '../../cmd/push.js';
-import { runPull } from '../../cmd/pull.js';
 import { runClone } from '../../cmd/clone.js';
 import { runFork } from '../../cmd/fork.js';
 import { runSource } from '../../cmd/source.js';
@@ -151,11 +150,41 @@ export const hubCommands: CommandSpec[] = [
   },
   {
     name: 'pull',
-    usage: ['pull'],
-    summary: 'reconcile with the hub',
-    notes: ['fetch missing revisions, fast-forward the branch, update the working file'],
-    options: { dir: { type: 'string' as const } },
-    run: (args) => runPull({ dir: args.values.dir as string | undefined }),
+    usage: [
+      'pull <owner>/<name>[@branch] [draft] [--rev <hash|vN>]',
+      'pull anonymous/<name>/<seq> [draft] [--rev <hash|vN>]',
+      'pull <hash> [draft]',
+      'pull <name> [draft]   (one of your own)',
+    ],
+    summary: 'pull one revision of a pop document into a working draft',
+    notes: [
+      'fetches a single document (not a chain of revisions) and stores it as a',
+      'draft in the config home, recording the source and the revision it was',
+      'taken from (the base); push sends your edits back as a new revision on',
+      'that base',
+      '',
+      'a full <hash> pulls any document by its content address (draft named',
+      'after the first 8 hex characters); a bare <name> means one of your own',
+      'practices; --rev picks v<N> on the branch or a specific hash (default:',
+      'the branch head)',
+      '',
+      'when a draft of that name already exists: unchanged content answers',
+      '"unchanged", a moved-ahead head on the same source updates it, and a',
+      'draft with changes of its own is refused — pull under a new name',
+    ],
+    options: {
+      rev: { type: 'string' as const },
+    },
+    optionNotes: {
+      rev: 'which revision to take: v<N> (by seq on the branch) or a full hash; default is the branch head',
+    },
+    positionals: { min: 1, max: 2 },
+    run: (args) =>
+      runDraftPull({
+        positional: args.positionals,
+        rev: args.values.rev as string | undefined,
+        dataDir: str(args.values['data-dir']),
+      }),
   },
   {
     name: 'clone',
@@ -276,22 +305,27 @@ export const hubCommands: CommandSpec[] = [
   },
   {
     name: 'ls',
-    usage: ['ls [--remote [<owner>]] [--shared] [--json]'],
-    summary: 'cross-practice overview from the practices home',
+    usage: ['ls [<owner>] [--shared]   |   practi ls --remote [<owner>]'],
+    summary: 'your working drafts, or the practices of an account on the hub',
     notes: [
-      '(branch / head / revisions / unpushed per practice); --remote lists your',
-      'practices on the hub instead, marking forks and mirrors; --remote <owner>',
-      "lists another account's public practices, or an organization's when the",
-      'name is no account (login required); --shared lists the instances you',
-      'collaborate on',
+      'without arguments: your working drafts — name, path, where it came from,',
+      'the base revision, whether the file changed since that base and whether',
+      'it was pushed (the resume surface for an agent)',
+      '',
+      'ls me lists your instances on the hub (private ones included);',
+      'ls <owner> lists that account\'s public practices (an organization\'s when',
+      'the name is no account and you are logged in); --shared lists the',
+      'instances you collaborate on; --remote is a pre-1.0 alias for the hub',
+      'views above',
     ],
     options: {
       json: { type: 'boolean' as const },
       remote: { type: 'boolean' as const },
       shared: { type: 'boolean' as const },
     },
+    positionals: { max: 1 },
     run: (args) =>
-      runLs({
+      runDraftLs({
         dataDir: str(args.values['data-dir']),
         remote: args.values.remote === true,
         shared: args.values.shared === true,

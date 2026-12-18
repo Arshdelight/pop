@@ -1,4 +1,4 @@
-import { runNew } from '../../cmd/new.js';
+import { runDraftNew, runDraftEdit } from '../../cmd/drafts.js';
 import { runCommit } from '../../cmd/commit.js';
 import { runExport } from '../../cmd/export.js';
 import { runShow } from '../../cmd/show.js';
@@ -26,36 +26,55 @@ import { UsageError } from '../errors.js';
 export const localCommands: CommandSpec[] = [
   {
     name: 'new',
-    usage: ['new <name> [--base <file.json>] [-m <msg>]', 'new <name> --file <path|-> [-m <msg>] [--alias <n>] [--org <org>]'],
-    summary: 'birth a practice folder in cwd',
+    usage: ['new <name> [--from <file|->]'],
+    summary: 'create a working draft (no network)',
     notes: [
-      'birth a practice folder in cwd; --base seeds the first revision from a',
-      'pop document (hub-side copy is born by the first push)',
-      '',
-      'create the instance on the hub (private) and land the first revision —',
-      'no local folder is born (name taken? add to it with commit --file instead);',
-      '--org creates it under an organization (members only)',
+      'the draft lives in the config home as drafts/<name>.json — a plain pop',
+      "document plus a sidecar <name>.meta.json recording where it came from;",
+      '--from seeds it from an existing JSON document ("-" reads stdin); the',
+      'content is not validated — lint and push check it',
     ],
     options: {
-      base: { type: 'string' as const },
-      file: { type: 'string' as const },
-      message: { type: 'string' as const, short: 'm' },
-      dir: { type: 'string' as const },
-      alias: { type: 'string' as const },
-      org: { type: 'string' as const },
+      from: { type: 'string' as const },
     },
     optionNotes: {
-      alias: 'sign this content as an alias — a free name is created under your account on the spot ("" = main account name; default: PRACTI_ALIAS or `practi alias use` record) — only with --file',
-      org: 'create the instance under an organization (`/o/<org>`) — members only; conflicts with an alias signature (drop --alias / PRACTI_ALIAS) — only with --file',
+      from: 'seed the draft from a JSON document file ("-" reads stdin); written as-is, not validated',
     },
     run: (args) =>
-      runNew({
+      runDraftNew({
         positional: args.positionals,
-        base: args.values.base as string | undefined,
-        file: args.values.file as string | undefined,
-        message: args.values.message as string | undefined,
-        alias: args.values.alias as string | undefined,
-        org: args.values.org as string | undefined,
+        from: args.values.from as string | undefined,
+        dataDir: str(args.values['data-dir']),
+      }),
+  },
+  {
+    name: 'edit',
+    usage: ['edit <name> [--open] [--editor <command>]'],
+    summary: 'locate a working draft and report its state',
+    notes: [
+      'prints the draft path, its source and base revision (when pulled), and',
+      'whether the file changed since that base and still parses as a pop',
+      'document; an unparsable file is reported, not an error — lint says what',
+      'is wrong',
+      '',
+      '--open opens the file in an editor and reports after it closes: --editor',
+      '<command> wins over $EDITOR, then $VISUAL; the editor may carry its own',
+      'arguments (the draft path is appended, quoted)',
+    ],
+    options: {
+      open: { type: 'boolean' as const },
+      editor: { type: 'string' as const },
+    },
+    optionNotes: {
+      open: 'open the draft in an editor, wait for it to close, then report the fresh state',
+      editor: 'editor command for --open (default: $EDITOR, then $VISUAL)',
+    },
+    positionals: { min: 1, max: 1 },
+    run: (args) =>
+      runDraftEdit({
+        positional: args.positionals,
+        open: args.values.open === true,
+        editor: args.values.editor as string | undefined,
         dataDir: str(args.values['data-dir']),
       }),
   },

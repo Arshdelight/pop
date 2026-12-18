@@ -6,7 +6,6 @@ import type { CommandSpec } from '../command.js';
  * 这一版先不动（4a-2 退役 remote 时再改）。
  */
 const POINTERS: Record<string, string> = {
-  edit: 'the working file IS the edit — open <name>.json with any editor, then `practi commit -m "..."`',
   list: 'practices are folders — browse them in your file manager, or `practi ls` for the overview',
   remove: 'a practice folder is self-contained — deleting the folder removes the practice (the hub copy stays)',
   claim: 'the pops registry retired — content lives in practice folders now',
