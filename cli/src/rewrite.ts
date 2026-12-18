@@ -137,13 +137,15 @@ export async function planRewrite(
       throw new CliError('E_LOCAL', 'internal: transform produced an unknown root', EXIT.FAILED);
     }
   }
-  if (newChain[0]!.parent_hash !== null && !old.has(newChain[0]!.parent_hash)) {
-    throw new CliError('E_LOCAL', 'internal: transform produced an unknown parent', EXIT.FAILED);
-  }
-  for (let i = 1; i < newChain.length - 1; i += 1) {
+  // 线性：除末条外每条的 parent 是下一条的根；末条的 parent 为 null 或是实例上已有的版本
+  for (let i = 0; i < newChain.length - 1; i += 1) {
     if (newChain[i]!.parent_hash !== newChain[i + 1]!.root_hash) {
       throw new CliError('E_LOCAL', 'internal: transform broke the chain (a row is not connected to the one after it)', EXIT.FAILED);
     }
+  }
+  const tail = newChain[newChain.length - 1]!;
+  if (tail.parent_hash !== null && !old.has(tail.parent_hash)) {
+    throw new CliError('E_LOCAL', 'internal: transform produced an unknown parent', EXIT.FAILED);
   }
 
   // commits＝新链在前、其余各支的历史按支序接后，按 root 去重（改过 parent 的那条以新链为准；
@@ -187,7 +189,8 @@ export async function planRewrite(
   const chain = newChain.map((c) => ({ root_hash: c.root_hash, parent_hash: c.parent_hash, message: c.message, seq: seqOf.get(c.root_hash) ?? 0 }));
 
   return {
-    practice: `${def.owner.account}/${def.name}`,
+    // 匿名实例的对外引用是三段地址（视图的 ref），输出与提示都用它
+    practice: def.ref,
     branch,
     old_head: def.branches.find((b) => b.name === branch)?.head_hash ?? null,
     commits,

@@ -36,6 +36,7 @@ import {
 import { validAccessToken } from '../client.js';
 import { fetchUrl } from '../net.js';
 import { resolveSignature } from '../signature.js';
+import { draftsDir } from '../drafts.js';
 
 /** 打开系统默认浏览器的进程调用（命令 + 参数 + 是否 verbatim），按平台给；单独导出以便测试 */
 export function browserOpenCommand(
@@ -297,6 +298,8 @@ export async function runMe(opts: MeOpts): Promise<number> {
     version: CLI_VERSION,
     pop_spec: POP_SPEC_VERSION,
     data_dir: dir,
+    // 工作稿目录（practi 1.0：本地只有工作稿——agent 断点续作时直接看这里）
+    drafts_dir: draftsDir(dir),
     hub: id.hub,
     identity: {
       username: id.username,

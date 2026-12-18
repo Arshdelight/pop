@@ -562,7 +562,6 @@ export async function runPush(opts: PushOpts): Promise<number> {
       // diff 基准＝被替换那版的父文档；纯说明性 amend（文档就是支头）不动内容
       const applied = await applyOrigin(staged.root === head ? null : headRev.parent_hash);
       if (applied !== null) root = applied;
-      const uploaded = await uploadPending();
       const target: RewriteTarget = { owner, name: instName, seq: landing.seq, branch };
       // 新链＝被替换那条换成新根（parent、说明沿用），其余版本原样——指着旧头的其它支不动：
       // 旧头出的是目标支的链，只要还有别的支够得着它，就以那支的历史留在 commits 里。
@@ -571,6 +570,8 @@ export async function runPush(opts: PushOpts): Promise<number> {
         transform: (chain) => [{ root_hash: root, parent_hash: chain[0]?.parent_hash ?? null, message: newMessage }, ...chain.slice(1)],
         newRoot: root,
       });
+      // 权限预检在 planRewrite 里——过了才传附件（不够权限时不白传字节）
+      const uploaded = await uploadPending();
       await sendRewrite(dataDir, target, plan, [{ root_hash: root, document: staged.document }]);
       // 成功后重取目标支视图：seq 取新头那条的实际编号（hub 重排过）
       const after = await fetchDirectInstance(dataDir, remote, owner, instName, landing.seq, branch);
@@ -582,15 +583,18 @@ export async function runPush(opts: PushOpts): Promise<number> {
      *    目标支为空时 --force 没有意义——跳过，落到下面的追加路径照常出首版 ── */
     if (opts.force === true && head !== null) {
       const message = opts.message ?? (typeof staged.document.name === 'string' ? staged.document.name : '');
-      const uploaded = await uploadPending();
       const target: RewriteTarget = { owner, name: instName, seq: landing.seq, branch };
       const plan = await planRewrite(dataDir, remote, target, {
         transform: () => [{ root_hash: staged.root, parent_hash: null, message }],
         newRoot: staged.root,
       });
+      const uploaded = await uploadPending();
       const resBody = await sendRewrite(dataDir, target, plan, [{ root_hash: staged.root, document: staged.document }]);
       const dropped = typeof resBody.dropped === 'number' ? { dropped: resBody.dropped } : {};
-      return finish({ root: staged.root, action: 'force', seq: 1, message, uploaded, extra: dropped });
+      // 成功后重取目标支视图取实际编号：hub 按链序重排实例内的 seq，别的支的版本排在前面时新头不是 1
+      const after = await fetchDirectInstance(dataDir, remote, owner, instName, landing.seq, branch);
+      const newSeq = after.revisions.find((r) => r.root_hash === plan.head)?.seq ?? 1;
+      return finish({ root: staged.root, action: 'force', seq: newSeq, message, uploaded, extra: dropped });
     }
 
     /* ── 追加／新建首版（第 4 步起） ── */
