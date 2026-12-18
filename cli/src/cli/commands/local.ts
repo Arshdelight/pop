@@ -307,15 +307,22 @@ export const localCommands: CommandSpec[] = [
   },
   {
     name: 'lint',
-    usage: ['lint'],
-    summary: 'quality hints on the current branch head',
-    notes: ['read-only, exit 0'],
+    usage: ['lint <draft|file>'],
+    summary: 'check a draft or document file before pushing it',
+    notes: [
+      'a name of an existing draft, or the path of a JSON document;',
+      'resolves {hash} child references against the hub (login required',
+      'when the document carries them), validates the expanded tree, and',
+      'prints the derived needs/gets lists; errors (E_*) exit 1, warnings',
+      '(W_*) never block and are echoed to stderr; a draft also reports',
+      'its stored-but-unattached blobs (W_BLOB_UNATTACHED)',
+    ],
     options: {
       json: { type: 'boolean' as const },
-      dir: { type: 'string' as const },
     },
+    positionals: { min: 1, max: 1 },
     // --json 开关留着（兼容，不报错）；输出统一 JSON 后不再往下传
-    run: (args) => runLint({ dir: str(args.values.dir) }),
+    run: (args) => runLint({ positional: args.positionals, dataDir: str(args.values['data-dir']) }),
   },
   {
     name: 'search',

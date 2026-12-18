@@ -1,12 +1,13 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parseDocument } from '@arshdelight/pop-sdk';
 import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl } from './helpers.js';
 
 /**
- * 工作稿（practi 1.0 第 1a 步）：new / pull / edit / ls 的 drafts 语义。
+ * 工作稿（practi 1.0 第 1a/1b-1 步）：new / pull / edit / ls 的 drafts 语义。
  * mock hub 打桩实例视图、单修订、按哈希读（pop/<hash>）、users/<name> 与我的实例清单——
  * 校验照真 hub（404 带 E_ 码、pop 404 话术「Document not found or not readable」）。
  * 全部走 127.0.0.1，配置家用临时目录（--data-dir + PRACTI_HOME 双保险），不碰真实 ~/.practi。
@@ -21,6 +22,9 @@ const DOC_VALID = { type: 'action', name: 'Seeded action', content: 'Body text o
 
 const rA = parseDocument(DOC_A).rootHash;
 const rB = parseDocument(DOC_B).rootHash;
+
+/** 带 {hash} 子引用的文档（valid 三态的 null 档） */
+const DOC_REFS = { type: 'practice', name: 'With refs', op: 'seq', children: [{ hash: rA }] };
 
 const OWNER = 'tester';
 const NAME = 'tea';
@@ -45,8 +49,12 @@ const instances = new Map<string, Revision[]>();
 let tamperRev = false;
 /** 置真时 pop/<hash> 返回冒名文档 */
 let tamperPop = false;
+/** 置真时 pop/<hash> 模拟 hub 的宽容查找：请求 rA 命中 stripped_hash，应答 rB 那一行 */
+let shiftPop = false;
 /** 我的实例清单行（GET /api/v1/instances 与 users/<name> 用） */
 let myRows: Record<string, unknown>[];
+/** 匿名实例（anonymous/<名>/<seq>）的支链 */
+const anonInstances = new Map<string, Revision[]>();
 
 const rev = (seq: number, root: string, parent: string | null, message: string): Revision => ({
   seq,
@@ -69,6 +77,7 @@ beforeAll(async () => {
     [rB, DOC_B],
   ]);
   instances.set(`${OWNER}/${NAME}`, [rev(2, rB, rA, 'second revision'), rev(1, rA, null, 'first revision')]);
+  anonInstances.set(`tea/2`, [rev(2, rB, rA, 'second revision'), rev(1, rA, null, 'first revision')]);
   myRows = [{ owner_account: OWNER, name: NAME, ref: `${OWNER}/${NAME}`, visibility: 'PRIVATE', revision_count: 2 }];
   server = http.createServer(async (req, res) => {
     const auth = req.headers.authorization ?? '';
@@ -91,6 +100,34 @@ beforeAll(async () => {
     if (usersMatch && req.method === 'GET') {
       if (decodeURIComponent(usersMatch[1]!) === OWNER) respond(res, 200, { instances: myRows.map((r) => ({ ...r, owner: OWNER })) });
       else respond(res, 404, { error: 'User not found' });
+      return;
+    }
+    const anonRevMatch = /^\/api\/v1\/instances\/anonymous\/([^/]+)\/(\d+)\/revisions\/([^/]+)$/.exec(p);
+    if (anonRevMatch && req.method === 'GET') {
+      const chain = anonInstances.get(`${decodeURIComponent(anonRevMatch[1]!)}/${anonRevMatch[2]}`);
+      const ref = decodeURIComponent(anonRevMatch[3]!);
+      const doc = chain !== undefined ? docs.get(ref) : undefined;
+      if (doc !== undefined) respond(res, 200, { root_hash: ref, document: doc, status: 'PRIVATE' });
+      else respond(res, 404, { error: 'Instance not found', code: 'E_INSTANCE_NOT_FOUND' });
+      return;
+    }
+    const anonMatch = /^\/api\/v1\/instances\/anonymous\/([^/]+)\/(\d+)$/.exec(p);
+    if (anonMatch && req.method === 'GET') {
+      const chain = anonInstances.get(`${decodeURIComponent(anonMatch[1]!)}/${anonMatch[2]}`);
+      if (!chain) {
+        respond(res, 404, { error: 'Instance not found', code: 'E_INSTANCE_NOT_FOUND' });
+        return;
+      }
+      respond(res, 200, {
+        name: decodeURIComponent(anonMatch[1]!),
+        description: 'Anonymous instance served by the drafts mock hub',
+        visibility: 'PUBLIC',
+        owner: { account: 'anonymous' },
+        branches: [{ name: 'main', head_hash: chain[0]?.root_hash ?? null, is_default: true }],
+        branch: 'main',
+        branch_head_hash: chain[0]?.root_hash ?? null,
+        revisions: chain,
+      });
       return;
     }
     const revMatch = /^\/api\/v1\/instances\/([^/]+)\/([^/]+)\/revisions\/([^/]+)$/.exec(p);
@@ -143,6 +180,11 @@ beforeAll(async () => {
         respond(res, 200, { root_hash: hash, document: DOC_TAMPER });
         return;
       }
+      if (shiftPop) {
+        // hub 的宽容查找：请求的哈希只命中 stripped_hash → 应答那一行，root_hash ≠ 请求值
+        respond(res, 200, { root_hash: rB, document: DOC_B, status: 'PRIVATE', ref_count: 0 });
+        return;
+      }
       const doc = docs.get(hash);
       if (doc !== undefined) {
         respond(res, 200, { root_hash: hash, document: doc, status: 'PRIVATE', ref_count: 0 });
@@ -189,24 +231,29 @@ const metaFile = (home: string, name: string): string => path.join(home, 'drafts
 const readDraft = (home: string, name: string): unknown => JSON.parse(fs.readFileSync(draftFile(home, name), 'utf8'));
 const readMeta = (home: string, name: string): Record<string, unknown> =>
   JSON.parse(fs.readFileSync(metaFile(home, name), 'utf8')) as Record<string, unknown>;
+/** 文件字节的 sha256（hex 不带前缀——meta.file_hash 存的形状） */
+const hexOf = (file: string): string => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
 describe('practi new：新建工作稿（不上网）', () => {
-  it('骨架：写入 spec 2.1 的 JSON＋meta（来历全空档）；stdout/stderr 照契约', async () => {
+  it('骨架：写入 spec 2.1 的 JSON＋meta（来历全空档、file_hash 是刚写文件的指纹）；stdout/stderr 照契约', async () => {
     const home = tempDataDir();
     const out = await pop(home, ['new', 'tea']);
     expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
     const file = draftFile(home, 'tea');
     expect(json(out.stdout)).toEqual({ action: 'created', draft: 'tea', path: file });
-    expect(readDraft(home, 'tea')).toEqual({ name: 'tea', description: '', content: '', children: [] });
+    // 骨架是一个合法的动作节点——不写 children: []（带 children 就得至少有一个子节点）
+    expect(readDraft(home, 'tea')).toEqual({ name: 'tea', description: '' });
+    expect(parseDocument(readDraft(home, 'tea')).rootHash).toMatch(/^sha256:[0-9a-f]{64}$/);
     const meta = readMeta(home, 'tea');
     expect(meta).toMatchObject({ version: 1, name: 'tea', source: null, base: null, last_push: null, pending_blobs: [] });
+    expect(meta.file_hash).toBe(hexOf(file));
     expect(typeof meta.created_at).toBe('string');
     expect(out.stderr).toContain(`next: write the practice into ${file}`);
     expect(out.stderr).toMatch(/practi lint tea/);
     expect(out.stderr).toMatch(/practi push tea/);
   });
 
-  it('--from 文件：原样写入不校验；--from - 读标准输入', async () => {
+  it('--from 文件：原样写入不校验、记 file_hash；--from - 读标准输入', async () => {
     const home = tempDataDir();
     const src = path.join(tempDataDir(), 'seed.json');
     fs.writeFileSync(src, JSON.stringify(DOC_VALID), 'utf8');
@@ -214,10 +261,12 @@ describe('practi new：新建工作稿（不上网）', () => {
     expect(seeded.code, `stderr=${seeded.stderr}`).toBe(0);
     expect(json(seeded.stdout).draft).toBe('抄来的');
     expect(readDraft(home, '抄来的')).toEqual(DOC_VALID);
+    expect(readMeta(home, '抄来的').file_hash).toBe(hexOf(draftFile(home, '抄来的')));
 
     const piped = await pop(home, ['new', 'piped', '--from', '-'], { input: JSON.stringify(DOC_A) });
     expect(piped.code, `stderr=${piped.stderr}`).toBe(0);
     expect(readDraft(home, 'piped')).toEqual(DOC_A);
+    expect(readMeta(home, 'piped').file_hash).toBe(hexOf(draftFile(home, 'piped')));
   });
 
   it('重名 → 退出 1 E_DRAFT_EXISTS，hint 指 practi edit；非法名 → 用法错 64', async () => {
@@ -257,7 +306,7 @@ describe('practi new：新建工作稿（不上网）', () => {
 });
 
 describe('practi pull：实例源', () => {
-  it('拉支头：文档落盘，meta 记 source（owner/name/branch）与 base（seq＋根）', async () => {
+  it('拉支头：文档落盘，meta 记 source（owner/name/branch/seq）与 base（seq＋根）', async () => {
     const home = await hubHome();
     const out = await pop(home, ['pull', `${OWNER}/${NAME}`]);
     expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
@@ -265,12 +314,13 @@ describe('practi pull：实例源', () => {
     expect(body.action).toBe('created');
     expect(body.draft).toBe(NAME);
     expect(body.path).toBe(draftFile(home, NAME));
-    expect(body.source).toEqual({ kind: 'instance', owner: OWNER, name: NAME, branch: 'main' });
+    expect(body.source).toEqual({ kind: 'instance', owner: OWNER, name: NAME, branch: 'main', seq: null });
     expect(body.base).toEqual({ seq: 2, root_hash: rB });
     expect(readDraft(home, NAME)).toEqual(DOC_B);
     const meta = readMeta(home, NAME);
     expect(meta.source).toEqual(body.source);
     expect(meta.base).toEqual(body.base);
+    expect(meta.file_hash).toBe(hexOf(draftFile(home, NAME)));
     expect(out.stderr).toContain(`next: edit ${draftFile(home, NAME)}`);
   });
 
@@ -283,11 +333,18 @@ describe('practi pull：实例源', () => {
     expect(readDraft(home, '底稿')).toEqual(DOC_A);
   });
 
-  it('裸名＝我的实例（owner 由登录账号补上）；同名支上没有的 vN → 退出 1', async () => {
+  it('裸名＝我的实例（owner 由登录账号补上）；匿名三段记 seq；同名支上没有的 vN → 退出 1', async () => {
     const home = await hubHome();
     const bare = await pop(home, ['pull', NAME]);
     expect(bare.code, `stdout=${bare.stdout} stderr=${bare.stderr}`).toBe(0);
-    expect(json(bare.stdout).source).toEqual({ kind: 'instance', owner: OWNER, name: NAME, branch: 'main' });
+    expect(json(bare.stdout).source).toEqual({ kind: 'instance', owner: OWNER, name: NAME, branch: 'main', seq: null });
+
+    // 匿名三段：source.seq 是那个序号，稿名取 <名>
+    const anon = await pop(home, ['pull', 'anonymous/tea/2']);
+    expect(anon.code, `stdout=${anon.stdout} stderr=${anon.stderr}`).toBe(0);
+    expect(json(anon.stdout).draft).toBe('tea');
+    expect(json(anon.stdout).source).toEqual({ kind: 'instance', owner: 'anonymous', name: 'tea', branch: 'main', seq: 2 });
+    expect(json(anon.stdout).base).toEqual({ seq: 2, root_hash: rB });
 
     const missing = await pop(home, ['pull', `${OWNER}/${NAME}`, '--rev', 'v9']);
     expect(missing.code).toBe(1);
@@ -364,6 +421,22 @@ describe('practi pull：哈希源', () => {
       tamperPop = false;
     }
   });
+
+  it('宽容查找照收：请求 rA 命中 stripped_hash、应答 rB 那一行 → 成功，base.root_hash 记应答的根', async () => {
+    const home = await hubHome();
+    shiftPop = true;
+    try {
+      const out = await pop(home, ['pull', HEX_A]);
+      expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+      const body = json(out.stdout);
+      expect(body.source).toEqual({ kind: 'hash', hash: rA }); // source 记请求的那个哈希
+      expect(body.base).toEqual({ seq: null, root_hash: rB }); // base 记验过的应答根
+      expect(readDraft(home, HEX_A.slice(0, 8))).toEqual(DOC_B);
+      expect(readMeta(home, HEX_A.slice(0, 8)).base).toEqual({ seq: null, root_hash: rB });
+    } finally {
+      shiftPop = false;
+    }
+  });
 });
 
 describe('practi pull：同名工作稿三态', () => {
@@ -393,6 +466,7 @@ describe('practi pull：同名工作稿三态', () => {
       expect(json(out.stdout).base).toEqual({ seq: 2, root_hash: rB });
       expect(readDraft(home, NAME)).toEqual(DOC_B);
       expect(readMeta(home, NAME).base).toEqual({ seq: 2, root_hash: rB });
+      expect(readMeta(home, NAME).file_hash).toBe(hexOf(draftFile(home, NAME))); // 同步点重记指纹
     } finally {
       instances.set(`${OWNER}/${NAME}`, [rev(2, rB, rA, 'second revision'), rev(1, rA, null, 'first revision')]);
     }
@@ -421,7 +495,7 @@ describe('practi pull：同名工作稿三态', () => {
 });
 
 describe('practi edit：交回路径与状态', () => {
-  it('new 出的骨架：valid false（骨架 children 为空不是合法 POP）、按改过处理，stderr 提示 lint；stdout 形状照契约', async () => {
+  it('new 出的骨架：合法动作节点 → valid true、root_hash 是骨架的根、刚建好 changed false；stdout 形状照契约', async () => {
     const home = tempDataDir();
     await pop(home, ['new', 'tea']);
     const out = await pop(home, ['edit', 'tea']);
@@ -431,22 +505,22 @@ describe('practi edit：交回路径与状态', () => {
       path: draftFile(home, 'tea'),
       source: null,
       base: null,
-      changed: true,
-      valid: false,
-      root_hash: null,
+      changed: false,
+      valid: true,
+      root_hash: parseDocument({ name: 'tea', description: '' }).rootHash,
       last_push: null,
     });
-    expect(out.stderr).toMatch(/practi lint tea/);
+    expect(out.stderr).not.toMatch(/practi lint tea/); // 合法、无引用——不需要 lint 提示
   });
 
-  it('合法文档：valid true、root_hash 是当前根；pull 来未改 → changed false、来历照报', async () => {
+  it('合法文档：valid true、root_hash 是当前根、刚写入 changed false；pull 来未改 → changed false、来历照报', async () => {
     const home = tempDataDir();
     const src = path.join(tempDataDir(), 'seed.json');
     fs.writeFileSync(src, JSON.stringify(DOC_VALID), 'utf8');
     await pop(home, ['new', 'seeded', '--from', src]);
     const out = await pop(home, ['edit', 'seeded']);
     expect(out.code).toBe(0);
-    expect(json(out.stdout)).toMatchObject({ valid: true, root_hash: parseDocument(DOC_VALID).rootHash, changed: true });
+    expect(json(out.stdout)).toMatchObject({ valid: true, root_hash: parseDocument(DOC_VALID).rootHash, changed: false });
 
     const hub = await hubHome();
     await pop(hub, ['pull', `${OWNER}/${NAME}`]);
@@ -455,7 +529,7 @@ describe('practi edit：交回路径与状态', () => {
     expect(json(pulled.stdout)).toEqual({
       draft: NAME,
       path: draftFile(hub, NAME),
-      source: { kind: 'instance', owner: OWNER, name: NAME, branch: 'main' },
+      source: { kind: 'instance', owner: OWNER, name: NAME, branch: 'main', seq: null },
       base: { seq: 2, root_hash: rB },
       changed: false,
       valid: true,
@@ -478,6 +552,17 @@ describe('practi edit：交回路径与状态', () => {
     expect(broken.code).toBe(0);
     expect(json(broken.stdout)).toMatchObject({ valid: false, root_hash: null, changed: true });
     expect(broken.stderr).toMatch(/practi lint tea/);
+  });
+
+  it('带 {hash} 子引用的文档 → valid null、root_hash null（离线算不出），stderr 提示 lint 会解析', async () => {
+    const home = tempDataDir();
+    await pop(home, ['new', 'refs']);
+    fs.writeFileSync(draftFile(home, 'refs'), `${JSON.stringify(DOC_REFS, null, 2)}\n`, 'utf8');
+    const out = await pop(home, ['edit', 'refs']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(json(out.stdout)).toMatchObject({ valid: null, root_hash: null, changed: true });
+    expect(out.stderr).toMatch(/practi lint refs/);
+    expect(out.stderr).toMatch(/\{hash\} child references/);
   });
 
   it('稿不存在 → 退出 1 E_DRAFT_NOT_FOUND，hint 指 practi ls；--open 没有编辑器可用 → 用法错 64', async () => {
@@ -534,7 +619,7 @@ describe('practi ls：列工作稿', () => {
     expect(out.stderr).toMatch(/practi new <name>/);
   });
 
-  it('按稿名排序；每行恰有 name/path/source/base/changed/last_push 六键', async () => {
+  it('按稿名排序；每行恰有 name/path/source/base/changed/last_push 六键；刚建好 changed false', async () => {
     const home = tempDataDir();
     await pop(home, ['new', 'beta-draft']);
     await pop(home, ['new', 'alpha-draft']);
@@ -546,9 +631,20 @@ describe('practi ls：列工作稿', () => {
       expect(Object.keys(row).sort()).toEqual(['base', 'changed', 'last_push', 'name', 'path', 'source']);
       expect(row.source).toBeNull();
       expect(row.base).toBeNull();
-      expect(row.changed).toBe(true);
+      expect(row.changed).toBe(false);
       expect(row.last_push).toBeNull();
     }
+  });
+
+  it('带引用的工作稿 → stderr 逐稿提示 practi lint 会解析', async () => {
+    const home = tempDataDir();
+    await pop(home, ['new', 'refsy']);
+    fs.writeFileSync(draftFile(home, 'refsy'), `${JSON.stringify(DOC_REFS, null, 2)}\n`, 'utf8');
+    const out = await pop(home, ['ls']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(json(out.stdout).drafts).toHaveLength(1); // 行形状不变（没有 valid 键）
+    expect(out.stderr).toMatch(/"refsy" carries \{hash\} child references/);
+    expect(out.stderr).toMatch(/practi lint refsy/);
   });
 
   it('pull 来历进 ls 行（source/base/changed）；ls me 与 ls <自己> 走我的实例视角', async () => {
@@ -557,7 +653,7 @@ describe('practi ls：列工作稿', () => {
     const out = await pop(home, ['ls']);
     expect(out.code).toBe(0);
     const row = json(out.stdout).drafts.find((d: { name: string }) => d.name === NAME);
-    expect(row.source).toEqual({ kind: 'instance', owner: OWNER, name: NAME, branch: 'main' });
+    expect(row.source).toEqual({ kind: 'instance', owner: OWNER, name: NAME, branch: 'main', seq: null });
     expect(row.base).toEqual({ seq: 2, root_hash: rB });
     expect(row.changed).toBe(false);
 

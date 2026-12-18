@@ -1,7 +1,5 @@
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { createFromDoc, exportSubtree, loadWorkspace, nodeFilePath, parseDocument, validateWorkspace, type PNode, type ParsedDocument, type Workspace } from '@arshdelight/pop-sdk';
+import { createFromDoc, exportSubtree, loadWorkspace, nodeFilePath, parseDocument, validateWorkspace, type PNode, type ParsedDocument } from '@arshdelight/pop-sdk';
 import { appendChainCommit, chainHead, openPool, resolveRepo, saveChain, writeWorkingFile, type ChainCommit, type Repo } from '../practice.js';
 import { printQualityHints, issuesToDetails } from '../quality.js';
 import { shortHash } from '../render.js';
@@ -11,7 +9,8 @@ import { authedFetch, fetchDirectInstance, fetchDirectRevision, grantedScopes, h
 import { CliError, EXIT, UsageError, hubFailure } from '../cli/errors.js';
 import { originRejectedHint } from '../cli/hub-hints.js';
 import { printJson } from '../cli/output.js';
-import { missingBlobsOf, stripAttachmentUrls } from './push.js';
+import { stageRemoteDoc } from '../preflight.js';
+import { missingBlobsOf } from './push.js';
 import { cloneRefString, parseCloneRef } from './clone.js';
 import { mirrorStoppedNote } from './fork.js';
 import { subtreeFiles } from '../workspace.js';
@@ -236,50 +235,6 @@ function tryParseDoc(doc: unknown): ParsedDocument | null {
   }
 }
 
-/** 读文档文件（- 读 stdin）+ 临时 workspace 跑与本地 commit 同一套校验。失败抛
- *  CliError/PracticeError（临时目录就地删掉）。成功返回根哈希、workspace（成功后打
- *  W 提示用）与剥好附件 url 的文档（hub 不收 url，与本地 push 同款）。E_BLOB_MISSING
- *  例外：远程模式下附件字节本就不在本地，交给 hub 判（400 缺什么补什么）。
- *  commit <ref> --file 与 new <name> --file 共用——两处必须是同一套门。 */
-export function stageRemoteDoc(
-  file: string
-): { root: string; ws: Workspace; document: Record<string, unknown>; dispose(): void } {
-  let text: string;
-  try {
-    text = file === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(file, 'utf8');
-  } catch (e) {
-    throw new CliError('E_LOCAL', `cannot read ${file === '-' ? 'stdin' : file} (${(e as Error).message})`, EXIT.FAILED);
-  }
-  let doc: Record<string, unknown>;
-  try {
-    doc = JSON.parse(text) as Record<string, unknown>;
-  } catch (e) {
-    throw new CliError('E_JSON', (e as Error).message, EXIT.FAILED);
-  }
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'practi-direct-'));
-  try {
-    const ws = loadWorkspace(tmp);
-    // createFromDoc 的 PracticeError（E_SCHEMA 等）原样上抛（临时目录由下面的 catch 收拾）
-    const root = createFromDoc(ws, doc).root;
-    // createFromDoc 只落盘不回填内存索引——与本地 commit 同款重载后再校验
-    const loaded = loadWorkspace(tmp);
-    const mine = subtreeFiles(loaded, root);
-    const issues = validateWorkspace(loaded).filter((i) => mine.has(i.file) && i.code !== 'E_BLOB_MISSING');
-    if (issues.length > 0) {
-      throw new CliError('E_LOCAL', 'not committed — fix the document and try again', EXIT.FAILED, issuesToDetails(issues));
-    }
-    return {
-      root,
-      ws: loaded,
-      document: stripAttachmentUrls(doc),
-      dispose: () => fs.rmSync(tmp, { recursive: true, force: true }),
-    };
-  } catch (e) {
-    fs.rmSync(tmp, { recursive: true, force: true });
-    throw e;
-  }
-}
-
 /**
  * practi commit <owner>/<name>[@branch] --file <path|->：不经本地文件夹直接写 hub。
  * 追加在支头之后（--base 声明父版本——force 端点不收 parent_hash，与支头不符在本地
@@ -303,7 +258,7 @@ async function commitRemote(opts: CommitOpts): Promise<number> {
   const remote = hubUrl();
   const base = `/api/v1/instances/${hubRefPath(owner, name, parsed.seq)}`;
 
-  const staged = stageRemoteDoc(opts.file);
+  const staged = await stageRemoteDoc(opts.file, dataDir);
   const { root: authoredRoot, ws, dispose } = staged;
   let document = staged.document;
   let root = authoredRoot;

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { parseDocument } from '@arshdelight/pop-sdk';
 import { INSTANCE_NAME_MAX, validateNameInput } from '@arshdelight/pop-sdk/names';
 import { atomicWrite } from './credentials.js';
@@ -15,12 +16,13 @@ import { atomicWrite } from './credentials.js';
 
 /* ── meta 的形状（规格第 1 节） ── */
 
-/** 来源：null（new 出来的）｜实例地址｜裸哈希（按哈希拉的） */
+/** 来源：null（new 出来的）｜实例地址（匿名三段的 seq 是那个序号，其余 null）｜裸哈希 */
 export interface DraftSourceInstance {
   kind: 'instance';
   owner: string;
   name: string;
   branch: string;
+  seq: number | null;
 }
 
 export interface DraftSourceHash {
@@ -57,6 +59,8 @@ export interface DraftMeta {
   version: 1;
   name: string;
   created_at: string;
+  /** practi 最近一次写入工作稿文件时记的指纹（文件字节的 sha256，hex 不带前缀）；只有同步点写它 */
+  file_hash: string | null;
   source: DraftSource | null;
   base: DraftBase | null;
   last_push: DraftLastPush | null;
@@ -107,11 +111,25 @@ export function newDraftMeta(name: string): DraftMeta {
     version: 1,
     name,
     created_at: new Date().toISOString(),
+    file_hash: null,
     source: null,
     base: null,
     last_push: null,
     pending_blobs: [],
   };
+}
+
+/**
+ * 工作稿文件字节的指纹（sha256，hex 不带前缀）；读不到 → null。
+ * 写入工作稿的同步点（new/pull，将来的 push 写回）在写完文件后记进 meta 的 file_hash，
+ * changed 由此判——不依赖 SDK，引用、坏 JSON 都适用。
+ */
+export function fileFingerprint(file: string): string | null {
+  try {
+    return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  } catch {
+    return null;
+  }
 }
 
 export function draftExists(dataDir: string, name: string): boolean {
@@ -136,7 +154,7 @@ export function loadDraftMeta(dataDir: string, name: string): DraftMeta | null {
   }
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
-  const source = isSource(r.source) ? r.source : null;
+  const source = isSource(r.source) ? normalizeSource(r.source) : null;
   const base = isBase(r.base) ? r.base : null;
   const lastPush = isLastPush(r.last_push) ? r.last_push : null;
   const pendingBlobs = Array.isArray(r.pending_blobs) ? r.pending_blobs.filter(isPendingBlob) : [];
@@ -144,6 +162,7 @@ export function loadDraftMeta(dataDir: string, name: string): DraftMeta | null {
     version: 1,
     name: typeof r.name === 'string' ? r.name : name,
     created_at: typeof r.created_at === 'string' ? r.created_at : '',
+    file_hash: typeof r.file_hash === 'string' && r.file_hash !== '' ? r.file_hash : null,
     source,
     base,
     last_push: lastPush,
@@ -161,6 +180,12 @@ function isSource(v: unknown): v is DraftSource {
     typeof r.name === 'string' &&
     typeof r.branch === 'string'
   );
+}
+
+/** 实例来源补上 seq（1a 的 meta 没有这个键——匿名序号之外的都按 null） */
+function normalizeSource(s: DraftSource): DraftSource {
+  if (s.kind !== 'instance') return s;
+  return { kind: 'instance', owner: s.owner, name: s.name, branch: s.branch, seq: typeof s.seq === 'number' ? s.seq : null };
 }
 
 function isBase(v: unknown): v is DraftBase {
@@ -206,29 +231,68 @@ export function listDrafts(dataDir: string): string[] {
   return names.sort((a, b) => a.localeCompare(b));
 }
 
-/** 一份工作稿的当前状态：valid（是不是合法 POP 文档）、root_hash、changed（改没改） */
+/**
+ * 一份工作稿的当前状态：
+ * - valid 三态：true＝合法 POP 且不含 {hash} 子引用（给得出根哈希）；false＝JSON 或文档
+ *   不合法（根哈希 null）；null＝文档含 { "hash": … } 子引用——离线算不出根哈希（根哈希
+ *   null），practi lint 会解析引用后校验。
+ * - changed 按文件指纹判（规格第 1 节）：当前文件字节的 sha256 ≠ meta.file_hash；没有
+ *   file_hash 的旧工作稿按 true。刚 new / 刚 pull 的工作稿是 false。
+ */
 export interface DraftStatus {
-  valid: boolean;
+  valid: boolean | null;
   root_hash: string | null;
   changed: boolean;
 }
 
-/**
- * 改没改（规格第 1 节）：base 非空时＝当前根哈希 ≠ base.root_hash；base 为空恒为 true。
- * 文件不是合法 JSON 或不是合法文档时按「改过」处理，root_hash 记 null、valid: false。
- */
+/** children 数组里的 {hash} 子引用（ChildRef 只许带 hash 一个键，sdk/src/doc.ts）；文档其余位置不算 */
+export function isHashRef(v: unknown): boolean {
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return false;
+  const keys = Object.keys(v as Record<string, unknown>);
+  return keys.length === 1 && keys[0] === 'hash';
+}
+
+/** 递归收集文档里 children 上的 {hash} 引用（原样字符串；预检的取回与去重用它） */
+export function collectChildRefs(value: unknown, into: string[] = []): string[] {
+  if (Array.isArray(value)) {
+    for (const v of value) collectChildRefs(v, into);
+    return into;
+  }
+  if (value === null || typeof value !== 'object') return into;
+  const obj = value as Record<string, unknown>;
+  const children = obj.children;
+  if (Array.isArray(children)) {
+    for (const c of children) {
+      if (isHashRef(c)) {
+        const h = (c as { hash: unknown }).hash;
+        if (typeof h === 'string' && h !== '') into.push(h);
+        continue;
+      }
+      collectChildRefs(c, into);
+    }
+  }
+  return into;
+}
+
 export function readDraftStatus(dataDir: string, name: string): DraftStatus {
-  const base = loadDraftMeta(dataDir, name)?.base ?? null;
+  const file = draftFile(dataDir, name);
+  const fingerprint = fileFingerprint(file);
+  const fileHash = loadDraftMeta(dataDir, name)?.file_hash ?? null;
+  const changed = fingerprint === null || fileHash === null ? true : fingerprint !== fileHash;
   let doc: unknown;
   try {
-    doc = JSON.parse(fs.readFileSync(draftFile(dataDir, name), 'utf8'));
+    doc = JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch {
-    return { valid: false, root_hash: null, changed: true };
+    return { valid: false, root_hash: null, changed };
+  }
+  // parseDocument 对含 {hash} 引用的文档直接抛 E_DANGLING——含引用时离线判定不出，单独走三态的 null
+  if (collectChildRefs(doc).length > 0) {
+    return { valid: null, root_hash: null, changed };
   }
   try {
     const root = parseDocument(doc).rootHash;
-    return { valid: true, root_hash: root, changed: base === null ? true : root !== base.root_hash };
+    return { valid: true, root_hash: root, changed };
   } catch {
-    return { valid: false, root_hash: null, changed: true };
+    return { valid: false, root_hash: null, changed };
   }
 }

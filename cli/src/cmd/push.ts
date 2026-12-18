@@ -4,6 +4,7 @@ import { hubUrl } from '../cli/hub.js';
 import { authedFetch, authedFetchSigned, collectAttachmentHashes, grantedScopes, hubRefPath, uploadBlob, blobOnHub } from '../client.js';
 import { CliError, EXIT, hubFailure, UsageError } from '../cli/errors.js';
 import { hint, printJson } from '../cli/output.js';
+import { stripAttachmentUrls } from '../preflight.js';
 import { mirrorStoppedNote } from './fork.js';
 import { shortHash } from '../render.js';
 import { orgLandingHint } from '../cli/hub-hints.js';
@@ -51,23 +52,6 @@ interface PushOutcome {
 }
 
 const PUSH_USAGE = 'push [--force] [--alias <name>] [--org <org>]';
-
-/**
- * hub 政策（2026-09-03）：hub 不收附件指针 url（E_ATTACH_URL 整篇拒收）——push 前置空。
- * url 不进哈希（§3.2 剥离），置空不改变 root_hash/文档身份；纯函数重建，本地原件保留 url。
- */
-export function stripAttachmentUrls<T>(node: T): T {
-  const out = { ...(node as Record<string, unknown>) };
-  if (Array.isArray(out.attachments)) {
-    out.attachments = (out.attachments as Record<string, unknown>[]).map(
-      ({ url: _url, ...rest }) => rest,
-    );
-  }
-  if (Array.isArray(out.children)) {
-    out.children = (out.children as unknown[]).map(stripAttachmentUrls);
-  }
-  return out as unknown as T;
-}
 
 /** hub E_BLOB_MISSING 应答里的缺失 hash 列表（body.missing；非该错误/无数组 → null）。
  *  push 与直写 commit（cmd/commit.ts）共用 */

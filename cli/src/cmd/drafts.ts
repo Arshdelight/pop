@@ -23,6 +23,7 @@ import {
   draftExists,
   draftFile,
   draftNameMessage,
+  fileFingerprint,
   listDrafts,
   loadDraftMeta,
   newDraftMeta,
@@ -94,10 +95,14 @@ export async function runDraftNew(opts: DraftNewOpts): Promise<number> {
       throw new CliError('E_JSON', (e as Error).message, EXIT.FAILED);
     }
   } else {
-    doc = { name, description: '', content: '', children: [] };
+    // 骨架是一个合法的动作节点——不写 children: []（SDK 要求带 children 的节点至少有一个
+    // 子节点，sdk/src/doc.ts）；作者加步骤时自然会写上 children
+    doc = { name, description: '' };
   }
   saveDraftDocument(dataDir, name, doc);
-  saveDraftMeta(dataDir, newDraftMeta(name));
+  const meta = newDraftMeta(name);
+  meta.file_hash = fileFingerprint(draftFile(dataDir, name));
+  saveDraftMeta(dataDir, meta);
   const file = draftFile(dataDir, name);
   hint(`next: write the practice into ${file}, check it with practi lint ${name}, then practi push ${name}`);
   printJson({ action: 'created', draft: name, path: file });
@@ -257,9 +262,15 @@ async function pullInstance(
   const fetched = await fetchDirectRevision(dataDir, remote, view.owner.account, view.name, parsed.seq, target, {
     withSource: true,
   }).catch(withNotFoundHint);
-  verifyRoot(target, fetched.document);
-  const source: DraftSource = { kind: 'instance', owner: view.owner.account, name: view.name, branch: view.branch };
-  const base: DraftBase = { seq, root_hash: target };
+  const verified = verifyRoot(target, fetched.root_hash, fetched.document);
+  const source: DraftSource = {
+    kind: 'instance',
+    owner: view.owner.account,
+    name: view.name,
+    branch: view.branch,
+    seq: parsed.seq ?? null,
+  };
+  const base: DraftBase = { seq, root_hash: verified };
   return settlePull(dataDir, draftName, fetched.document, source, base, ref);
 }
 
@@ -280,22 +291,29 @@ async function pullHash(dataDir: string, hash: string, explicitName: string | un
   if (body.document === undefined || body.document === null) {
     throw new CliError('E_HUB_ERROR', `${hash} — response missing document`, EXIT.FAILED);
   }
-  verifyRoot(hash, body.document);
+  const verified = verifyRoot(hash, textOrNull(body.root_hash), body.document);
   const source: DraftSource = { kind: 'hash', hash };
-  const base: DraftBase = { seq: null, root_hash: hash };
+  const base: DraftBase = { seq: null, root_hash: verified };
   return settlePull(dataDir, draftName, body.document, source, base, hash);
 }
 
-/** 内容寻址的客户端责任：hub 回来的文档验根（照 show 的现成做法），名实不符拒绝 */
-function verifyRoot(hash: string, document: unknown): void {
+/**
+ * 内容寻址的客户端责任：hub 回来的文档验根，对照的是**应答里的 root_hash**（应答没带
+ * 这个键才等于请求的哈希），名实不符拒绝。hub 有宽容查找——请求的哈希只命中某行的
+ * stripped_hash 时会应答那一行、root_hash 与请求值不同（POP 3.0.0 的设计），这时照收；
+ * 返回验过的那个根（base.root_hash 记它）。
+ */
+function verifyRoot(requested: string, responseRoot: string | null, document: unknown): string {
+  const expected = responseRoot ?? requested;
   const parsed = parseDocument(document);
-  if (parsed.rootHash !== hash) {
+  if (parsed.rootHash !== expected) {
     throw new CliError(
       'E_HUB_ERROR',
-      `${hash} — hash mismatch: the document the hub returned hashes to ${parsed.rootHash} (refusing to write it)`,
+      `${requested} — hash mismatch: the hub answered root ${expected}, but the document it returned hashes to ${parsed.rootHash} (refusing to write it)`,
       EXIT.FAILED,
     );
   }
+  return expected;
 }
 
 /** 同名工作稿已存在时的三态（unchanged 不写；updated 只动来历；改过或换源 → E_DRAFT_EXISTS） */
@@ -312,6 +330,7 @@ function settlePull(
     const meta = newDraftMeta(draftName);
     meta.source = source;
     meta.base = base;
+    meta.file_hash = fileFingerprint(draftFile(dataDir, draftName));
     saveDraftMeta(dataDir, meta);
     return { action: 'created', draft: draftName, path: draftFile(dataDir, draftName), source, base };
   }
@@ -333,9 +352,9 @@ function settlePull(
     return { action: 'unchanged', draft: draftName, path: draftFile(dataDir, draftName), source, base };
   }
   if (status.changed || !sourceEquals(meta.source, source)) throw existsError();
-  // 未改过、同源、支头往前走了 → 更新文档与来历
+  // 未改过、同源、支头往前走了 → 更新文档与来历（file_hash 是同步点，跟着重记）
   saveDraftDocument(dataDir, draftName, document);
-  saveDraftMeta(dataDir, { ...meta, source, base });
+  saveDraftMeta(dataDir, { ...meta, source, base, file_hash: fileFingerprint(draftFile(dataDir, draftName)) });
   return { action: 'updated', draft: draftName, path: draftFile(dataDir, draftName), source, base };
 }
 
@@ -354,9 +373,9 @@ const EDIT_USAGE = 'edit <name> [--open] [--editor <command>]';
 
 /**
  * practi edit <name> [--open] [--editor <command>]：交回工作稿的路径与当前状态。文件不合法
- * 不报错（valid: false、root_hash: null、按改过处理），stderr 提示 lint。--open 用 --editor，
- * 否则 $EDITOR、$VISUAL（都没有是用法错），等它退出后重算再输出；编辑器非零退出只写一行
- * stderr，不改变输出。
+ * 不报错（valid: false、root_hash: null，stderr 提示 lint）；含 {hash} 引用时 valid 为 null
+ * （离线算不出根哈希），stderr 提示 practi lint 会解析引用。--open 用 --editor，否则 $EDITOR、
+ * $VISUAL（都没有是用法错），等它退出后重算再输出；编辑器非零退出只写一行 stderr，不改变输出。
  */
 export async function runDraftEdit(opts: DraftEditOpts): Promise<number> {
   const raw = opts.positional[0];
@@ -379,7 +398,8 @@ export async function runDraftEdit(opts: DraftEditOpts): Promise<number> {
   }
   const meta = loadDraftMeta(dataDir, name);
   const status = readDraftStatus(dataDir, name);
-  if (!status.valid) hint(`this draft is not valid POP yet — check it with: practi lint ${name}`);
+  if (status.valid === false) hint(`this draft is not valid POP yet — check it with: practi lint ${name}`);
+  else if (status.valid === null) hint(`this draft carries {hash} child references — practi lint ${name} resolves them against the hub and validates the result`);
   printJson({
     draft: name,
     path: file,
@@ -438,9 +458,11 @@ export async function runDraftLs(opts: DraftLsOpts): Promise<number> {
   }
   if (owner === undefined) {
     const dataDir = opts.dataDir ?? defaultDataDir();
+    const withRefs: string[] = [];
     const drafts = listDrafts(dataDir).map((name) => {
       const meta = loadDraftMeta(dataDir, name);
       const status = readDraftStatus(dataDir, name);
+      if (status.valid === null) withRefs.push(name);
       return {
         name,
         path: draftFile(dataDir, name),
@@ -452,6 +474,9 @@ export async function runDraftLs(opts: DraftLsOpts): Promise<number> {
     });
     if (drafts.length === 0) {
       hint('no drafts yet — `practi new <name>` starts one, `practi pull <owner>/<name>` copies a practice from the hub');
+    }
+    for (const name of withRefs) {
+      hint(`"${name}" carries {hash} child references — practi lint ${name} resolves them against the hub and validates the result`);
     }
     printJson({ drafts });
     return 0;

@@ -11,7 +11,7 @@ import { authedFetch, authedFetchSigned, fetchMyUsername, grantedScopes, hubRefP
 import { CliError, EXIT, UsageError, hubFailure } from '../cli/errors.js';
 import { orgLandingHint } from '../cli/hub-hints.js';
 import { hint, printJson } from '../cli/output.js';
-import { stageRemoteDoc } from './commit.js';
+import { stageRemoteDoc } from '../preflight.js';
 import { subtreeFiles } from '../workspace.js';
 import { resolveSigning } from '../signature.js';
 import { assertOrgLanding, resolveOrgLanding } from '../org.js';
@@ -138,7 +138,7 @@ async function newOnHub(name: string, file: string, messageOpt: string | undefin
   const dataDir = dataDirOpt ?? defaultDataDir();
   const remote = hubUrl();
 
-  const staged = stageRemoteDoc(file);
+  const staged = await stageRemoteDoc(file, dataDir);
   const { root, ws: loaded, document, dispose } = staged;
   try {
     const message = messageOpt ?? (typeof document.name === 'string' ? document.name : '');
