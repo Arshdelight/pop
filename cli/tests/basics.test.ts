@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { init, json, pop, runIn, tempDataDir } from './helpers.js';
+import { init, json, pop, tempDataDir } from './helpers.js';
 
 describe('practi basics: version, help, unknown commands', () => {
   it('--version, `version` and -v print the same JSON version object', async () => {
@@ -17,15 +17,16 @@ describe('practi basics: version, help, unknown commands', () => {
     }
   });
 
-  it('help flags exit 0 printing the usage', async () => {
+  it('help flags exit 0 printing the usage (the 1.0 intro, no --dir)', async () => {
     // (bare `practi` is not exercised here: the helper always appends --data-dir,
     // which would become argv[0]; `help` hits the same branch in index.ts)
     for (const args of [['help'], ['--help'], ['-h']]) {
       const r = await pop(tempDataDir(), args);
       expect(r.code).toBe(0);
       expect(r.stdout).toContain('usage');
-      expect(r.stdout).toContain('--dir'); // 实例命令的文件夹定位选项
+      expect(r.stdout).not.toContain('[--dir <path>]'); // 文件夹定位 --dir 随本地实例模式退役（skill 的 --dir <skills-dir> 是另一回事）
       expect(r.stdout).toContain('practi new <name>');
+      expect(r.stdout).toContain('a practice lives on the hub at <owner>/<name>'); // 1.0 引言
     }
   });
 
@@ -39,8 +40,8 @@ describe('practi basics: version, help, unknown commands', () => {
   });
 
   it('retired commands exit 64 with an E_RETIRED error saying where the work went', async () => {
-    // ls 已复活（2026-11-18 新语义：家目录跨实践概览，见 ls.test.ts），不在退役名单
-    for (const cmd of ['edit', 'publish', 'migrate', 'instance']) {
+    // edit 已复活（practi 1.0 第 1a 步：工作稿编辑）——退役名单见 retired.test.ts
+    for (const cmd of ['publish', 'migrate', 'instance']) {
       const r = await pop(tempDataDir(), [cmd]);
       expect(r.code, cmd).toBe(64);
       const parsed = json(r.stdout);
@@ -50,30 +51,6 @@ describe('practi basics: version, help, unknown commands', () => {
     }
   });
 
-  it('practice commands outside a practice folder say so (the config home needs no init)', async () => {
-    const home = tempDataDir();
-    await init(home);
-    const r = await runIn(tempDataDir(), home, ['log']);
-    expect(r.code).toBe(1);
-    // 统一错误出口（4b-5：定位失败也走 throw）——原 stderr 那两句进 stdout 的错误对象
-    const parsed = json(r.stdout);
-    expect(parsed.error.code).toBe('E_LOCAL');
-    expect(parsed.error.message).toContain('works inside a practice folder');
-    expect(parsed.error.message).toContain('practi new <name>');
-  });
-
-  it('unified error exit: `practi log` outside a practice folder → exit 1, one JSON error object on stdout', async () => {
-    const home = tempDataDir();
-    await init(home);
-    const r = await runIn(tempDataDir(), home, ['log']);
-    expect(r.code).toBe(1);
-    expect(r.stdout.trim()).not.toBe('');
-    const parsed = json(r.stdout);
-    // resolveRepo 定位失败走统一出口（不是 SDK 的码——SDK 没参与，照实断言 E_LOCAL）
-    expect(parsed.error.code).toBe('E_LOCAL');
-    expect(parsed.error.message).toMatch(/works inside a practice folder/);
-  });
-
   it('missing required argument: `blob add` without a target → usage error 64, E_USAGE on stdout', async () => {
     const dir = tempDataDir();
     await init(dir);
@@ -81,7 +58,7 @@ describe('practi basics: version, help, unknown commands', () => {
     expect(r.code).toBe(64);
     const body = json(r.stdout);
     expect(body.error.code).toBe('E_USAGE');
-    expect(body.error.usage).toContain('blob add <file-or-url>');
+    expect(body.error.usage).toContain('blob add [<draft>] <file-or-url>');
   });
 
   it('spec prints the bundled pop-spec offline (no data dir needed)', async () => {

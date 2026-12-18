@@ -221,6 +221,40 @@ describe('blob add：挂接模式（两个位置参数）', () => {
     expect(out.stderr).toMatch(/referenced in content as !\[caption\]\(fig\.png\)/);
   });
 
+  it('文档含 @标签（inputs[].from 以 "@" 开头）→ node.hash 省略（算出的不是最终值），node.name 照给（1.0 第 9 节先行修复）', async () => {
+    const home = tempDataDir();
+    const bytesFile = path.join(tempDataDir(), 'fig.png');
+    fs.writeFileSync(bytesFile, BLOB_BYTES);
+    // boil water 的输入声明来自 @Steep water（标签写法，hub 解析成哈希）
+    const doc = {
+      type: 'practice',
+      name: 'Label tea',
+      op: 'seq',
+      children: [
+        { type: 'action', name: 'Steep water', content: 'Steep the leaves in hot water.', outputs: [{ name: 'strong tea', spec: 'exists' }] },
+        {
+          type: 'action', name: 'pour', content: 'Pour it out.',
+          inputs: [{ name: 'strong tea', from: '@Steep water' }],
+          outputs: [{ name: 'cup of tea', spec: 'exists' }],
+        },
+      ],
+    };
+    writeDraft(home, 'labeled', doc);
+    const out = await pop(home, ['blob', 'add', 'labeled', bytesFile, '--at', 'pour']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    const body = json(out.stdout) as { node?: { name: string; hash?: string } };
+    expect(body.node).toBeDefined();
+    expect(body.node!.name).toBe('pour');
+    expect('hash' in body.node!).toBe(false); // 有标签时不猜哈希——键整个省掉
+
+    // 对照：无标签的文档照旧给真哈希
+    writeDraft(home, 'plain', DOC_TREE);
+    const plain = await pop(home, ['blob', 'add', 'plain', bytesFile, '--at', 'steep']);
+    expect(plain.code).toBe(0);
+    const plainBody = json(plain.stdout) as { node: { name: string; hash: string } };
+    expect(typeof plainBody.node.hash).toBe('string');
+  });
+
   it('--at 找不到 → E_NODE_NOT_FOUND；重名 → E_DUP_NAME（details 列候选的哈希与父节点）；挂到 practice 节点 → E_SCHEMA', async () => {
     const home = tempDataDir();
     const file = path.join(tempDataDir(), 'fig.png');

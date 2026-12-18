@@ -356,7 +356,7 @@ describe('请求层：AK / 裸令牌 / oauth 续签', () => {
     const ak: Identity = { schema: 1, kind: 'ak', username: 'amy', hub: hub.baseUrl, access_token: 'prak_abc123' };
     seedAccount(dir, ak);
 
-    const r = await pop(dir, ['ls', '--remote']);
+    const r = await pop(dir, ['ls', 'me']);
 
     expect(r.code).toBe(2);
     const body = json(r.stdout).error;
@@ -372,7 +372,7 @@ describe('请求层：AK / 裸令牌 / oauth 续签', () => {
     process.env.PRACTI_TOKEN = 'bare-secret';
 
     hub.instances401 = true;
-    const r = await pop(dir, ['ls', '--remote']);
+    const r = await pop(dir, ['ls', 'me']);
 
     expect(r.code).toBe(2);
     expect(json(r.stdout).error.code).toBe('E_NOT_LOGGED_IN');
@@ -389,7 +389,7 @@ describe('请求层：AK / 裸令牌 / oauth 续签', () => {
     setCurrentIdentity(dir, 'liz');
 
     hub.instances401 = false;
-    const r = await pop(dir, ['ls', '--remote']); // authedFetch 路径：过期 → 续签 → 重发
+    const r = await pop(dir, ['ls', 'me']); // authedFetch 路径：过期 → 续签 → 重发
 
     expect(r.code).toBe(0);
     expect(r.stderr).toContain('no practices on the hub yet');

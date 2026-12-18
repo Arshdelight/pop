@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parseDocument } from '@arshdelight/pop-sdk';
-import { chainOf, freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl } from './helpers.js';
-import { parseCloneRef } from '../src/cmd/clone.js';
+import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl } from './helpers.js';
+import { parseCloneRef } from '../src/ref.js';
 
 /**
  * 匿名三段地址与出处（2026-12-01）：
@@ -226,24 +226,17 @@ describe('show 直读匿名地址：三段请求路径与出处', () => {
     }
   });
 
-  it('clone 匿名地址：practice 是三段 ref，修订请求不带 ?source=1；链文件记 seq，之后 pull 仍走三段地址', async () => {
+  it('`practi clone` 已退役（64 指路 pull）；pull 匿名地址仍走三段路径', async () => {
     const home = await hubHome();
     sourceReply = 'omit';
     gets = [];
-    const parent = tempDataDir();
-    const dir = path.join(parent, ANON_NAME);
-    const c = await pop(home, ['clone', ANON_REF, '--dir', dir]);
-    expect(c.code, `stdout=${c.stdout} stderr=${c.stderr}`).toBe(0);
-    expect(json(c.stdout)).toMatchObject({ practice: ANON_REF, path: dir, visibility: 'ANONYMOUS', branch: 'main', revisions: 1, head: ROOT });
-    expect(chainOf(dir)).toMatchObject({ name: ANON_NAME, owner: 'anonymous', seq: ANON_SEQ, current: 'main' });
-    for (const g of gets.filter((x) => x.path.includes('/revisions/'))) {
-      expect(g.search).toBe('');
-    }
-    // pull：链里的 seq 让请求仍是三段（不记 seq 会拼成两段 anonymous/<名>，hub 回 404）
-    gets = [];
-    const p = await pop(home, ['pull', '--dir', dir]);
+    const c = await pop(home, ['clone', ANON_REF]);
+    expect(c.code).toBe(64);
+    expect(json(c.stdout).error.code).toBe('E_RETIRED');
+    // pull 匿名地址：视图请求仍是三段（seq 进路径，不靠本地文件夹记）；裸 ref 不带支段 → 无 branch 查询
+    const p = await pop(home, ['pull', ANON_REF]);
     expect(p.code, `stdout=${p.stdout} stderr=${p.stderr}`).toBe(0);
-    expect(gets.some((g) => g.path === `/api/v1/instances/anonymous/${ANON_NAME}/${ANON_SEQ}` && g.search === '?branch=main')).toBe(true);
+    expect(gets.some((g) => g.path === `/api/v1/instances/anonymous/${ANON_NAME}/${ANON_SEQ}` && g.search === '')).toBe(true);
     expect(gets.some((g) => g.path === `/api/v1/instances/anonymous/${ANON_NAME}`)).toBe(false);
   });
 });

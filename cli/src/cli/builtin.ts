@@ -42,6 +42,9 @@ const helpCommand: CommandSpec = {
       if (subEntry === undefined) {
         throw new UsageError(`unknown subcommand: ${name} ${sub}`, entry.usage?.[0]);
       }
+      if (subEntry.retiredPointer !== undefined) {
+        throw new RetiredError(`\`practi ${name} ${sub}\` was retired — ${subEntry.retiredPointer}`);
+      }
       printCommandHelp(subEntry);
       return 0;
     }

@@ -2,7 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { freePort, init, json, pop, runIn, tempDataDir, useHubUrl, restoreHubUrl } from './helpers.js';
+import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl } from './helpers.js';
 
 /**
  * 用户行为面命令组（2026-11-19，practi 从工具面补齐 hub 用户行为）：
@@ -333,44 +333,21 @@ describe('delete（删 hub 实例）', () => {
     expect(body.message).toContain('HTTP 403');
   });
 
-  it('--dry-run：不连 hub，打印 would_delete（--local 带出 local_would_be_removed）；带 --yes 也不删', async () => {
+  it('--dry-run：不连 hub，打印 would_delete；带 --yes 也不删（--local 随本地实例模式退役）', async () => {
     const home = await hubHome();
     last = null;
     const rs = await pop(home, ['delete', 'liz/thing', '--dry-run']);
     expect(rs.code).toBe(0);
     expect(json(rs.stdout)).toEqual({ dry_run: true, would_delete: 'liz/thing' });
     expect(last).toBeNull();
-    const localDir = path.join(tempDataDir(), 'thing');
-    const withLocal = await pop(home, ['delete', 'liz/thing', '--dry-run', '--local', localDir]);
-    expect(withLocal.code).toBe(0);
-    expect(json(withLocal.stdout)).toEqual({ dry_run: true, would_delete: 'liz/thing', local_would_be_removed: localDir });
-    expect(last).toBeNull();
     const withYes = await pop(home, ['delete', 'liz/thing', '--yes', '--dry-run']);
     expect(withYes.code).toBe(0);
     expect(json(withYes.stdout)).toEqual({ dry_run: true, would_delete: 'liz/thing' });
     expect(last).toBeNull();
-  });
 
-  it('--local：删 hub 成功后移除同名实践文件夹，结果对象带 local_removed', async () => {
-    const home = await hubHome();
-    const dir = path.join(tempDataDir(), 'thing');
-    const rs0 = await runIn(path.dirname(dir), home, ['new', 'thing', '--dir', dir]);
-    expect(rs0.code).toBe(0);
-    const rs = await pop(home, ['delete', 'liz/thing', '--yes', '--local', dir]);
-    expect(rs.code).toBe(0);
-    expect(json(rs.stdout)).toEqual({ ok: true, local_removed: dir });
-    expect(fs.existsSync(dir)).toBe(false);
-  });
-
-  it('--local：文件夹不是同名实践时拒删，且不发请求', async () => {
-    const home = await hubHome();
-    const dir = path.join(tempDataDir(), 'else');
-    await init(dir);
-    last = null;
-    const rs = await pop(home, ['delete', 'liz/thing', '--yes', '--local', dir]);
-    expect(rs.code).toBe(1);
-    expect(json(rs.stdout).error.code).toBe('E_LOCAL');
+    const local = await pop(home, ['delete', 'liz/thing', '--yes', '--local', 'anywhere']);
+    expect(local.code).toBe(64);
+    expect(json(local.stdout).error.code).toBe('E_USAGE');
     expect(last).toBeNull();
-    expect(fs.existsSync(dir)).toBe(true);
   });
 });

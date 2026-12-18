@@ -148,7 +148,8 @@ async function attach(dataDir: string, name: string, target: string, entry: Blob
   if (!meta.pending_blobs.some((p) => p.hash === entry.hash)) {
     meta.pending_blobs = [...meta.pending_blobs, { name: entry.name, hash: entry.hash, mime: entry.mime, size: entry.size }];
   }
-  let node: { name: string; hash: string } | undefined;
+  // 哈希在文档含 @标签时算不出最终值——那种情况只给 name（规格 2.5 / 第 9 节）
+  let node: { name: string; hash?: string } | undefined;
   if (at !== undefined) {
     const file = draftFile(dataDir, name);
     let doc: Record<string, unknown>;
@@ -203,10 +204,16 @@ async function attach(dataDir: string, name: string, target: string, entry: Blob
     match.node.attachments = Array.isArray(atts) ? [...atts, item] : [item];
     // 原子写回（不记 file_hash——挂了附件的工作稿相对基准确实变了，规格第 1 节）
     saveDraftDocument(dataDir, name, doc);
-    // node 的哈希按改写后的文档重算（走 SDK 的 plan/build，与协议同源）
-    const replanned = planOffline(doc);
-    const rematches = collectMatches(replanned, doc, at);
-    if (rematches.length === 1) node = { name: at, hash: buildPlannedNode(rematches[0]!.planned).hash };
+    // node 的哈希按改写后的文档重算（走 SDK 的 plan/build，与协议同源）。
+    // 文档含 @标签（inputs[].from 以 "@" 开头）时 plan() 不解析标签（resolveLabels 在
+    // parseDocument 内部）——算出的哈希不是最终值，省略 node.hash 这个键（node.name 照给）
+    if (docHasFromLabel(doc)) {
+      node = { name: at };
+    } else {
+      const replanned = planOffline(doc);
+      const rematches = collectMatches(replanned, doc, at);
+      if (rematches.length === 1) node = { name: at, hash: buildPlannedNode(rematches[0]!.planned).hash };
+    }
   }
   saveDraftMeta(dataDir, meta);
   if (node !== undefined) {
@@ -223,11 +230,34 @@ async function attach(dataDir: string, name: string, target: string, entry: Blob
   return 0;
 }
 
+/** 文档里有没有 @标签（inputs[].from 以 "@" 开头——hub 落库前由 hub 自己解析成节点哈希） */
+function docHasFromLabel(doc: Record<string, unknown>): boolean {
+  const walk = (node: Record<string, unknown>): boolean => {
+    const inputs = node.inputs;
+    if (Array.isArray(inputs)) {
+      for (const item of inputs) {
+        if (item !== null && typeof item === 'object' && !Array.isArray(item)) {
+          const from = (item as { from?: unknown }).from;
+          if (typeof from === 'string' && from.startsWith('@')) return true;
+        }
+      }
+    }
+    const children = node.children;
+    if (Array.isArray(children)) {
+      return children.some(
+        (c) => c !== null && typeof c === 'object' && !Array.isArray(c) && walk(c as Record<string, unknown>),
+      );
+    }
+    return false;
+  };
+  return walk(doc);
+}
+
 /**
  * 离线解析作者文档（挂接找点与节点哈希用）：plan() 要求 {hash} 引用已存在 ws.nodes——本地
  * 没有那些字节，塞占位节点满足存在性检查（占位不进树的哈希：pin 只带哈希串）。注意这条路
  * 不跑 SDK 的 from-label 解析（resolveLabels 在 parseDocument 内部）——带 "@name" 标签的
- * 文档算出的节点哈希不是最终值（标签未解析）；只影响 stdout 的 node.hash，不影响写入。
+ * 文档算出的节点哈希不是最终值（标签未解析）；含标签的文档由调用方省略 node.hash，不影响写入。
  */
 function planOffline(doc: Record<string, unknown>): Planned {
   const ws: Workspace = { root: '', config: { name: '', schema: 1 }, nodes: new Map(), parseIssues: [], texts: new Map() };

@@ -14,11 +14,9 @@ import { authedFetch, grantedScopes, HubApiError, normalizeHashRef } from './cli
 import { CliError, EXIT, hubErrorMessage, UsageError } from './cli/errors.js';
 import { subtreeFiles } from './workspace.js';
 import { collectChildRefs } from './drafts.js';
-import { issuesToDetails } from './quality.js';
 
 /**
- * 预检与引用解析（practi 1.0 第 1b 步，规格 2.4——lint 与 push 共用一份实现，commit/new
- * 的直写门也走它）：
+ * 预检与引用解析（practi 1.0，规格 2.4——lint 与 push 共用一份实现）：
  * 读文件或标准输入 → JSON.parse（E_JSON）→ 递归解析 children 上的 {hash} 子引用（逐个
  * GET /api/v1/pop/<哈希> 取回，取回的文档自己也可能带引用，递归到底；同一哈希一次预检
  * 只取一次；404 → E_DANGLING）→ 对根 createFromDoc → loadWorkspace → validateWorkspace，
@@ -66,7 +64,7 @@ export interface StageCore {
 /**
  * 读文档文件（- 读 stdin）、解析引用、落到临时 workspace。失败抛 CliError / SDK 的
  * PracticeError（E_JSON、E_DANGLING、E_SCHEMA 等；临时目录就地删掉）。校验问题不在这里
- * 抛——lint 把它们进 errors 清单、push 把它们变成 E_LOCAL，见 stageRemoteDoc。
+ * 抛——lint 把它们进 errors 清单、push 把它们变成 E_LOCAL。
  */
 export async function stageDoc(file: string, dataDir: string): Promise<StageCore> {
   let text: string;
@@ -116,22 +114,6 @@ export async function stageDoc(file: string, dataDir: string): Promise<StageCore
     fs.rmSync(tmp, { recursive: true, force: true });
     throw e;
   }
-}
-
-/** stageRemoteDoc 的产物（commit --file / new --file 的现行形状） */
-export type StageRemote = Omit<StageCore, 'issues'>;
-
-/**
- * 严格版：校验问题就地抛 E_LOCAL（details 带条目）——commit <ref> --file 与 new <name>
- * --file 共用的门，行为与 1a 之前一字不差（第 2 步退役）。lint/push 用 stageDoc 自己处置。
- */
-export async function stageRemoteDoc(file: string, dataDir: string): Promise<StageRemote> {
-  const staged = await stageDoc(file, dataDir);
-  if (staged.issues.length > 0) {
-    staged.dispose();
-    throw new CliError('E_LOCAL', 'not committed — fix the document and try again', EXIT.FAILED, issuesToDetails(staged.issues));
-  }
-  return staged;
 }
 
 /**

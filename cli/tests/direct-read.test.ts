@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parseDocument } from '@arshdelight/pop-sdk';
-import { freePort, init, json, pop, runIn, tempDataDir, chainOf, workingFile, writeDoc, useHubUrl, restoreHubUrl } from './helpers.js';
+import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl } from './helpers.js';
 
 /**
  * 直读面（2026-11-27）：带 `<owner>/<name>[@branch]` 地址直接操作 hub——
@@ -20,6 +20,15 @@ const DOC2 = { type: 'action', name: 'Direct read second', content: 'The second 
 const DOC3 = { type: 'action', name: 'Tampered impostor', content: 'Not what the address says.' };
 /** 在实例上、但不在支的可见列表里的版本（完整哈希直取路径用） */
 const DOC_UNLISTED = { type: 'action', name: 'Unlisted revision', content: 'On the instance, not in the visible list.' };
+
+/** 选择节点（POP 3.0.0 §7）与它的两个分支——--choose 的远程用例 */
+const CHOICE_ROOT = {
+  type: 'practice', name: 'Hot drink', description: 'tea or espresso, reader decides', op: 'choice',
+  children: [
+    { type: 'action', name: 'Brew tea', content: 'Steep loose leaves for four minutes.', inputs: [{ name: 'tea leaves' }], outputs: [{ name: 'cup of tea' }] },
+    { type: 'action', name: 'Pull espresso', content: 'Pull a double shot from the machine.', inputs: [{ name: 'espresso beans' }], outputs: [{ name: 'espresso' }] },
+  ],
+};
 
 interface Revision {
   seq: number;
@@ -62,6 +71,9 @@ beforeAll(async () => {
     [r1, DOC1],
     [r2, DOC2],
     [parseDocument(DOC_UNLISTED).rootHash, DOC_UNLISTED],
+    [parseDocument(CHOICE_ROOT).rootHash, CHOICE_ROOT],
+    [parseDocument(CHOICE_ROOT.children[0]!).rootHash, CHOICE_ROOT.children[0]],
+    [parseDocument(CHOICE_ROOT.children[1]!).rootHash, CHOICE_ROOT.children[1]],
   ]);
   chain = [
     { seq: 2, root_hash: r2, parent_hash: r1, message: 'second revision', created_at: '2026-11-26T10:00:00.000Z', status: 'PRIVATE' },
@@ -101,6 +113,14 @@ beforeAll(async () => {
       } else {
         respond(res, 404, { error: 'Revision not found', code: 'E_REVISION_NOT_FOUND' });
       }
+      return;
+    }
+    const popMatch = /^\/api\/v1\/pop\/([^/]+)$/.exec(p);
+    if (popMatch && req.method === 'GET') {
+      const ref = decodeURIComponent(popMatch[1]!);
+      const doc = docs.get(ref);
+      if (doc !== undefined) respond(res, 200, { root_hash: ref, document: doc, status: 'PRIVATE' });
+      else respond(res, 404, { code: 'E_NOT_FOUND', message: 'Document not found or not readable' });
       return;
     }
     const instMatch = /^\/api\/v1\/instances\/([^/]+)\/([^/]+)$/.exec(p);
@@ -177,22 +197,19 @@ const r1 = parseDocument(DOC1).rootHash;
 const r2 = parseDocument(DOC2).rootHash;
 
 describe('show 直读 hub', () => {
-  it('默认输出与「clone 后本地 show」的视图相同（远程多并一个 source 键）', async () => {
-    const cloned = await hubHome();
-    const parent = tempDataDir();
-    const c = await runIn(parent, cloned, ['clone', `${OWNER}/${NAME}`]);
-    expect(c.code, `stdout=${c.stdout} stderr=${c.stderr}`).toBe(0);
-    const repo = path.join(parent, NAME);
-    expect(chainOf(repo).commits).toHaveLength(2);
-    const local = await runIn(repo, cloned, ['show', r2]);
-    expect(local.code, `stderr=${local.stderr}`).toBe(0);
+  it('地址：默认渲染支头的 StandardView（mock hub 没给 source → null）', async () => {
+    const home = await hubHome();
+    const out = await pop(home, ['show', `${OWNER}/${NAME}`]);
+    expect(out.code, `stderr=${out.stderr}`).toBe(0);
+    const view = json(out.stdout) as { hash: string; name: string; source: string | null };
+    expect(view.hash).toBe(r2);
+    expect(view.name).toBe('Direct read second');
+    expect(view.source).toBeNull();
 
-    const fresh = await hubHome();
-    const remote = await pop(fresh, ['show', `${OWNER}/${NAME}`]);
-    expect(remote.code, `stderr=${remote.stderr}`).toBe(0);
-    // 远程视图 = 本地视图 + 出处键（mock hub 没给 source → null）
-    expect(json(remote.stdout)).toEqual({ ...json(local.stdout), source: null });
-    expect((json(remote.stdout) as { name: string }).name).toBe('Direct read second');
+    // 裸 <name>（＝我的实例，owner 补当前账号名）：同一视图
+    const bare = await pop(home, ['show', NAME]);
+    expect(bare.code, `stderr=${bare.stderr}`).toBe(0);
+    expect(json(bare.stdout)).toEqual(json(out.stdout));
   });
 
   it('--doc 输出等于 hub 返回的文档；支头时 stderr 提示 --base，stdout 保持纯 JSON', async () => {
@@ -252,6 +269,53 @@ describe('show 直读 hub', () => {
     expect(body.error.code).toBe('E_INSTANCE_NOT_FOUND');
     expect(body.error.status).toBe(404);
     expect(body.error.message).toMatch(/HTTP 404/);
+  });
+
+  it('完整哈希：GET /api/v1/pop/<hash> 直读，同一 StandardView；--doc 给文档形态', async () => {
+    const home = await hubHome();
+    const out = await pop(home, ['show', r1]);
+    expect(out.code, `stderr=${out.stderr}`).toBe(0);
+    const view = json(out.stdout) as { hash: string; name: string };
+    expect(view.hash).toBe(r1);
+    expect(view.name).toBe('Direct read first');
+
+    const doc = await pop(home, ['show', r1, '--doc']);
+    expect(doc.code).toBe(0);
+    expect(JSON.parse(doc.stdout)).toEqual(DOC1);
+    expect(doc.stderr).not.toMatch(/branch head/); // 哈希源不知道它是不是某支的头
+  });
+
+  it('--rev 与哈希同给 → 用法错 64（哈希源已钉死那一版）', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['show', r1, '--rev', 'v1']);
+    expect(r.code).toBe(64);
+    expect(json(r.stdout).error.code).toBe('E_USAGE');
+  });
+
+  it('--choose（POP 3.0.0）：沿所选分支推导两张表；没选完 choicesNeeded、stderr 提醒', async () => {
+    const home = await hubHome();
+    const root = parseDocument(CHOICE_ROOT).rootHash;
+    const b1 = parseDocument(CHOICE_ROOT.children[0]!).rootHash;
+    const b2 = parseDocument(CHOICE_ROOT.children[1]!).rootHash;
+
+    const undecided = await pop(home, ['show', `${OWNER}/${NAME}`, '--rev', root]);
+    expect(undecided.code, `stderr=${undecided.stderr}`).toBe(0);
+    const view = json(undecided.stdout) as { choicesNeeded: unknown[]; externalInputs?: unknown };
+    expect('externalInputs' in view).toBe(false);
+    expect(view.choicesNeeded).toHaveLength(1);
+    expect(undecided.stderr).toContain('1 choice(s) still undecided');
+
+    const tea = await pop(home, ['show', `${OWNER}/${NAME}`, '--rev', root, '--choose', `${root.slice(7, 15)}:${b1.slice(7, 15)}`]);
+    expect(tea.code, `stderr=${tea.stderr}`).toBe(0);
+    const teaView = json(tea.stdout) as { externalInputs: { name: string }[]; finalOutputs: { name: string }[]; choicesNeeded?: unknown };
+    expect(teaView.choicesNeeded).toBeUndefined();
+    expect(teaView.externalInputs.map((d) => d.name)).toEqual(['tea leaves']);
+    expect(teaView.finalOutputs.map((d) => d.name)).toEqual(['cup of tea']);
+
+    const esp = await pop(home, ['show', `${OWNER}/${NAME}`, '--rev', root, '--choose', `${root.slice(7, 15)}:${b2.slice(7, 15)}`]);
+    expect(esp.code).toBe(0);
+    const espView = json(esp.stdout) as { externalInputs: { name: string }[] };
+    expect(espView.externalInputs.map((d) => d.name)).toEqual(['espresso beans']);
   });
 });
 
@@ -324,9 +388,13 @@ describe('log 直读 hub', () => {
     }
   });
 
-  it('位置参数不带 / → 用法错（64，stdout 的 E_USAGE 带 usage）', async () => {
+  it('裸 <name>（＝我的实例）与地址同一历史；不带参数 → 用法错 64（helper 带着默认 --data-dir，裸跑面见 basics）', async () => {
     const home = await hubHome();
-    const bad = await pop(home, ['log', 'nope']);
+    const bare = await pop(home, ['log', NAME]);
+    expect(bare.code, `stderr=${bare.stderr}`).toBe(0);
+    expect((json(bare.stdout) as { practice: string }).practice).toBe(`${OWNER}/${NAME}`);
+
+    const bad = await pop(home, ['log']);
     expect(bad.code).toBe(64);
     const body = json(bad.stdout);
     expect(body.error.code).toBe('E_USAGE');
@@ -408,15 +476,5 @@ describe('配置面', () => {
     const cr = await pop(bare, ['config']);
     expect(cr.code).toBe(64);
     expect(json(cr.stdout).error.message).toMatch(/`practi config` was retired/);
-  });
-
-  it('clone 后工作文件在（直读不依赖本地文件夹的对照面）', async () => {
-    const home = await hubHome();
-    const parent = tempDataDir();
-    const c = await runIn(parent, home, ['clone', `${OWNER}/${NAME}`]);
-    expect(c.code).toBe(0);
-    const repo = path.join(parent, NAME);
-    expect(fs.existsSync(workingFile(repo))).toBe(true);
-    expect((JSON.parse(fs.readFileSync(workingFile(repo), 'utf8')) as { name: string }).name).toBe(DOC2.name);
   });
 });

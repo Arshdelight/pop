@@ -3,7 +3,7 @@ import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
 import { CliError, UsageError } from '../cli/errors.js';
 import { hint, printJson } from '../cli/output.js';
-import { cloneRefString, cloneRepo, parseCloneRef, type CloneResult } from './clone.js';
+import { cloneRefString, parseCloneRef } from '../ref.js';
 import { resolveSigning } from '../signature.js';
 import { assertOrgLanding, resolveOrgLanding } from '../org.js';
 import { orgLandingHint } from '../cli/hub-hints.js';
@@ -22,14 +22,10 @@ export interface ForkOpts {
   /** --org <组织名>：fork 落到组织名下（2026-12-16 组织席位）；与别名署名互斥——
    *  带 org 时请求不带 alias 键 */
   org?: string;
-  /** fork 完顺手克隆到本地文件夹 */
-  clone?: boolean;
-  /** 配合 --clone：克隆目标目录（缺省 cwd/<name>） */
-  dir?: string;
 }
 
 /** usage 进错误对象（reportFatal 补 "practi " 前缀后与旧的 stderr 用法行同形） */
-const FORK_USAGE = 'fork <owner>/<name> [--name <n>] [--private] [--mirror] [--alias <n>] [--org <org>] [--clone [--dir <path>]]';
+const FORK_USAGE = 'fork <owner>/<name> [--name <n>] [--private] [--mirror] [--alias <n>] [--org <org>]';
 
 /** fork 的三种专属错误码：能照着做的提示（进 error.hint；message 保持 hub 的口径） */
 function forkHintOf(e: HubApiError, createdName: string, src: string): string | null {
@@ -46,10 +42,9 @@ function forkHintOf(e: HubApiError, createdName: string, src: string): string | 
 }
 
 /**
- * practi fork <owner>/<name> [--name <n>] [--private] [--mirror] [--clone]：把别人的
+ * practi fork <owner>/<name> [--name <n>] [--private] [--mirror]：把别人的
  * 公开实践复制到自己名下（hub 侧 fork）。--mirror 建出来是镜像（跟随上游的公开版本，
- * 不存自己的版本）；--clone fork 完顺手克隆到本地文件夹。成功输出 hub 应答原样
- * （--clone 时在同一个对象上加 clone 键）；失败一律 throw（统一错误出口）。
+ * 不存自己的版本）。成功输出 hub 应答原样；失败一律 throw（统一错误出口）。
  */
 export async function runFork(opts: ForkOpts): Promise<number> {
   const parsed = opts.positional[0] !== undefined ? parseCloneRef(opts.positional[0]) : null;
@@ -101,23 +96,10 @@ export async function runFork(opts: ForkOpts): Promise<number> {
   // 回落命令行解析出的地址
   const upstreamRef = created.forked_from?.ref ?? src;
   const result: Record<string, unknown> = { ...created };
-  if (opts.clone === true) {
-    let cloned: CloneResult;
-    try {
-      cloned = await cloneRepo({ dataDir, positional: [created.name], dir: opts.dir });
-    } catch (e) {
-      // hub 侧 fork 已成，本地这半步可以以后补——说清楚再抛
-      hint(`note: the fork ${created.owner}/${created.name} exists on the hub — bring it down later with \`practi clone ${created.name}\``);
-      throw e;
-    }
-    result.clone = { path: cloned.path, branch: cloned.branch, head: cloned.head, revisions: cloned.revisions };
-    if (opts.mirror === true) {
-      result.warnings = [`it mirrors ${upstreamRef} — committing your own version to the hub stops the mirroring`];
-    }
-  } else if (opts.mirror === true) {
+  if (opts.mirror === true) {
     hint(`next:    nothing to sync — new public versions of ${upstreamRef} show up on their own; to make your own changes, \`practi set ${created.owner}/${created.name} --mirror off\` first`);
   } else {
-    hint(`next:    get a local folder with \`practi clone ${created.name}\` — edit, commit, push`);
+    hint(`next:    pull it and edit: \`practi pull ${created.owner}/${created.name}\` — push sends a new version`);
   }
   printJson(result);
   return 0;

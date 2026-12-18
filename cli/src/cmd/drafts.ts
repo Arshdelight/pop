@@ -16,7 +16,7 @@ import {
   type DirectInstanceView,
 } from '../client.js';
 import { runLsRemote, runLsRemoteAccount, runLsShared } from './discover.js';
-import { parseCloneRef } from './clone.js';
+import { parseCloneRef } from '../ref.js';
 import { CliError, EXIT, UsageError, hubErrorMessage } from '../cli/errors.js';
 import { hint, printJson } from '../cli/output.js';
 import {
@@ -426,35 +426,26 @@ function runEditor(editor: string, file: string): Promise<number> {
 
 export interface DraftLsOpts {
   dataDir?: string;
-  /** 旧旗标（1.0 里清掉）：--remote [<owner>] 暂照旧列 hub 实例 */
-  remote?: boolean;
   /** 列我协作的实例（照旧） */
   shared?: boolean;
-  /** [<owner>]：缺省列工作稿；me＝我的实例；其余照 --remote <owner> 的账号/组织视角 */
+  /** [<owner>]：缺省列工作稿；me＝我的实例；其余照账号/组织视角 */
   positional?: string[];
 }
 
-const LS_USAGE = 'ls [<owner>] [--shared]   |   practi ls --remote [<owner>]   (hub instances)';
+const LS_USAGE = 'ls [<owner>] [--shared]';
 
 /**
- * practi ls：无参数＝列工作稿（稿名、路径、来历、基准、改没改、推过没有）——agent 的
- * 断点续作面。ls me＝我在 hub 上的实例（含私密）；ls <owner>＝那个账号的公开实践（等于
- * 我的账号名时同 ls me；查无且已登录时试组织）；ls --shared＝我协作的。--remote 照旧。
+ * practi ls（practi 1.0，规格 2.7）：无参数＝列工作稿（稿名、路径、来历、基准、改没改、
+ * 推过没有）——agent 的断点续作面。ls me＝我在 hub 上的实例（含私密）；ls <owner>＝那个
+ * 账号的公开实践（等于我的账号名时同 ls me；查无且已登录时试组织）；ls --shared＝我协作的。
  */
 export async function runDraftLs(opts: DraftLsOpts): Promise<number> {
   const owner = opts.positional?.[0];
   if (opts.shared === true) {
-    if (opts.remote === true) {
-      throw new UsageError('--shared and --remote are mutually exclusive — --shared lists the instances you collaborate on, --remote lists your own (or another owner\'s)', LS_USAGE);
-    }
     if (owner !== undefined) {
-      throw new UsageError("an account goes with --remote — `practi ls --remote <owner>` lists that account's public practices", LS_USAGE);
+      throw new UsageError('--shared lists the instances you collaborate on — it takes no account name', LS_USAGE);
     }
     return runLsShared({ dataDir: opts.dataDir });
-  }
-  if (opts.remote === true) {
-    if (owner !== undefined) return runLsRemoteAccount({ dataDir: opts.dataDir, owner });
-    return runLsRemote({ dataDir: opts.dataDir });
   }
   if (owner === undefined) {
     const dataDir = opts.dataDir ?? defaultDataDir();

@@ -82,6 +82,8 @@ let baseUrl: string;
 /* ── mock 状态（每个测试 resetHub） ── */
 /** 地址 key `${owner}/${name}` → 支链（新的在先） */
 let instances: Map<string, Map<string, Revision[]>>;
+/** 匿名实例：key `anonymous/<name>/<seq>` → 支链（新的在先）——匿名落点（--to / meta.source 的 seq）用 */
+let anonInstances: Map<string, Map<string, Revision[]>>;
 /** 全局文档表（revisions/<hash> 与 pop/<hash> 共用；hub 落库只存展开树） */
 let docs: Map<string, unknown>;
 let aliasList: string[];
@@ -118,6 +120,21 @@ function seedInstance(key: string, chain: { doc: unknown; message: string }[]): 
   }
 }
 
+/** 匿名实例（三段地址）：chain 落到 main 支；hubRefPath 的三段形按 `${name}/${seq}` 建键 */
+function seedAnon(name: string, seq: number, chain: { doc: unknown; message: string }[]): void {
+  const branches = new Map<string, Revision[]>([['main', []]]);
+  anonInstances.set(`${name}/${seq}`, branches);
+  let parent: string | null = null;
+  let n = 1;
+  for (const entry of chain) {
+    const root = parseDocument(entry.doc).rootHash;
+    docs.set(root, entry.doc);
+    branches.get('main')!.unshift(rev(n, root, parent, entry.message));
+    parent = root;
+    n += 1;
+  }
+}
+
 function seedDoc(doc: unknown): string {
   const root = parseDocument(doc).rootHash;
   docs.set(root, doc);
@@ -126,6 +143,7 @@ function seedDoc(doc: unknown): string {
 
 function resetHub(opts: { aliases?: string[] } = {}): void {
   instances = new Map();
+  anonInstances = new Map();
   docs = new Map();
   aliasList = opts.aliases ?? [ALIAS];
   instancePosts = [];
@@ -266,6 +284,86 @@ beforeAll(async () => {
       instances.set(key, new Map([['main', []]]));
       respond(res, 201, { id: 'inst-push', name: body.name, visibility: body.visibility ?? 'PRIVATE', owner, owner_kind: ownerKind });
       return;
+    }
+
+    // 匿名三段地址（practi 1.0 第 2 步：push --to / meta.source 的 seq 走三段路径）
+    const anonRevGet = /^\/api\/v1\/instances\/anonymous\/([^/]+)\/(\d+)\/revisions\/([^/]+)$/.exec(p);
+    if (anonRevGet && req.method === 'GET') {
+      const ref = decodeURIComponent(anonRevGet[3]!);
+      const doc = docs.get(ref);
+      if (doc !== undefined) respond(res, 200, { root_hash: ref, document: doc, status: 'ANONYMOUS', source: null });
+      else respond(res, 404, { error: 'Revision not found', code: 'E_REVISION_NOT_FOUND' });
+      return;
+    }
+    const anonMatch = /^\/api\/v1\/instances\/anonymous\/([^/]+)\/(\d+)(\/branches\/([^/]+)\/revisions)?$/.exec(p);
+    if (anonMatch) {
+      const [, anonName, seqStr, anonRevSeg, anonBranch] = anonMatch;
+      const branches = anonInstances.get(`${anonName}/${seqStr}`);
+      if (!anonRevSeg) {
+        if (!branches) {
+          respond(res, 404, { error: 'Instance not found', code: 'E_INSTANCE_NOT_FOUND' });
+          return;
+        }
+        const wanted = url.searchParams.get('branch') ?? 'main';
+        const chain = branches.get(wanted);
+        if (chain === undefined) {
+          respond(res, 404, { error: `Branch "${wanted}" not found`, code: 'E_BRANCH_NOT_FOUND' });
+          return;
+        }
+        viewFetches += 1;
+        respond(res, 200, {
+          name: anonName,
+          description: 'anonymous instance from the push mock hub',
+          visibility: 'ANONYMOUS',
+          owner: { account: 'anonymous' },
+          branches: [...branches.entries()].map(([b, ch]) => ({ name: b, head_hash: ch[0]?.root_hash ?? null, is_default: b === 'main' })),
+          branch: wanted,
+          branch_head_hash: chain[0]?.root_hash ?? null,
+          revisions: chain,
+          fork: null,
+          issues_enabled: true,
+        });
+        return;
+      }
+      if (req.method === 'POST') {
+        if (!branches) {
+          respond(res, 404, { error: 'Instance not found', code: 'E_INSTANCE_NOT_FOUND' });
+          return;
+        }
+        const target = decodeURIComponent(anonBranch!);
+        const body = JSON.parse(await readBody(req)) as Record<string, unknown>;
+        requestLog.push('revision');
+        revisionPosts.push({ owner: 'anonymous', name: anonName, branch: target, force: false, body });
+        if (failNextRevision) {
+          const r = failNextRevision;
+          failNextRevision = null;
+          respond(res, r.status, r.body);
+          return;
+        }
+        const chain = branches.get(target);
+        if (chain === undefined) {
+          respond(res, 404, { error: `Branch "${target}" not found`, code: 'E_BRANCH_NOT_FOUND' });
+          return;
+        }
+        const head = chain[0]?.root_hash ?? null;
+        const given = body.parent_hash;
+        if (given !== undefined && given !== head) {
+          respond(res, 409, { code: 'E_HEAD_MOVED', message: `parent_hash ${given as string} is not the current head (${head})` });
+          return;
+        }
+        const expanded = expandDoc(body.document);
+        const missing = [...attachmentHashes(expanded)].filter((h) => !blobWrites.has(h));
+        if (missing.length > 0) {
+          respond(res, 400, { code: 'E_BLOB_MISSING', message: `${missing.length} attachment byte(s) missing`, missing });
+          return;
+        }
+        const root = parseDocument(expanded).rootHash;
+        docs.set(root, expanded);
+        const effectiveParent = given !== undefined ? (given as string | null) : head;
+        chain.unshift(rev((chain[0]?.seq ?? 0) + 1, root, effectiveParent, typeof body.message === 'string' ? body.message : ''));
+        respond(res, 201, { seq: chain[0]!.seq, root_hash: root });
+        return;
+      }
     }
 
     const instMatch = /^\/api\/v1\/instances\/([^/]+)\/([^/]+)(\/branches(\/([^/]+)\/revisions)?)?$/.exec(p);
@@ -712,6 +810,62 @@ describe('push：追加', () => {
     const anon = await pop(bare, ['push', 'lonely']);
     expect(anon.code).toBe(2);
     expect(json(anon.stdout).error.code).toBe('E_NOT_LOGGED_IN');
+  });
+});
+
+describe('push：匿名落点（1.0 第 9 节的先行修复）', () => {
+  const DOC4 = {
+    type: 'action', name: 'Brew tea', description: 'how a good cup is brewed',
+    content: 'The fourth revision body with enough prose to pass the quality bar easily.',
+    outputs: [{ name: 'tea', spec: 'exists' }],
+  };
+  const r4 = parseDocument(DOC4).rootHash;
+
+  it('meta.source 的匿名 seq 在 finish 里保留（landing.seq）：下一次不带 --to 的 push 仍走三段地址', async () => {
+    resetHub();
+    seedAnon('tea', 3, [{ doc: DOC1, message: 'first revision' }, { doc: DOC2, message: 'second revision' }]);
+    const home = await hubHome();
+    await pop(home, ['pull', 'anonymous/tea/3']);
+    expect(readMeta(home, 'tea').source).toEqual({ kind: 'instance', owner: 'anonymous', name: 'tea', branch: 'main', seq: 3 });
+    editDraft(home, 'tea', DOC3);
+    const out = await pop(home, ['push', 'tea', '--no-origin']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect((json(out.stdout) as { practice: string }).practice).toBe('anonymous/tea');
+    // 修复点：finish 写 meta.source.seq = landing.seq（曾恒为 null，下一次 push 找不到实例）
+    expect(readMeta(home, 'tea').source).toEqual({ kind: 'instance', owner: 'anonymous', name: 'tea', branch: 'main', seq: 3 });
+    editDraft(home, 'tea', DOC4);
+    const again = await pop(home, ['push', 'tea', '--no-origin']);
+    expect(again.code, `stdout=${again.stdout} stderr=${again.stderr}`).toBe(0);
+    expect(revisionPosts).toHaveLength(2);
+    expect(revisionPosts[1]!.body.parent_hash).toBe(r3);
+    expect(revisionPosts[1]!.owner).toBe('anonymous');
+  });
+
+  it('--to anonymous/<name>/<seq>：追加到已存在的匿名实例（匿名地址不能新建，这里只测追加）', async () => {
+    resetHub();
+    seedAnon('tea2', 5, [{ doc: DOC1, message: 'first revision' }]);
+    const home = await hubHome();
+    await pop(home, ['new', 'fresh', '--from', '-'], { input: JSON.stringify(DOC2) });
+    const out = await pop(home, ['push', 'fresh', '--to', 'anonymous/tea2/5', '--base', 'v1', '--no-origin']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(json(out.stdout)).toEqual({ practice: 'anonymous/tea2', branch: 'main', action: 'commit', seq: 2, root_hash: r2, message: 'update' });
+    expect(revisionPosts[0]).toMatchObject({ owner: 'anonymous', name: 'tea2', branch: 'main' });
+    expect(revisionPosts[0]!.body.parent_hash).toBe(r1);
+    expect(readMeta(home, 'fresh').source).toEqual({ kind: 'instance', owner: 'anonymous', name: 'tea2', branch: 'main', seq: 5 });
+  });
+
+  it('--to 匿名地址查无 → E_INSTANCE_NOT_FOUND，不能新建（零 POST /instances）', async () => {
+    resetHub();
+    const home = await hubHome();
+    await pop(home, ['new', 'lone', '--from', '-'], { input: JSON.stringify(DOC3) });
+    const out = await pop(home, ['push', 'lone', '--to', 'anonymous/tea3/9']);
+    expect(out.code).toBe(1);
+    const body = json(out.stdout).error;
+    expect(body.code).toBe('E_INSTANCE_NOT_FOUND');
+    expect(body.message).toContain('anonymous/tea3/9 does not exist');
+    expect(body.message).toContain('cannot be created by push');
+    expect(requestLog).not.toContain('instances');
+    expect(revisionPosts).toHaveLength(0);
   });
 });
 

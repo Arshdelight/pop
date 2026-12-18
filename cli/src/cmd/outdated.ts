@@ -1,21 +1,19 @@
 import {
   aggregateView,
   compareByCodePoint,
-  loadWorkspace,
   parseDocument,
   type ChoiceSelection,
   type PNode,
   type ParsedDocument,
 } from '@arshdelight/pop-sdk';
-import { chainHead, resolveRepo } from '../practice.js';
 import { originClosure } from '../origin.js';
-import { shortHash } from '../render.js';
 import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
 import {
   checkLineage,
   fetchDirectInstance,
   fetchDirectRevision,
+  fetchMyUsername,
   fetchPopDocument,
   normalizeHashRef,
   type LineageCheckResult,
@@ -23,22 +21,24 @@ import {
 } from '../client.js';
 import { CliError, EXIT, UsageError } from '../cli/errors.js';
 import { hint, printJson } from '../cli/output.js';
-import { parseCloneRef } from './clone.js';
+import { parseCloneRef } from '../ref.js';
 import { parseChoosePairs, resolveInMap } from './show.js';
+import { draftExists, draftFile } from '../drafts.js';
+import { stageDoc } from '../preflight.js';
 
 export interface OutdatedOpts {
   positional: string[];
   /** --choose <选择节点哈希>:<分支哈希>（可重复）：接口比较沿同一份选择推导（新版子树） */
   choose?: string[];
-  dir?: string;
   dataDir?: string;
 }
 
-const OUTDATED_USAGE = 'outdated [<owner>/<name>[@branch] | <hash>] [--choose <node-hash>:<branch-hash>…]';
+const OUTDATED_USAGE =
+  'outdated <ref> [--choose <node-hash>:<branch-hash>…]   (ref: <owner>/<name>[@branch], a draft name, or a full hash)';
 
-/** 待检文档（叶子全集的出处）：本地 head、hub 地址头或按哈希读回的文档 */
+/** 待检文档（叶子全集的出处）：hub 地址头、工作稿预检产物或按哈希读回的文档 */
 interface TargetDoc {
-  /** 结果对象 practice 键的标签：本地/地址是 <owner>/<name>（未推=裸名），哈希形是哈希 */
+  /** 结果对象 practice 键的标签：地址是 <owner>/<name>，稿名形是稿名，哈希形是哈希 */
   label: string;
   rootHash: string;
   nodes: Map<string, PNode>;
@@ -61,13 +61,14 @@ function collectLeaves(rootHash: string, nodes: Map<string, PNode>): Array<{ has
 }
 
 /**
- * practi outdated [<owner>/<name>[@branch] | <hash>]：上游更新发现（POP 3.0.0 §9.1）。
+ * practi outdated <ref>（practi 1.0，规格 2.8）：上游更新发现（POP 3.0.0 §9.1）。
+ * ref＝实例地址（<owner>/<name>[@branch]，取支头）、工作稿名（预检算根哈希）或完整哈希。
  *
  * 取文档的叶子哈希全集＋各叶子 origin 里的父哈希（去重，每批最多 50）调
  * POST /api/v1/pop/lineage/check；每个叶子从三路收集 upstream=true 行写进 updates——
  * ① 自己 children（direction=children，原样引用的叶子有了新版）② 自己 siblings
  * （direction=siblings，改写叶子的上游对同一个父亲又发了新版）③ 各声明父的 children
- * 去掉叶子自身后的行（direction=siblings）：叶子还没公开（本地 commit 未 push，或推到
+ * 去掉叶子自身后的行（direction=siblings）：叶子还没公开（只在本地工作稿、或推到
  * 私密实例）时 hub 对它回空形状、与「没有更新」不可区分，只有父的结果报得出上游新版；
  * 叶子已公开时父的 children 与 ② 基本重合，三路先到先留、按 latest_hash 去重后行为不变。
  * 三路都先过一条排除再筛 upstream／去重（2026-12-18 实施期裁决 §23）：行的哈希属于该叶子
@@ -87,14 +88,26 @@ export async function runOutdated(opts: OutdatedOpts): Promise<number> {
   const dataDir = opts.dataDir ?? defaultDataDir();
   const remote = hubUrl();
   const ref = opts.positional[0];
+  if (ref === undefined) {
+    throw new UsageError(
+      'outdated takes <owner>/<name>[@branch], a draft name, or a full content hash',
+      OUTDATED_USAGE,
+    );
+  }
 
   let target: TargetDoc;
-  if (ref === undefined) {
-    target = loadLocalTarget(opts.dir);
-  } else if (ref.includes('/')) {
+  if (ref.includes('/')) {
     target = await loadAddressTarget(dataDir, remote, ref);
-  } else {
+  } else if (normalizeHashRef(ref) !== null) {
     target = await loadHashTarget(dataDir, remote, ref);
+  } else if (/^sha256:/i.test(ref) || /^[0-9a-f]{4,63}$/.test(ref)) {
+    // 像哈希又不是 64 位——短前缀一律不猜（直传端点的命令解析不了任意公开文档的前缀）
+    throw new UsageError(
+      `"${ref}" is not a full content hash — outdated takes <owner>/<name>[@branch], a draft name, or a full hash (sha256:-prefixed or bare 64-hex OK, short prefixes are not)`,
+      OUTDATED_USAGE,
+    );
+  } else {
+    target = await loadDraftTarget(dataDir, ref);
   }
 
   const leaves = collectLeaves(target.rootHash, target.nodes);
@@ -178,46 +191,41 @@ export async function runOutdated(opts: OutdatedOpts): Promise<number> {
     const leafCount = new Set(updates.map((u) => u.leaf_hash)).size;
     hint(
       `${leafCount} leaf(s) have upstream updates (checked ${inputs.length} hash(es)) — ` +
-        'fetch each latest_hash (GET /api/v1/pop/<latest_hash>) and replace the leaf verbatim, then `practi commit` (origin is written automatically) and push',
+        'fetch each latest_hash (GET /api/v1/pop/<latest_hash>), paste it over the leaf in the draft, then push',
     );
   }
   printJson({ practice: target.label, action: 'outdated', checked: inputs.length, updates, has_more: hasMore });
   return 0;
 }
 
-/** 无参：当前实践文件夹的 head（不碰网络——池里就是全部节点） */
-function loadLocalTarget(dir: string | undefined): TargetDoc {
-  const repo = resolveRepo({ dir, verb: 'outdated' });
-  if (repo === null) {
-    throw new CliError(
-      'E_LOCAL',
-      'outdated with no argument works inside a practice folder — cd into one, or pass <owner>/<name>[@branch] / <hash>',
-      EXIT.FAILED,
-    );
+/** 稿名：预检（stageDoc，与 lint/push 共用）算出根哈希与展开树，再拿去查（{hash} 引用
+ *  顺路解析；读不到/解析不了的错误原样上抛——与 lint 同一出口） */
+async function loadDraftTarget(dataDir: string, name: string): Promise<TargetDoc> {
+  if (!draftExists(dataDir, name)) {
+    throw new CliError('E_DRAFT_NOT_FOUND', `no draft named "${name}"`, EXIT.FAILED, undefined, undefined, 'list drafts with practi ls');
   }
-  const head = chainHead(repo.chain);
-  if (head === null) {
-    throw new CliError('E_LOCAL', `"${repo.chain.name}" has no revisions yet — commit first`, EXIT.FAILED);
+  const staged = await stageDoc(draftFile(dataDir, name), dataDir);
+  try {
+    const parsed = parseDocument(staged.expanded);
+    return { label: name, rootHash: parsed.rootHash, nodes: parsed.nodeHashes };
+  } finally {
+    staged.dispose();
   }
-  const ws = loadWorkspace(repo.poolDir);
-  if (!ws.nodes.has(head)) {
-    throw new CliError('E_LOCAL', `head revision ${shortHash(head)} not found in the pool — run \`practi pull\` or re-clone`, EXIT.FAILED);
-  }
-  return { label: repo.chain.owner === null ? repo.chain.name : `${repo.chain.owner}/${repo.chain.name}`, rootHash: head, nodes: ws.nodes };
 }
 
-/** <owner>/<name>[@branch]：直读 hub 的支头文档（验根后解析） */
+/** <owner>/<name>[@branch]：直读 hub 的支头文档（验根后解析）；裸名先补我的账号名 */
 async function loadAddressTarget(dataDir: string, remote: string, ref: string): Promise<TargetDoc> {
   const parsed = parseCloneRef(ref);
-  if (!parsed || parsed.owner === undefined) {
-    throw new UsageError('a hub practice needs its owner — `practi outdated <owner>/<name>[@branch]`', OUTDATED_USAGE);
+  if (!parsed) {
+    throw new UsageError('outdated takes <owner>/<name>[@branch], a draft name, or a full content hash', OUTDATED_USAGE);
   }
-  const view = await fetchDirectInstance(dataDir, remote, parsed.owner, parsed.name, parsed.seq, parsed.branch);
+  const owner = parsed.owner ?? (await fetchMyUsername(dataDir, remote));
+  const view = await fetchDirectInstance(dataDir, remote, owner, parsed.name, parsed.seq, parsed.branch);
   const head = view.branch_head_hash;
   if (head === null) {
     throw new CliError('E_LOCAL', `${view.ref} has no revisions yet`, EXIT.FAILED);
   }
-  const fetched = await fetchDirectRevision(dataDir, remote, parsed.owner, parsed.name, parsed.seq, head);
+  const fetched = await fetchDirectRevision(dataDir, remote, owner, parsed.name, parsed.seq, head);
   return { label: view.ref, ...parsedTarget(fetched.document, head) };
 }
 
@@ -226,7 +234,7 @@ async function loadHashTarget(dataDir: string, remote: string, ref: string): Pro
   const full = normalizeHashRef(ref);
   if (full === null) {
     throw new UsageError(
-      'outdated takes <owner>/<name>[@branch] or a full content hash — sha256:-prefixed or bare 64-hex OK, short prefixes are not',
+      'outdated takes <owner>/<name>[@branch], a draft name, or a full content hash — sha256:-prefixed or bare 64-hex OK, short prefixes are not',
       OUTDATED_USAGE,
     );
   }

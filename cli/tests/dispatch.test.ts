@@ -15,7 +15,7 @@ describe('practi dispatch: 命令表、帮助、用法错', () => {
     expect(r.code).toBe(0);
     for (const entry of COMMANDS) {
       if (entry.retiredPointer !== undefined) continue; // 退役命令不上总表
-      const specs = entry.subcommands ?? [entry];
+      const specs = (entry.subcommands ?? [entry]).filter((s) => s.retiredPointer === undefined);
       for (const spec of specs) {
         expect(r.stdout, spec.name).toContain(`practi ${spec.usage?.[0]}`);
       }
@@ -34,13 +34,14 @@ describe('practi dispatch: 命令表、帮助、用法错', () => {
     }
   });
 
-  it('带子命令的父命令 --help：退出 0，列出每个子命令的 usage 与 summary', async () => {
+  it('带子命令的父命令 --help：退出 0，列出每个（未退役的）子命令的 usage 与 summary', async () => {
     for (const entry of COMMANDS) {
       if (!entry.subcommands) continue;
       const r = await pop(tempDataDir(), [entry.name, '--help']);
       expect(r.code, entry.name).toBe(0);
       expect(r.stdout, entry.name).toContain(entry.summary!);
       for (const sub of entry.subcommands) {
+        if (sub.retiredPointer !== undefined) continue; // 退役子命令不上帮助（指路见 retired.test.ts）
         expect(r.stdout, `${entry.name} ${sub.name}`).toContain(`practi ${sub.usage?.[0]}`);
         expect(r.stdout, `${entry.name} ${sub.name}`).toContain(sub.summary!);
       }
@@ -91,7 +92,7 @@ describe('practi dispatch: 命令表、帮助、用法错', () => {
     expect(unknownOption.code).toBe(64);
     expect(json(unknownOption.stdout).error.code).toBe('E_USAGE');
 
-    const missingValue = await pop(tempDataDir(), ['commit', '-m']);
+    const missingValue = await pop(tempDataDir(), ['pull', '--rev']);
     expect(missingValue.code).toBe(64);
     expect(json(missingValue.stdout).error.code).toBe('E_USAGE');
   });
@@ -100,7 +101,7 @@ describe('practi dispatch: 命令表、帮助、用法错', () => {
     const cases: string[][] = [
       ['set'],
       ['ls', '--bogus'],
-      ['commit', '-m'],
+      ['pull', '--rev'],
       ['collection'],
       ['collection', 'bogus'],
       ['show'],
@@ -114,22 +115,6 @@ describe('practi dispatch: 命令表、帮助、用法错', () => {
         r.stderr === '' || r.stderr === 'run `practi --help` to list commands\n';
       expect(clean, `${args.join(' ')} → stderr: ${JSON.stringify(r.stderr)}`).toBe(true);
     }
-  });
-
-  it('commit 的两道前置闸 → 64，error.code 是 E_USAGE，带 usage', async () => {
-    const bare = await pop(tempDataDir(), ['commit', 'no-slash']);
-    expect(bare.code).toBe(64);
-    const bareBody = json(bare.stdout);
-    expect(bareBody.error.code).toBe('E_USAGE');
-    expect(bareBody.error.message).toContain('takes no arguments');
-    expect(bareBody.error.usage).toMatch(/^practi commit /);
-
-    const noFile = await pop(tempDataDir(), ['commit', 'tester/missing', '-m', 'x']);
-    expect(noFile.code).toBe(64);
-    const noFileBody = json(noFile.stdout);
-    expect(noFileBody.error.code).toBe('E_USAGE');
-    expect(noFileBody.error.message).toContain('--file');
-    expect(noFileBody.error.usage).toMatch(/^practi commit /);
   });
 
   it('sub-account 退役存根：不带或带任意旧子命令 → E_RETIRED、退出 64、hint 指向 practi alias', async () => {

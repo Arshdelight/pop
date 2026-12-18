@@ -101,6 +101,10 @@ export async function dispatch(rawArgv: string[]): Promise<number> {
       throw new UsageError(`unknown subcommand: ${entry.name} ${subName}`, entry.usage?.[0]);
     }
     spec = sub;
+    // 子命令级退役指路（`practi skill import|export`）：选中子命令后也查
+    if (spec.retiredPointer !== undefined) {
+      throw new RetiredError(`\`practi ${entry.name} ${sub.name}\` was retired — ${spec.retiredPointer}`);
+    }
     path = `${entry.name} ${sub.name}`;
     positionals = positionals.slice(1); // 子命令名不进 run 的 positionals
   } else {

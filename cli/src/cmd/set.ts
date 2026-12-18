@@ -3,7 +3,7 @@ import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
 import { CliError, UsageError } from '../cli/errors.js';
 import { printJson } from '../cli/output.js';
-import { cloneRefString, parseCloneRef } from './clone.js';
+import { cloneRefString, parseCloneRef } from '../ref.js';
 // 改署名的本地预检用 SDK 的名字规则（与 alias 命令同源：@arshdelight/pop-sdk/names）
 import { ACCOUNT_NAME_MAX, validateNameInput } from '@arshdelight/pop-sdk/names';
 import { resolveSigning } from '../signature.js';

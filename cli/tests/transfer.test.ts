@@ -2,18 +2,17 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { chainOf, freePort, init, json, pop, runIn, tempDataDir, useHubUrl, restoreHubUrl } from './helpers.js';
+import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl } from './helpers.js';
 
 /**
- * 转属（2026-12-16 组织席位）：`practi transfer`。POST /api/v1/instances/<ref>/transfer
- * （危险档 practice:delete 本地预检），body { org, confirm }；成功后当前目录的本地副本
- * （chain.json 的 owner/name 与坐标一致）跟进组织现用名并带 local_owner_updated: true。
+ * 转属（2026-12-16 组织席位；practi 1.0 第 2 步起地址必填）：`practi transfer <owner>/<name> --to <org> --yes`。
+ * POST /api/v1/instances/<ref>/transfer（危险档 practice:delete 本地预检），body { org, confirm }。
  * 本地 mock hub 打桩，凭据直写配置家——与 org.test.ts 同构。
  */
 
 const ME = 'tester';
 const ORG = 'acme';
-/** hub 应答里的组织现用名（与请求的 org 名不同——证明本地写的是应答值） */
+/** hub 应答里的组织现用名（与请求的 org 名不同——证明输出的是应答值） */
 const ORG_CURRENT = 'acme-corp';
 
 type Row = Record<string, unknown>;
@@ -121,24 +120,26 @@ async function hubHome(dangerous: boolean): Promise<string> {
   return dir;
 }
 
-/** 一个已推送过的个人实践文件夹（new 后把 chain.json 的 owner 记成登录账号） */
-async function pushedPractice(home: string, name = 'p'): Promise<string> {
-  const parent = tempDataDir();
-  const created = await runIn(parent, home, ['new', name]);
-  if (created.code !== 0) throw new Error(`new failed: ${created.stdout}\n${created.stderr}`);
-  const repo = path.join(parent, name);
-  const chainPath = path.join(repo, '.practi', 'chain.json');
-  const chain = JSON.parse(fs.readFileSync(chainPath, 'utf8')) as { owner: string | null };
-  chain.owner = ME;
-  fs.writeFileSync(chainPath, `${JSON.stringify(chain, null, 2)}\n`, 'utf8');
-  return repo;
-}
+describe('transfer（地址必填，1.0）', () => {
+  it('缺地址 / 地址不是 <owner>/<name> → E_USAGE 64，零请求', async () => {
+    const home = await hubHome(true);
+    const bare = await pop(home, ['transfer', '--to', ORG, '--yes']);
+    expect(bare.code).toBe(64);
+    expect(json(bare.stdout).error.code).toBe('E_USAGE');
+    expect(json(bare.stdout).error.usage).toContain('practi transfer <owner>/<name> --to <org> --yes');
 
-describe('transfer', () => {
+    const bad = await pop(home, ['transfer', 'p', '--to', ORG, '--yes']);
+    expect(bad.code).toBe(64);
+    expect(json(bad.stdout).error.message).toContain('a personal practice');
+
+    const branchy = await pop(home, ['transfer', `${ME}/p@dev`, '--to', ORG, '--yes']);
+    expect(branchy.code).toBe(64);
+    expect(mock.requests).toEqual([]);
+  });
+
   it('缺 --yes → E_USAGE 64，说清后果（地址会变），零请求', async () => {
     const home = await hubHome(true);
-    const repo = await pushedPractice(home);
-    const r = await runIn(repo, home, ['transfer', '--to', ORG]);
+    const r = await pop(home, ['transfer', `${ME}/p`, '--to', ORG]);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(64);
     const body = json(r.stdout).error;
     expect(body.code).toBe('E_USAGE');
@@ -151,8 +152,7 @@ describe('transfer', () => {
 
   it('缺 practice:delete（危险档本地预检）→ E_SCOPE 3 带重登命令，零请求', async () => {
     const home = await hubHome(false);
-    const repo = await pushedPractice(home);
-    const r = await runIn(repo, home, ['transfer', '--to', ORG, '--yes']);
+    const r = await pop(home, ['transfer', `${ME}/p`, '--to', ORG, '--yes']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(3);
     const body = json(r.stdout).error;
     expect(body.code).toBe('E_SCOPE');
@@ -161,53 +161,18 @@ describe('transfer', () => {
     expect(mock.requests).toEqual([]);
   });
 
-  it('成功路径（当前目录的本地实践）：请求体 { org, confirm } 正确；chain.owner 改成应答的组织现用名；输出带 local_owner_updated: true', async () => {
+  it('成功路径：请求体 { org, confirm } 正确；输出 hub 应答原样', async () => {
     const home = await hubHome(true);
-    const repo = await pushedPractice(home);
-    const r = await runIn(repo, home, ['transfer', '--to', ORG, '--yes']);
+    const r = await pop(home, ['transfer', `${ME}/p`, '--to', ORG, '--yes']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     expect(mock.transfers).toEqual([{ org: ORG, confirm: `${ME}/p` }]);
     expect(mock.requests[0]).toMatchObject({ method: 'POST', path: '/api/v1/instances/tester/p/transfer' });
-    expect(chainOf(repo).owner).toBe(ORG_CURRENT); // 写的是应答的组织现用名
-    expect(json(r.stdout)).toEqual({ ok: true, owner: ORG_CURRENT, name: 'p', ref: `${ORG_CURRENT}/p`, owner_kind: 'org', local_owner_updated: true });
+    expect(json(r.stdout)).toEqual({ ok: true, owner: ORG_CURRENT, name: 'p', ref: `${ORG_CURRENT}/p`, owner_kind: 'org' });
   });
 
-  it('坐标的大小写与本地副本不同（Tester/P）：照常成功，本地副本照旧跟进（文档说不分大小写）', async () => {
+  it('缺 --to → E_USAGE 64', async () => {
     const home = await hubHome(true);
-    const repo = await pushedPractice(home);
-    const mixed = `${ME[0]!.toUpperCase()}${ME.slice(1)}/P`;
-    const r = await runIn(repo, home, ['transfer', mixed, '--to', ORG, '--yes']);
-    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    expect(mock.transfers).toEqual([{ org: ORG, confirm: mixed }]);
-    expect(chainOf(repo).owner).toBe(ORG_CURRENT);
-    expect(json(r.stdout)).toMatchObject({ local_owner_updated: true });
-    expect(r.stderr).not.toContain('no matching local copy');
-  });
-
-  it('坐标显式给出、当前目录不是那个实践 → local_owner_updated: false，stderr 提示别处的副本要手改', async () => {
-    const home = await hubHome(true);
-    const elsewhere = tempDataDir(); // 不是实践文件夹
-    const r = await runIn(elsewhere, home, ['transfer', `${ME}/p`, '--to', ORG, '--yes']);
-    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    expect(json(r.stdout)).toMatchObject({ ok: true, owner: ORG_CURRENT, local_owner_updated: false });
-    expect(r.stderr).toContain('no matching local copy');
-  });
-
-  it('不带坐标且当前目录不是实践 → E_USAGE 64；本地实践未推送（owner null）→ E_USAGE 64；缺 --to → E_USAGE 64', async () => {
-    const home = await hubHome(true);
-    const bare = tempDataDir();
-    const noPractice = await runIn(bare, home, ['transfer', '--to', ORG, '--yes']);
-    expect(noPractice.code).toBe(64);
-    expect(json(noPractice.stdout).error.message).toContain('give its <owner>/<name>');
-
-    const parent = tempDataDir();
-    await runIn(parent, home, ['new', 'fresh']); // owner 为 null 的本地新建
-    const fresh = await runIn(path.join(parent, 'fresh'), home, ['transfer', '--to', ORG, '--yes']);
-    expect(fresh.code).toBe(64);
-    expect(json(fresh.stdout).error.message).toContain('`practi push` first');
-
-    const repo = await pushedPractice(home);
-    const noTo = await runIn(repo, home, ['transfer', '--yes']);
+    const noTo = await pop(home, ['transfer', `${ME}/p`, '--yes']);
     expect(noTo.code).toBe(64);
     expect(json(noTo.stdout).error.message).toContain('--to <org> is required');
     expect(mock.requests).toEqual([]);
@@ -216,12 +181,10 @@ describe('transfer', () => {
   it('hub 回 E_CONFIRM_MISMATCH → 原码透传，hint 提示用现用地址再试', async () => {
     const home = await hubHome(true);
     mock.mismatch = true;
-    const repo = await pushedPractice(home);
-    const r = await runIn(repo, home, ['transfer', '--to', ORG, '--yes']);
+    const r = await pop(home, ['transfer', `${ME}/p`, '--to', ORG, '--yes']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(1);
     const body = json(r.stdout).error;
     expect(body.code).toBe('E_CONFIRM_MISMATCH');
     expect(body.hint).toContain('current address');
-    expect(chainOf(repo).owner).toBe(ME); // 失败不动本地
   });
 });

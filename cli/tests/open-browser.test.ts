@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
-import { browserOpenCommand } from '../src/web.js';
+import { browserOpenCommand } from '../src/cmd/login.js';
 
 /**
  * openBrowser 的 Windows 分支：cmd 把 & 当命令分隔符，带 query 的 OAuth 授权 URL 必须整体加引号。

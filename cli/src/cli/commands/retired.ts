@@ -1,16 +1,32 @@
 import type { CommandSpec } from '../command.js';
 
 /**
- * 退役命令存根（2026-10-20 转实践文件夹模型，后有小批增补）：只指路，没有 run。
- * 指路话原样搬自原 index.ts 的 retired()；`practi config` 里“config home and remote”
- * 这一版先不动（4a-2 退役 remote 时再改）。
+ * 退役命令存根（practi 1.0 第 2 步，规格第 3 节）：只指路，没有 run。
+ * 本地实例模式（实践文件夹 + .practi 链）随 1.0 退役——每条新指路话末尾带一句
+ * “本地实践文件夹不再读，内容都在 hub 上”。`remote` 并入硬指路；`edit` 已复活
+ * （工作稿编辑，不在本表）；`skill import/export` 的指路是子命令级（skill 条目下）。
+ * `sub-account` 的旧指路在 account.ts 的存根里，保留不动。
  */
+const RETIRED_LOCAL_NOTE = ' (local practice folders are no longer read — their content is on the hub)';
+
 const POINTERS: Record<string, string> = {
-  list: 'practices are folders — browse them in your file manager, or `practi ls` for the overview',
-  remove: 'a practice folder is self-contained — deleting the folder removes the practice (the hub copy stays)',
+  clone: `\`pull <owner>/<name>\` brings the document into a draft${RETIRED_LOCAL_NOTE}`,
+  commit: `the draft is the edit — \`pull\` (or \`new\`) it, edit it, \`push\` it${RETIRED_LOCAL_NOTE}`,
+  switch: `there is no local checkout — \`pull <owner>/<name>@<branch>\` picks a branch${RETIRED_LOCAL_NOTE}`,
+  merge: `\`pull\` both sides, combine them in one draft, \`push\`${RETIRED_LOCAL_NOTE}`,
+  export: `\`practi show <ref> --doc\`; a draft is already a plain file${RETIRED_LOCAL_NOTE}`,
+  note: `discussions live on the hub — \`practi issue …\`${RETIRED_LOCAL_NOTE}`,
+  similar: `\`practi search --node <keywords>\`${RETIRED_LOCAL_NOTE}`,
+  web: `the reader lives on the hub — practihub.com${RETIRED_LOCAL_NOTE}`,
+  gc: `drafts are plain files under <config-home>/drafts — delete what you no longer need${RETIRED_LOCAL_NOTE}`,
+  remote: 'the hub is practihub.com — PRACTI_HUB_URL points the CLI elsewhere for local testing',
+  // ── 老话改写（1.0 口径）──
+  list: `\`practi ls\` lists your drafts, \`practi ls <owner>\` the practices on the hub${RETIRED_LOCAL_NOTE}`,
+  remove: `\`practi delete <owner>/<name> --yes\`; a draft is a plain file — delete it directly${RETIRED_LOCAL_NOTE}`,
+  publish: `\`practi push <draft>\`, then \`practi visibility <owner>/<name> public\`${RETIRED_LOCAL_NOTE}`,
+  // ── 更早的退役存根（原话保留）──
   claim: 'the pops registry retired — content lives in practice folders now',
   unclaim: 'the pops registry retired — content lives in practice folders now',
-  publish: 'two steps now: `practi commit -m "..."` then `practi push`',
   fetch: 'clone brings the full chain; fetch retired',
   repair: 'the claims ledger retired — nothing to repair',
   migrate: 'the config home is tiny — move the folder and point $PRACTI_HOME at it',

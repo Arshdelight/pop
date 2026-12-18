@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { canonicalOrigin, loadWorkspace, parseDocument } from '@arshdelight/pop-sdk';
-import { chainOf, freePort, init, json, pop, runIn, tempDataDir, useHubUrl, restoreHubUrl, writeDoc } from './helpers.js';
+import { canonicalOrigin, parseDocument } from '@arshdelight/pop-sdk';
+import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl, writeDoc } from './helpers.js';
 
 /**
  * practi outdated（POP 3.0.0 上游更新发现，3 号规格 §5.3 的客户端）：对着假 hub 打桩
@@ -11,7 +11,8 @@ import { chainOf, freePort, init, json, pop, runIn, tempDataDir, useHubUrl, rest
  * 由所在数组映射、只取 upstream=true、三路收集（自 children／siblings＋声明父 children
  * 去掉叶子自身，未公开改写叶子靠父路报出）、来路闭包排除（自己来路里的哈希不报）、
  * 按 latest_hash 去重、interface_compatible 三态、E_HUB_UNSUPPORTED（旧 hub 404）、
- * 无更新、哈希形与地址形、--choose 的前缀展开与坏选择。
+ * 无更新、哈希形/地址形/稿名形（1.0：稿名走 lint 同款预检算根哈希；进文件夹的用法已退役）、
+ * --choose 的前缀展开与坏选择。
  */
 
 const ME = { username: 'tester' };
@@ -149,10 +150,9 @@ async function hubHome(): Promise<string> {
   return dir;
 }
 
-/** 本地实践：两片叶子——L1（Boil water，无 origin）与 L2（Pour，origin=[P]） */
-async function seedLocal(home: string): Promise<{ repo: string; leaves: { hash: string; name: string }[]; parents: string[] }> {
-  await init(home);
-  const parent = tempDataDir();
+/** 工作稿（1.0）：两片叶子——L1（Boil water，无 origin）与 L2（Pour，origin=[P]）。
+ *  稿名形直接把文档写进配置家的 drafts/（预检读文件，不需要 meta）。 */
+async function seedDraft(home: string): Promise<{ leaves: { hash: string; name: string }[]; parents: string[] }> {
   const P = `sha256:${'aa'.repeat(32)}`;
   const doc = {
     name: 'Make tea',
@@ -162,14 +162,10 @@ async function seedLocal(home: string): Promise<{ repo: string; leaves: { hash: 
       { name: 'Pour', content: 'Pour along the wall.', origin: [P], inputs: [{ name: 'boiling water' }], outputs: [{ name: 'cup of tea' }] },
     ],
   };
-  const file = writeDoc(parent, 'seed.json', doc);
-  await runIn(parent, home, ['new', 'tea-local', '--base', file]);
-  const repo = path.join(parent, 'tea-local');
-  const head = chainOf(repo).commits[0]!.root;
-  const nodes = loadWorkspace(path.join(repo, '.practi')).nodes;
-  const rootNode = nodes.get(head)! as { children: { hash: string }[] };
+  writeDoc(path.join(home, 'drafts'), 'tea-local.json', doc);
+  const parsed = parseDocument(doc);
+  const rootNode = parsed.nodeHashes.get(parsed.rootHash)! as { children: { hash: string }[] };
   return {
-    repo,
     leaves: [
       { hash: rootNode.children[0]!.hash, name: 'Boil water' },
       { hash: rootNode.children[1]!.hash, name: 'Pour' },
@@ -183,7 +179,7 @@ const SRC = { owner: 'upstream', name: 'tea', ref: 'upstream/tea', owner_kind: '
 describe('practi outdated：检测输入与 updates 产出', () => {
   it('叶子+父哈希发出（checked）、direction 按数组映射、只取 upstream=true、三态按推导集现算', async () => {
     const home = await hubHome();
-    const { repo, leaves, parents } = await seedLocal(home);
+    const { leaves, parents } = await seedDraft(home);
     const [L1, L2] = leaves;
     const P = parents[0]!;
 
@@ -201,7 +197,7 @@ describe('practi outdated：检测输入与 updates 产出', () => {
     ]);
     mock.checkBodies = [];
 
-    const r = await runIn(repo, home, ['outdated']);
+    const r = await pop(home, ['outdated', 'tea-local']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     // 输入=叶子全集+各叶子的 origin 父哈希，去重保序，一批（≤50）
     expect(mock.checkBodies).toEqual([[L1!.hash, L2!.hash, P]]);
@@ -242,9 +238,9 @@ describe('practi outdated：检测输入与 updates 产出', () => {
 
   it('无更新：updates=[]、退出 0，stderr 一行摘要', async () => {
     const home = await hubHome();
-    const { repo } = await seedLocal(home);
+    await seedDraft(home);
     mock.plan = new Map();
-    const r = await runIn(repo, home, ['outdated']);
+    const r = await pop(home, ['outdated', 'tea-local']);
     expect(r.code).toBe(0);
     const out = json(r.stdout) as { updates: unknown[]; has_more: boolean };
     expect(out.updates).toEqual([]);
@@ -254,9 +250,9 @@ describe('practi outdated：检测输入与 updates 产出', () => {
 
   it('hub 没有检测接口（404）→ E_HUB_UNSUPPORTED，hint 写最低 hub 版本', async () => {
     const home = await hubHome();
-    const { repo } = await seedLocal(home);
+    await seedDraft(home);
     mock.checkStatus = 404;
-    const r = await runIn(repo, home, ['outdated']);
+    const r = await pop(home, ['outdated', 'tea-local']);
     expect(r.code).toBe(1);
     const err = json(r.stdout).error as { code: string; hint?: string };
     expect(err.code).toBe('E_HUB_UNSUPPORTED');
@@ -266,19 +262,15 @@ describe('practi outdated：检测输入与 updates 产出', () => {
 
   it('>50 个哈希自动分批（60 叶 → 50+10）', async () => {
     const home = await hubHome();
-    await init(home);
-    const parent = tempDataDir();
     const leaves = Array.from({ length: 60 }, (_, i) => ({
       name: `Step ${i + 1}`,
       content: `Do unit ${i + 1} of the batch run and record the reading.`,
       outputs: [{ name: `reading ${i + 1}` }],
     }));
     const doc = { name: 'Big batch', description: 'sixty leaves', children: leaves };
-    const file = writeDoc(parent, 'big.json', doc);
-    await runIn(parent, home, ['new', 'big', '--base', file]);
-    const repo = path.join(parent, 'big');
+    writeDoc(path.join(home, 'drafts'), 'big.json', doc);
     mock.checkBodies = [];
-    const r = await runIn(repo, home, ['outdated']);
+    const r = await pop(home, ['outdated', 'big']);
     expect(r.code, r.stderr).toBe(0);
     expect(mock.checkBodies.map((b) => b.length)).toEqual([50, 10]);
     const out = json(r.stdout) as { checked: number };
@@ -341,7 +333,7 @@ describe('practi outdated：检测输入与 updates 产出', () => {
 describe('practi outdated：未公开改写叶子由父路补 updates 与 latest_hash 去重', () => {
   it('未公开的改写叶子：N 回空形状，父 P 的 children 里 upstream=true 行补进 updates（direction=siblings）', async () => {
     const home = await hubHome();
-    const { repo, leaves, parents } = await seedLocal(home);
+    const { leaves, parents } = await seedDraft(home);
     const L2 = leaves[1]!;
     const P = parents[0]!;
     const docN3 = { name: 'Pour', content: 'Pour down the side into a warm cup.', inputs: [{ name: 'boiling water' }], outputs: [{ name: 'cup of tea' }] };
@@ -355,7 +347,7 @@ describe('practi outdated：未公开改写叶子由父路补 updates 与 latest
     ]);
     mock.checkBodies = [];
 
-    const r = await runIn(repo, home, ['outdated']);
+    const r = await pop(home, ['outdated', 'tea-local']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     expect(mock.checkBodies).toEqual([[leaves[0]!.hash, L2.hash, P]]);
     const out = json(r.stdout) as { checked: number; has_more: boolean; updates: Array<Record<string, unknown>> };
@@ -377,7 +369,7 @@ describe('practi outdated：未公开改写叶子由父路补 updates 与 latest
 
   it('已公开叶子：父 P 的 children 与自己的 children/siblings 重合时同一 latest_hash 只报一次，direction 以自己的数组为准', async () => {
     const home = await hubHome();
-    const { repo, leaves, parents } = await seedLocal(home);
+    const { leaves, parents } = await seedDraft(home);
     const L2 = leaves[1]!;
     const P = parents[0]!;
     const docNX = { name: 'Pour', content: 'Pour slowly along the wall.', inputs: [{ name: 'boiling water' }], outputs: [{ name: 'cup of tea' }] };
@@ -392,7 +384,7 @@ describe('practi outdated：未公开改写叶子由父路补 updates 与 latest
       [P, { children: [{ hash: NX, name: 'Pour', upstream: true, source: SRC }, { hash: NY, name: 'Pour', upstream: true, source: SRC }] }],
     ]);
 
-    const r = await runIn(repo, home, ['outdated']);
+    const r = await pop(home, ['outdated', 'tea-local']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     const out = json(r.stdout) as { updates: Array<Record<string, unknown>> };
     expect(out.updates).toHaveLength(2); // NX 三路重合只报一次；自 siblings 路 upstream=false 的行不进 updates
@@ -404,7 +396,7 @@ describe('practi outdated：未公开改写叶子由父路补 updates 与 latest
 
   it('父 P 的 children 里出现 N 自身：不进 N 自己的 updates', async () => {
     const home = await hubHome();
-    const { repo, leaves, parents } = await seedLocal(home);
+    const { leaves, parents } = await seedDraft(home);
     const L2 = leaves[1]!;
     const P = parents[0]!;
     const docN3 = { name: 'Pour', content: 'Pour down the side.', inputs: [{ name: 'boiling water' }], outputs: [{ name: 'cup of tea' }] };
@@ -416,7 +408,7 @@ describe('practi outdated：未公开改写叶子由父路补 updates 与 latest
       [P, { children: [{ hash: L2.hash, name: 'Pour', upstream: true, source: SRC }, { hash: N3, name: 'Pour', upstream: true, source: SRC }] }],
     ]);
 
-    const r = await runIn(repo, home, ['outdated']);
+    const r = await pop(home, ['outdated', 'tea-local']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     const out = json(r.stdout) as { updates: Array<Record<string, unknown>> };
     expect(out.updates).toHaveLength(1);
@@ -444,29 +436,24 @@ describe('practi outdated：interface_compatible 三态与 --choose', () => {
     return { doc, choiceHash, b1: root.children[0]!.hash, b2: root.children[1]!.hash };
   }
 
-  async function seedPlain(home: string): Promise<{ repo: string; leafHash: string }> {
-    await init(home);
-    const parent = tempDataDir();
+  async function seedPlain(home: string): Promise<{ leafHash: string }> {
     const doc = { name: 'Plain', children: [{ name: 'Make tea', content: 'Brew a cup of tea from loose leaves.', outputs: [{ name: 'cup of tea' }] }] };
-    const file = writeDoc(parent, 'p.json', doc);
-    await runIn(parent, home, ['new', 'plain', '--base', file]);
-    const repo = path.join(parent, 'plain');
-    const head = chainOf(repo).commits[0]!.root;
-    const nodes = loadWorkspace(path.join(repo, '.practi')).nodes;
-    const rootNode = nodes.get(head)! as { children: { hash: string }[] };
-    return { repo, leafHash: rootNode.children[0]!.hash };
+    writeDoc(path.join(home, 'drafts'), 'plain.json', doc);
+    const parsed = parseDocument(doc);
+    const rootNode = parsed.nodeHashes.get(parsed.rootHash)! as { children: { hash: string }[] };
+    return { leafHash: rootNode.children[0]!.hash };
   }
 
   it('新版含未决选择 → interface_compatible 键不出现、附 choices_needed；--choose 选完 → true / false', async () => {
     const home = await hubHome();
-    const { repo, leafHash } = await seedPlain(home);
+    const { leafHash } = await seedPlain(home);
     const { doc, choiceHash, b1, b2 } = choiceDoc('Make tea');
     const N = parseDocument(doc).rootHash;
     mock.docs.set(N, doc);
     mock.plan = new Map([[leafHash, { children: [{ hash: N, name: 'Make hot drink', upstream: true, source: SRC }] }]]);
 
     // 不带 --choose：无法自动判定
-    const r0 = await runIn(repo, home, ['outdated']);
+    const r0 = await pop(home, ['outdated', 'plain']);
     expect(r0.code, r0.stderr).toBe(0);
     const out0 = json(r0.stdout) as { updates: Array<Record<string, unknown>> };
     expect(out0.updates).toHaveLength(1);
@@ -477,20 +464,20 @@ describe('practi outdated：interface_compatible 三态与 --choose', () => {
     expect(needed[0]!.branches.map((b) => b.branchHash).sort()).toEqual([b1, b2].sort());
 
     // --choose（≥4 位前缀）选 B1：声明逐字同 → true
-    const r1 = await runIn(repo, home, ['outdated', '--choose', `${choiceHash.slice(7, 15)}:${b1.slice(7, 15)}`]);
+    const r1 = await pop(home, ['outdated', 'plain', '--choose', `${choiceHash.slice(7, 15)}:${b1.slice(7, 15)}`]);
     expect(r1.code, r1.stderr).toBe(0);
     const out1 = json(r1.stdout) as { updates: Array<Record<string, unknown>> };
     expect(out1.updates[0]!.interface_compatible).toBe(true);
     expect(out1.updates[0]!.choices_needed).toBeUndefined();
 
     // 选 B2：声明不同 → false
-    const r2 = await runIn(repo, home, ['outdated', '--choose', `${choiceHash.slice(7, 15)}:${b2.slice(7, 15)}`]);
+    const r2 = await pop(home, ['outdated', 'plain', '--choose', `${choiceHash.slice(7, 15)}:${b2.slice(7, 15)}`]);
     expect(r2.code, r2.stderr).toBe(0);
     const out2 = json(r2.stdout) as { updates: Array<Record<string, unknown>> };
     expect(out2.updates[0]!.interface_compatible).toBe(false);
 
     // 坏选择：分支解析得出但不是该 choice 的直接子节点（这里=choice 自己）→ E_NO_SUCH_BRANCH
-    const bad = await runIn(repo, home, ['outdated', '--choose', `${choiceHash.slice(7, 15)}:${choiceHash.slice(7, 15)}`]);
+    const bad = await pop(home, ['outdated', 'plain', '--choose', `${choiceHash.slice(7, 15)}:${choiceHash.slice(7, 15)}`]);
     expect(bad.code).toBe(1);
     expect((json(bad.stdout).error as { code: string }).code).toBe('E_NO_SUCH_BRANCH');
 
@@ -500,19 +487,19 @@ describe('practi outdated：interface_compatible 三态与 --choose', () => {
 
   it('--choose 文法不对 → E_USAGE；给出的选择不属于新版子树 → 对该行跳过（不炸）', async () => {
     const home = await hubHome();
-    const { repo, leafHash } = await seedPlain(home);
+    const { leafHash } = await seedPlain(home);
     const plain = { name: 'Make tea', content: 'Brew a cup of tea from loose leaves.', outputs: [{ name: 'cup of tea' }] };
     const N = parseDocument(plain).rootHash;
     mock.docs.set(N, plain);
     mock.plan = new Map([[leafHash, { children: [{ hash: N, name: 'Make tea', upstream: true, source: SRC }] }]]);
 
-    const badSyntax = await runIn(repo, home, ['outdated', '--choose', 'no-colon-here']);
+    const badSyntax = await pop(home, ['outdated', 'plain', '--choose', 'no-colon-here']);
     expect(badSyntax.code).toBe(64);
     expect((json(badSyntax.stdout).error as { code: string }).code).toBe('E_USAGE');
 
     // 选择指向别的文档的节点：这棵新版子树里没有 → 跳过、照常比较（声明逐字同 → true）
     const other = `sha256:${'cd'.repeat(32)}`;
-    const r = await runIn(repo, home, ['outdated', '--choose', `${other.slice(7, 15)}:${other.slice(7, 25)}`]);
+    const r = await pop(home, ['outdated', 'plain', '--choose', `${other.slice(7, 15)}:${other.slice(7, 25)}`]);
     expect(r.code, r.stderr).toBe(0);
     const out = json(r.stdout) as { updates: Array<Record<string, unknown>> };
     expect(out.updates[0]!.interface_compatible).toBe(true);
@@ -527,9 +514,7 @@ describe('practi outdated：来路闭包排除（自己的来路不是上游更�
    * 叶子 L2 带声明来路 [P, Q]：P 是本地池里没有的外部哈希；Q 在同一棵树里（Steep），它自己
    * 又声明来路 [R]（Warm cup 的哈希，也在池里）。L2 的来路闭包＝{P, Q, R}。
    */
-  async function seedClosure(home: string): Promise<{ repo: string; L1: string; L2: string; P: string; Q: string; R: string }> {
-    await init(home);
-    const parent = tempDataDir();
+  async function seedClosure(home: string): Promise<{ L1: string; L2: string; P: string; Q: string; R: string }> {
     const P = `sha256:${'aa'.repeat(32)}`;
     const steep = { name: 'Steep', content: 'Steep the leaves in hot water for a while.', origin: [] as string[], outputs: [{ name: 'strong tea' }] };
     const warm = { name: 'Warm cup', content: 'Warm the cup before pouring the tea in.', outputs: [{ name: 'warm cup' }] };
@@ -546,18 +531,15 @@ describe('practi outdated：来路闭包排除（自己的来路不是上游更�
         warm,
       ],
     };
-    const file = writeDoc(parent, 'seed.json', doc);
-    await runIn(parent, home, ['new', 'tea-closure', '--base', file]);
-    const repo = path.join(parent, 'tea-closure');
-    const head = chainOf(repo).commits[0]!.root;
-    const nodes = loadWorkspace(path.join(repo, '.practi')).nodes;
-    const rootNode = nodes.get(head)! as { children: { hash: string }[] };
-    return { repo, L1: rootNode.children[0]!.hash, L2: rootNode.children[1]!.hash, P, Q, R };
+    writeDoc(path.join(home, 'drafts'), 'tea-closure.json', doc);
+    const parsed = parseDocument(doc);
+    const rootNode = parsed.nodeHashes.get(parsed.rootHash)! as { children: { hash: string }[] };
+    return { L1: rootNode.children[0]!.hash, L2: rootNode.children[1]!.hash, P, Q, R };
   }
 
   it('闭包里的哈希在 children／siblings／父的 children 里以 upstream=true 出现也不进 updates；闭包外的上游新版照报', async () => {
     const home = await hubHome();
-    const { repo, L1, L2, P, Q, R } = await seedClosure(home);
+    const { L1, L2, P, Q, R } = await seedClosure(home);
     const docNX = { name: 'Boil water', content: 'Fill the kettle at the sink and switch it on.', outputs: [{ name: 'boiling water', spec: '100C' }] };
     const docNY = { name: 'Steep', content: 'Steep the leaves a bit longer for a stronger cup.', outputs: [{ name: 'strong tea' }] };
     const NX = parseDocument(docNX).rootHash;
@@ -575,7 +557,7 @@ describe('practi outdated：来路闭包排除（自己的来路不是上游更�
     ]);
     mock.checkBodies = [];
 
-    const r = await runIn(repo, home, ['outdated']);
+    const r = await pop(home, ['outdated', 'tea-closure']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     // 输入=叶子全集（Steep、Warm cup 也是叶子）+各叶子声明的父，去重保序——L2 的 origin
     // 在叶子 Q、R 入队之前处理，两个父按规范形排序插在中间

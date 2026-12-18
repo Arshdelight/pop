@@ -1,31 +1,33 @@
 import type { ParseArgsConfig } from 'node:util';
 import type { CommandSpec } from './command.js';
 
-/** 总表开头的引言（原 USAGE 前 6 行，原样保留） */
-export const INTRO = `practi — practice folders for POP (Protocol of Practice), with a practihub bridge
+/** 总表开头的引言（practi 1.0，规格第 9 节定稿） */
+export const INTRO = `practi — the practihub client and POP editor (Protocol of Practice)
 
-a practice is a self-contained folder:
-  <name>.json   the pop — a plain document, edit it with any editor
-  .practi/      the history (like .git): chain.json (commits + branches)
-                and the content-addressed pool of every revision`;
+a practice lives on the hub at <owner>/<name>; practi works on it directly — the only
+thing kept on this machine is a draft (a plain JSON document under the config home):
+  practi new <name>              start a draft (nothing leaves the machine)
+  practi pull <owner>/<name>     bring one POP down into a draft (a head, one commit, any node)
+  practi edit <name>             the draft's path — edit it with anything
+  practi lint <name>             check it before anything leaves: E_ blocks, W_ hints
+  practi push <name>             a new practice (private), or a new version of the one it came from`;
 
-/** 总表的公共选项说明（原 USAGE 的 options 段 + 身份与环境变量两行） */
+/** 总表的公共选项说明（--dir 随本地模式退役；PRACTI_TOKEN 的说明不再提 access key） */
 export const GLOBAL_NOTES = `options:
-  --dir <path>                   target a practice folder from outside it
   --as <account>                 use another stored identity for this command
-  --checkversion | --check-version   force a version check right now (refreshes
-                                 the 10-min cache; a newer release is announced
+  --checkversion | --check-version   force a version check right now (refreshes the
+                                 10-min cache; a newer release is announced
                                  before every command until you update)
 env:
-  PRACTI_TOKEN                   use this access key or token instead of the stored identity
+  PRACTI_TOKEN                   use this token instead of the stored identity
   PRACTI_HUB_URL                 local testing only — connect to this hub origin`;
 
 /** 总表末尾的配置家说明 */
-export const CONFIG_HOME_NOTE = `the config home (default ~/.practi) keeps accounts/<name>.json (one
-file per logged-in account: OAuth credentials or an access key),
-accounts/current.json (the account commands use unless --as is given)
-and practi.client.json (the registered OAuth client) — practices
-themselves are plain folders, wherever you keep your documents.`;
+export const CONFIG_HOME_NOTE = `the config home (default ~/.practi) keeps accounts/<name>.json (one file per logged-in
+account: OAuth credentials), accounts/current.json (the account commands use unless
+--as is given), practi.client.json (the registered OAuth client), drafts/ (your working
+documents, each with a .meta.json) and blobs/ (attachment bytes staged for push).
+Nothing else is stored — practices, their history and their attachments live on the hub.`;
 
 type OptionDef = NonNullable<ParseArgsConfig['options']>[string];
 
@@ -35,13 +37,14 @@ function optionLabel(name: string, opt: OptionDef): string {
   return opt.short !== undefined ? `-${opt.short}${value}` : `--${name}${value}`;
 }
 
-/** 总表文本：practi / practi help / practi --help 共用；退役命令不上总表 */
+/** 总表文本：practi / practi help / practi --help 共用；退役命令（含退役子命令）不上总表 */
 export function generalHelpText(table: CommandSpec[]): string {
   const lines: string[] = [];
   for (const entry of table) {
     if (entry.retiredPointer !== undefined) continue;
     if (entry.subcommands) {
       for (const sub of entry.subcommands) {
+        if (sub.retiredPointer !== undefined) continue;
         lines.push(`  practi ${sub.usage?.[0]}`);
         lines.push(`      ${sub.summary}`);
       }
@@ -70,7 +73,7 @@ export function printGeneralHelp(table: CommandSpec[]): void {
   console.log(generalHelpText(table));
 }
 
-/** 单命令帮助。带子命令的父命令：印自己的 summary，再逐个子命令印“usage 行 + summary” */
+/** 单命令帮助。带子命令的父命令：印自己的 summary，再逐个（未退役的）子命令印“usage 行 + summary” */
 export function printCommandHelp(spec: CommandSpec): void {
   const out: string[] = [];
   const usage = spec.usage ?? [];
@@ -80,6 +83,7 @@ export function printCommandHelp(spec: CommandSpec): void {
   if (spec.subcommands) {
     out.push('');
     for (const sub of spec.subcommands) {
+      if (sub.retiredPointer !== undefined) continue;
       out.push(`  practi ${sub.usage?.[0]}`);
       out.push(`      ${sub.summary}`);
     }

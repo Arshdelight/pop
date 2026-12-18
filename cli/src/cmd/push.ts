@@ -24,7 +24,7 @@ import { shortHash } from '../render.js';
 import { autoOrigin } from '../origin.js';
 import { resolveSigning, type Signing } from '../signature.js';
 import { assertOrgLanding } from '../org.js';
-import { parseCloneRef } from './clone.js';
+import { parseCloneRef } from '../ref.js';
 import {
   draftExists,
   draftFile,
@@ -181,11 +181,12 @@ export async function runPush(opts: PushOpts): Promise<number> {
     let landing: Landing;
     if (opts.to !== undefined) {
       const parsed = parseCloneRef(opts.to);
-      if (parsed === null || parsed.seq !== undefined) {
-        throw new UsageError('--to takes <owner>/<name>[@branch] or a bare <name> of your own — anonymous instances cannot be a push landing', PUSH_USAGE);
+      // 匿名三段地址（seq）照收——指向已存在的匿名实例照常追加／amend／force（只是不能用它新建）
+      if (parsed === null) {
+        throw new UsageError('--to takes <owner>/<name>[@branch], anonymous/<name>/<seq>, or a bare <name> of your own', PUSH_USAGE);
       }
       const owner = parsed.owner ?? (await fetchMyUsername(dataDir, remote));
-      landing = { owner, name: parsed.name, branch: parsed.branch, addressed: true };
+      landing = { owner, name: parsed.name, branch: parsed.branch, addressed: true, ...(parsed.seq !== undefined ? { seq: parsed.seq } : {}) };
     } else if (meta.source !== null && meta.source.kind === 'instance') {
       landing = {
         owner: meta.source.owner,
@@ -220,6 +221,19 @@ export async function runPush(opts: PushOpts): Promise<number> {
         if (!mk.ok) throw await hubFailure(mk, undefined, grantedScopes(dataDir));
         view = await fetchDirectInstance(dataDir, remote, landing.owner, landing.name, landing.seq, landing.branch);
       } else if (e.code === 'E_INSTANCE_NOT_FOUND') {
+        if (landing.seq !== undefined) {
+          // --to 匿名三段（或 meta.source 的匿名来源）查无：匿名实例不能由 push 诞生（规格 2.6 第 3 步）
+          throw new CliError(
+            e.code,
+            `anonymous/${landing.name}/${landing.seq} does not exist on the hub (or is not readable) — an anonymous instance cannot be created by push`,
+            EXIT.FAILED,
+            undefined,
+            e.status,
+            opts.to === undefined
+              ? `it may have been renamed — find it with practi ls me, or push as a new practice: practi push ${name} --to <your-account>/${name}`
+              : `check the address (anonymous/<name>/<seq>), or push under your account: practi push ${name}`,
+          );
+        }
         if (landing.addressed && opts.to === undefined) {
           // 没给 --to、地址来自 meta.source——实例不在场按「可能改名」报错（规格 2.6 第 3 步）
           const me = await fetchMyUsername(dataDir, remote).catch(() => null);
@@ -450,7 +464,8 @@ export async function runPush(opts: PushOpts): Promise<number> {
         differs = true;
       }
       if (differs) saveDraftDocument(dataDir, name, staged.document);
-      meta.source = { kind: 'instance', owner, name: instName, branch, seq: null };
+      // 匿名实例的来源序号不能丢——下一次 push 要靠它拼三段地址找到实例
+      meta.source = { kind: 'instance', owner, name: instName, branch, seq: landing.seq ?? null };
       meta.base = { seq: args.seq, root_hash: args.root };
       meta.last_push = { at: new Date().toISOString(), owner, name: instName, branch, seq: args.seq, root_hash: args.root };
       meta.pending_blobs = meta.pending_blobs.filter((b) => !args.uploaded.hashes.has(b.hash));

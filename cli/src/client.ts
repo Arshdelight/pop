@@ -15,7 +15,6 @@ import { ALIAS_FAILURES, MIN_HUB_POP3_VERSION, publishPermissionHint } from './c
 import { hint } from './cli/output.js';
 import { EXIT } from './cli/exit.js';
 import type { Signing } from './signature.js';
-import { createFromDoc, loadWorkspace, parseDocument, readBlob, storeBlob } from '@arshdelight/pop-sdk';
 
 // hubErrorMessage 的定义挪到了 cli/errors.ts（hubFailure 与错误出口共用）；cmd/collection.ts
 // 仍从这里 import，re-export 保住旧引法（本步不动 collection）
@@ -704,13 +703,6 @@ export function hubRefPath(owner: string, name: string, seq?: number): string {
     : `${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
 }
 
-/** `anonymous/<名>/<序号>` 三段 ref 的解析（PATCH 应答等处取匿名地址用）；不合法 → null */
-export function parseAnonymousRef(v: unknown): { name: string; seq: number } | null {
-  if (typeof v !== 'string') return null;
-  const m = /^anonymous\/([^/]+)\/(\d+)$/.exec(v);
-  return m !== null ? { name: m[1]!, seq: Number(m[2]) } : null;
-}
-
 /** 出处登记（hub 的 source 对象）：这份内容在 hub 上现存最早的公开（或匿名）登记所在的实践；
  *  与观察者无关。source 缺键 / null / 字段残缺一律按 null（= hub 上没有公开登记）——
  *  旧版 hub 不给这个键，同样按没有。 */
@@ -859,48 +851,6 @@ export async function checkLineage(dataDir: string, remote: string, hashes: stri
     const mapped = lineageResult(r);
     return mapped ? [mapped] : [];
   });
-}
-
-/** GET /api/v1/instances/{owner}/{name}/revisions/{hash} + 入库前验算（内容寻址的客户端责任，
- *  hub 读路径不代验）：纯导入（不落库）算出的根哈希必须等于请求地址——不符即拒绝，防止
- *  「另一身份的文档被悄悄注册进本地库」。pull/clone 共用。
- *  凭据读 home（配置家），字节落 storeDir（实例的 .practi 池）——文件夹模型下两者分离。
- *  访问带仓库上下文（GitHub blobs 同构，2026-10-19 拍板；全局 /api/v1/pop/:ref 已退役）：
- *  公开实例任何人可拉，私有实例仅 owner/admin。 */
-export async function fetchRemoteDoc(
-  home: string,
-  storeDir: string,
-  remote: string,
-  owner: string,
-  name: string,
-  seq: number | undefined,
-  ref: string
-): Promise<{ rootHash: string; status: string }> {
-  const res = await authedFetch(
-    home,
-    `/api/v1/instances/${hubRefPath(owner, name, seq)}/revisions/${encodeURIComponent(ref)}`
-  );
-  const body = (await res.json().catch(() => ({}))) as {
-    document?: unknown;
-    status?: string;
-    error?: string;
-    message?: string;
-  };
-  if (!res.ok) {
-    const detail = typeof body.message === 'string' ? body.message : typeof body.error === 'string' ? body.error : `HTTP ${res.status}`;
-    throw new Error(`${ref} — ${detail}`);
-  }
-  if (body.document === undefined || body.document === null) {
-    throw new Error(`${ref} — response missing document`);
-  }
-  const parsed = parseDocument(body.document);
-  if (parsed.rootHash !== ref) {
-    throw new Error(`${ref} — hash mismatch: content hashes to ${parsed.rootHash}`);
-  }
-  const ws = loadWorkspace(storeDir);
-  createFromDoc(ws, body.document);
-  await fetchDocBlobs(storeDir, remote, body.document);
-  return { rootHash: parsed.rootHash, status: body.status ?? 'PRIVATE' };
 }
 
 // ── 直读面（带地址直接操作 hub，2026-11-27）：不落 workspace 的实例视图与修订读取 ──
@@ -1329,53 +1279,4 @@ export function collectAttachmentHashes(node: unknown, out: Set<string> = new Se
   }
   for (const c of n.children ?? []) collectAttachmentHashes(c, out);
   return out;
-}
-
-/** PUT 字节到 hub（登录 + practice:write；服务端 sha256 验真、Green 图片机审、幂等去重。
- *  hub v0.2.42 起上传即应答、机审在后台；已知违规的哈希直接 400 `E_BLOB_REJECTED`）。
- *  返回 null = 成功；字符串 = 给用户看的失败原因 */
-export async function uploadBlob(
-  home: string,
-  remote: string,
-  hash: string,
-  bytes: Buffer
-): Promise<string | null> {
-  const res = await authedFetch(home, `/api/v1/blobs/${encodeURIComponent(hash)}`, {
-    method: 'PUT',
-    headers: { 'content-type': 'application/octet-stream' },
-    body: new Uint8Array(bytes),
-  });
-  if (res.ok) return null;
-  const body = await res.json().catch(() => ({}) as Record<string, unknown>);
-  const detail =
-    typeof body.message === 'string' ? body.message : typeof body.error === 'string' ? body.error : `HTTP ${res.status}`;
-  return `upload ${hash.slice(0, 13)}… failed: ${detail}`;
-}
-
-/** GET 302 探在架（无鉴权——字节公开可拉）；200=在架（redirect 已跟随），404=缺 */
-export async function blobOnHub(remote: string, hash: string): Promise<boolean> {
-  const res = await fetchUrl(`${remote}/api/v1/blobs/${encodeURIComponent(hash)}`);
-  return res.status === 200;
-}
-
-/** 拉取文档后补齐本地 blob 池：对树内引用而本地缺字节的 hash 逐个下载落池。
- *  best-effort：单个失败（如存量文档字节本就未上传）只警告不阻断——文档本体已验算入库 */
-async function fetchDocBlobs(storeDir: string, remote: string, doc: unknown): Promise<void> {
-  for (const hash of collectAttachmentHashes(doc)) {
-    if (readBlob(storeDir, hash) !== null) continue;
-    try {
-      const res = await fetchUrl(`${remote}/api/v1/blobs/${encodeURIComponent(hash)}`);
-      if (res.status !== 200) {
-        console.warn(`warning: blob ${hash.slice(0, 13)}… not on the hub (legacy doc without bytes?) — media renders as placeholder`);
-        continue;
-      }
-      const stored = storeBlob(storeDir, res.bytes);
-      if (stored !== hash) {
-        // 服务端字节与地址不符（理论不可达——上传时已验真）；不落池，警告
-        console.warn(`warning: blob ${hash.slice(0, 13)}… hash mismatch from hub, skipped`);
-      }
-    } catch (e) {
-      console.warn(`warning: blob ${hash.slice(0, 13)}… download failed (${(e as Error).message}) — retry the pull later`);
-    }
-  }
 }

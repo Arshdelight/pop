@@ -2,37 +2,31 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { exportSkill, importSkill, resolveNodeRef } from '@arshdelight/pop-sdk';
-import { openPool, resolveRepo } from '../practice.js';
-import { printJson, hint } from '../cli/output.js';
-import { CliError, EXIT, UsageError } from '../cli/errors.js';
+import { printJson } from '../cli/output.js';
+import { CliError, EXIT } from '../cli/errors.js';
 
 /**
- * practi skill 子命令：
- * - install|update|uninstall：管理随 CLI 打包的 use-practi agent skill。
- *   源：包内 skills/use-practi（package.json files 已含）。仓库根 skills/use-practi
- *   是标准（npx skills 从仓库安装），CI 锁两份逐字节一致。
- *   该 skill 是手写维护的（SKILL.md 即源，无 pop.doc.json sidecar，不从 POP 导出）。
- *   目标：默认 ~/.agents/skills（跨 agent 约定目录，与 npx skills 的落点相同），
- *   --dir <skills-dir> 覆盖；安装形态 <skills-dir>/use-practi/SKILL.md。
- *   install 幂等同步（含清理源里已不存在的陈旧文件），并顺带移除改名前安装的
- *   旧 use-pop 目录（CLI 自管产物）；update 要求已安装；uninstall 删整个目录。
- *   stdout 只有一个 JSON 值（同步了哪些文件、跳过几个、清了哪些）；逐文件行不再打。
- * - import|export：skill ⇄ POP 转换（spec §1/§8），跑在 cwd 所在实例的内容池里。
- *   export 把池里的 POP 投影成可安装的技能目录（SKILL.md + 附件 +
- *   pop.doc.json sidecar）；import 是它的逆运算——sidecar 精确回放（附件文件
- *   重新入库并验哈希），无 sidecar 的外来技能目录被拒绝（E_NO_SIDECAR）：
- *   外来 skill 靠重新撰写进入 POP，不做机械压平。
+ * practi skill 子命令（install|update|uninstall）：管理随 CLI 打包的 use-practi agent skill。
+ * 源：包内 skills/use-practi（package.json files 已含）。仓库根 skills/use-practi
+ * 是标准（npx skills 从仓库安装），CI 锁两份逐字节一致。
+ * 该 skill 是手写维护的（SKILL.md 即源，无 pop.doc.json sidecar，不从 POP 导出）。
+ * 目标：默认 ~/.agents/skills（跨 agent 约定目录，与 npx skills 的落点相同），
+ * --dir <skills-dir> 覆盖；安装形态 <skills-dir>/use-practi/SKILL.md。
+ * install 幂等同步（含清理源里已不存在的陈旧文件），并顺带移除改名前安装的
+ * 旧 use-pop 目录（CLI 自管产物）；update 要求已安装；uninstall 删整个目录。
+ * stdout 只有一个 JSON 值（同步了哪些文件、跳过几个、清了哪些）；逐文件行不再打。
+ * （1.0 起 skill import/export 随本地实例模式退役——工作稿就是明文文件，见 `practi new --from`
+ * 与 `practi show <ref> --doc`。）
  */
 
 const SKILL_NAME = 'use-practi';
 const LEGACY_SKILL_NAME = 'use-pop';
 
 export interface SkillOpts {
-  action: 'install' | 'update' | 'uninstall' | 'import' | 'export';
-  /** install/update/uninstall：技能安装目录（--dir 覆盖，默认 ~/.agents/skills）；export：输出目录 */
+  action: 'install' | 'update' | 'uninstall';
+  /** 技能安装目录（--dir 覆盖，默认 ~/.agents/skills） */
   dir?: string;
-  /** import：技能源目录；export：节点引用（hash 或唯一前缀） */
+  /** 兼容旧签名的位置参数（install/update/uninstall 不用它） */
   positional?: string;
 }
 
@@ -82,9 +76,6 @@ function syncTo(src: string, target: string): { written: string[]; unchanged: nu
 }
 
 export function runSkill(opts: SkillOpts): number {
-  if (opts.action === 'import') return runSkillImport(opts);
-  if (opts.action === 'export') return runSkillExport(opts);
-
   const skillsDir = opts.dir ? path.resolve(opts.dir) : path.join(os.homedir(), '.agents', 'skills');
   const target = path.join(skillsDir, SKILL_NAME);
 
@@ -124,70 +115,6 @@ export function runSkill(opts: SkillOpts): number {
     unchanged,
     pruned,
     ...(migrated ? { migrated_from: legacyTarget } : {}),
-  });
-  return 0;
-}
-
-/** 技能目录名兜底：非 ASCII 名（如中文）slug 后为空 → 用 hash 前缀 */
-function slugOrHash(name: string, hash: string): string {
-  const slug = name
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .replace(/-{2,}/g, '-');
-  return slug !== '' ? slug : hash.slice('sha256:'.length, 'sha256:'.length + 12);
-}
-
-/** practi skill import <dir>：回放 `practi skill export` 导出的目录（sidecar 精确复放，附件重新入库入池） */
-function runSkillImport(opts: SkillOpts): number {
-  if (!opts.positional) {
-    throw new UsageError('skill import needs a skill directory', 'skill import <skill-dir>');
-  }
-  const repo = resolveRepo({ verb: 'skill import' });
-  if (repo === null) {
-    throw new CliError('E_LOCAL', 'skill import works inside a practice folder — cd into one (or `practi new <name> --base <file>` / `practi clone <owner>/<name>`)', EXIT.FAILED);
-  }
-  const skillDir = path.resolve(opts.positional);
-  const ws = openPool(repo);
-  // SDK 的 PracticeError（E_NO_SIDECAR / E_BLOB_MISSING …）直接冒到统一错误出口
-  const warns: string[] = [];
-  const res = importSkill(ws, skillDir, { warn: (m) => warns.push(m) });
-
-  hint('  next:     staged in the pool, not on the chain — `practi commit -m "..."` records it');
-  printJson({
-    action: 'import',
-    root_hash: res.root,
-    nodes: res.count,
-    source: res.sidecarUsed
-      ? 'pop.doc.json sidecar replay (byte-identical hash)'
-      : 'edited SKILL.md body (sidecar out of sync — new hash)',
-    warnings: warns,
-  });
-  return 0;
-}
-
-/** practi skill export <ref> [--dir <out>]：POP → 技能目录（SKILL.md 投影 + 附件 + sidecar） */
-function runSkillExport(opts: SkillOpts): number {
-  if (!opts.positional) {
-    throw new UsageError('skill export needs a node reference', 'skill export <ref> [--dir <out-dir>]');
-  }
-  const repo = resolveRepo({ verb: 'skill export' });
-  if (repo === null) {
-    throw new CliError('E_LOCAL', 'skill export works inside a practice folder — cd into one (or `practi new <name> --base <file>` / `practi clone <owner>/<name>`)', EXIT.FAILED);
-  }
-  const ws = openPool(repo);
-  const rootHash = resolveNodeRef(ws, opts.positional);
-  const name = ws.nodes.get(rootHash)?.name ?? rootHash;
-  const outDir = opts.dir ? path.resolve(opts.dir) : path.resolve(process.cwd(), slugOrHash(name, rootHash));
-
-  // SDK 的 PracticeError（E_EXISTS / E_BLOB_MISSING …）直接冒到统一错误出口
-  const res = exportSkill(ws, opts.positional, outDir);
-
-  printJson({
-    action: 'export',
-    root_hash: res.rootHash,
-    dir: outDir,
-    files: ['SKILL.md', ...res.files, 'pop.doc.json'],
   });
   return 0;
 }

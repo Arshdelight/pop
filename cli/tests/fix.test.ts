@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { chainOf, json, pop, runIn, tempDataDir, writeDoc } from './helpers.js';
+import { json, pop, tempDataDir, writeDoc } from './helpers.js';
 
 /**
  * practi fix：纯文件工具（文件夹模型下不再有 <hash>/--all 模式——实例历史归
@@ -83,25 +83,5 @@ describe('practi fix: file mode', () => {
     const bad = await pop(null, ['fix', broken]);
     expect(bad.code).toBe(1);
     expect(json(bad.stdout).error.message).toMatch(/still fails validation after stripping/);
-  });
-
-  it('修完可用 new --base 收编：fixed 文件直接成为实例的第一版（串联用例）', async () => {
-    const home = tempDataDir();
-    const dir = tempDataDir();
-    const file = writeDoc(dir, 'doc.json', {
-      name: 'Legacy doc',
-      revisions: [{ when: '2026-08-19', what: 'initial version', from: FAKE('d') }],
-      refines: FAKE('e'),
-    });
-
-    const fixed = await pop(null, ['fix', file]);
-    expect(fixed.code).toBe(0);
-    const newRoot = (json(fixed.stdout) as FixBody).root_hash as string;
-
-    const r = await runIn(dir, home, ['new', 'adopted', '--base', file]);
-    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    const repo = `${dir}/adopted`;
-    expect(chainOf(repo).commits[0]!.root).toBe(newRoot); // fix 报告的哈希就是上链的身份
-    expect((json(r.stdout) as { revision: { seq: number } | null }).revision?.seq).toBe(1);
   });
 });
