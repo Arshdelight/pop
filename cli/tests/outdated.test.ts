@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { canonicalOrigin, computeContentHash, parseDocument } from '@arshdelight/pop-sdk';
+import { canonicalOrigin, computeContentHash, computeNodeHash, parseDocument } from '@arshdelight/pop-sdk';
 import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl, writeDoc } from './helpers.js';
 
 /**
@@ -619,6 +619,46 @@ describe('practi outdated：content_hash 排除（2026-12-19，同一步骤只�
     expect(out.updates).toHaveLength(2); // 排除的行不报、也不占位
     expect(out.updates[0]).toMatchObject({ leaf_hash: L1!.hash, direction: 'children', latest_hash: NX });
     expect(out.updates[1]).toMatchObject({ leaf_hash: L2!.hash, direction: 'siblings', latest_hash: NY, interface_compatible: true });
+    mock.plan = new Map();
+    mock.docs.clear();
+  });
+});
+
+describe('practi outdated：带接线的候选新版（2026-12-19，此前整条命令报 E_FLOW_FROM）', () => {
+  it('候选步骤的 from 指向原树里别的节点：够不着的 from 当对外输入，推导照常出 interface_compatible；哈希不符仍拒', async () => {
+    const home = await hubHome();
+    const { leaves, parents } = await seedDraft(home);
+    const L2 = leaves[1]!; // Pour：inputs [{ boiling water }]、outputs [{ cup of tea }]
+    const P = parents[0]!;
+    // 候选＝Pour 的改写：接线指针指向原树里的上游步骤——单独取回来时文档里没有那个节点
+    const outside = `sha256:${'bb'.repeat(32)}`;
+    const docN = {
+      type: 'action', // hub 回的是落库后的形态（带 type），不是作者写的原始文档
+      name: 'Pour',
+      content: 'Pour down the side into a warm cup.',
+      origin: [P],
+      inputs: [{ name: 'boiling water', from: outside }],
+      outputs: [{ name: 'cup of tea' }],
+    };
+    const N = computeNodeHash(docN);
+    expect(N).toMatch(/^sha256:[0-9a-f]{64}$/); // 完整性靠原节点的哈希；这份文档单取时过不了 parseDocument（正是本例）
+    mock.docs.set(N, docN);
+    mock.plan = new Map([[L2.hash, { siblings: [{ hash: N, name: 'Pour', upstream: true, source: SRC }] }]]);
+    mock.checkBodies = [];
+
+    const r = await pop(home, ['outdated', 'tea-local']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    const out = json(r.stdout) as { updates: Array<Record<string, unknown>> };
+    expect(out.updates).toHaveLength(1);
+    // 旧叶子的输入／产出与候选逐字相同 → 可直接替换；候选带 from 的输入按子树口径算对外输入
+    expect(out.updates[0]).toMatchObject({ leaf_hash: L2.hash, latest_hash: N, interface_compatible: true });
+    expect(mock.popCalls).toContain(N);
+
+    // 完整性：hub 回的文档与它声称的哈希不符 → 照旧拒用（E_HUB_ERROR）
+    mock.docs.set(N, { ...docN, content: 'tampered on the way' });
+    const bad = await pop(home, ['outdated', 'tea-local']);
+    expect(bad.code).toBe(1);
+    expect((json(bad.stdout) as { error: { code: string } }).error.code).toBe('E_HUB_ERROR');
     mock.plan = new Map();
     mock.docs.clear();
   });

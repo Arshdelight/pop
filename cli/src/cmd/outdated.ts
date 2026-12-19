@@ -2,8 +2,11 @@ import {
   aggregateView,
   compareByCodePoint,
   computeContentHash,
+  computeNodeHash,
   parseDocument,
   type ChoiceSelection,
+  type FlowItem,
+  type HashableNode,
   type PNode,
   type ParsedDocument,
 } from '@arshdelight/pop-sdk';
@@ -284,14 +287,7 @@ async function interfaceVerdict(
   let doc = docCache.get(latestHash);
   if (doc === undefined) {
     const document = await fetchPopDocument(dataDir, remote, latestHash);
-    doc = parseDocument(document);
-    if (doc.rootHash !== latestHash) {
-      throw new CliError(
-        'E_HUB_ERROR',
-        `${latestHash} — hash mismatch: the document the hub returned hashes to ${doc.rootHash} (refusing to use it)`,
-        EXIT.FAILED,
-      );
-    }
+    doc = parseCandidate(latestHash, document);
     docCache.set(latestHash, doc);
   }
 
@@ -304,7 +300,8 @@ async function interfaceVerdict(
     choices.push({ nodeHash: nodeFull, branchHash: resolveInMap(doc.nodeHashes, pair.branchRef) });
   }
 
-  const newView = aggregateView(latestHash, doc.nodeHashes, {
+  // 根用解析后的 rootHash：候选去掉够不着的接线指针后哈希会变（parseCandidate）
+  const newView = aggregateView(doc.rootHash, doc.nodeHashes, {
     full: true,
     ...(choices.length > 0 ? { choices } : {}),
   });
@@ -322,6 +319,73 @@ async function interfaceVerdict(
     flowKeys(oldView.externalInputs) === flowKeys(newView.externalInputs) &&
     flowKeys(oldView.finalOutputs) === flowKeys(newView.finalOutputs);
   return { interface_compatible: compatible };
+}
+
+/**
+ * 候选新版是上游文档里的一个步骤，单独取回来时它的接线指针（inputs[].from）指向原树里的别的
+ * 节点——parseDocument 的自包含检查会拒（E_FLOW_FROM），而带接线的步骤是常态：2026-12-19 之前
+ * `outdated` 碰到这种候选整条命令报错退出。这里先把够不着的 from 去掉再解析：单步子树之外没有
+ * 供给方，这些输入本来就是对外的（§7：供给方在子树之外的边不算已供给），与旧叶子在原文档里的
+ * 推导同口径。完整性另核：取回的节点原样（带 from）的 computeNodeHash 必须等于 latestHash；
+ * 算不出哈希的坏文档交回 parseDocument，照旧抛它自己的错。
+ */
+function parseCandidate(latestHash: string, document: unknown): ParsedDocument {
+  let computed: string;
+  try {
+    computed = computeNodeHash(document as HashableNode);
+  } catch {
+    return parseDocument(document);
+  }
+  if (computed !== latestHash) {
+    throw new CliError(
+      'E_HUB_ERROR',
+      `${latestHash} — hash mismatch: the document the hub returned hashes to ${computed} (refusing to use it)`,
+      EXIT.FAILED,
+    );
+  }
+  return parseDocument(dropOutsideWiring(document as HashableNode));
+}
+
+/** 候选文档之内的节点哈希全集（内联节点现算，{hash} 引用取其值） */
+function hashesInside(document: HashableNode): Set<string> {
+  const inside = new Set<string>();
+  const collect = (node: unknown): void => {
+    if (typeof node !== 'object' || node === null) return;
+    const n = node as Record<string, unknown>;
+    if (typeof n.hash === 'string' && Object.keys(n).length === 1) {
+      inside.add(n.hash);
+      return;
+    }
+    try {
+      inside.add(computeNodeHash(node as HashableNode));
+    } catch {
+      /* 坏节点由后面的 parseDocument 报 */
+    }
+    if (n.type !== 'action' && Array.isArray(n.children)) for (const c of n.children) collect(c);
+  };
+  collect(document);
+  return inside;
+}
+
+/** 去掉够不着的接线指针：候选文档之内找不到 from 指向的节点时删掉该 from，其余原样 */
+function dropOutsideWiring(document: HashableNode): HashableNode {
+  const inside = hashesInside(document);
+  const drop = (item: unknown): unknown => {
+    if (typeof item !== 'object' || item === null) return item;
+    const f = item as Record<string, unknown>;
+    return f.from !== undefined && !inside.has(f.from as string) ? (({ from: _from, ...rest }) => rest)(f) : item;
+  };
+  const strip = (node: HashableNode): HashableNode => {
+    if (node.type === 'action') {
+      return { ...node, inputs: (node.inputs ?? []).map((item) => drop(item) as FlowItem) };
+    }
+    type Child = (typeof node.children)[number];
+    const children = (node.children ?? []).map((c) =>
+      typeof c === 'object' && c !== null && 'hash' in c && Object.keys(c).length === 1 ? c : (strip(c as HashableNode) as Child),
+    );
+    return { ...node, children };
+  };
+  return strip(document);
 }
 
 /** resolveInMap 的宽容形态：认不出 → null（调用方决定跳过还是报错） */
