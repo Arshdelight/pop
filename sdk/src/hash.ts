@@ -81,6 +81,24 @@ export function computeStrippedHash(node: HashableNode): string {
 }
 
 /**
+ * 步骤本体哈希（POP 3.0.0 §9.1 更新发现的排除键）：去掉 `origin` 与接线指针（inputs[].from）
+ * 后按同一 payload 规则重算。两个节点 content_hash 相同＝同一个步骤，只差接线或来路声明——
+ * hub 的更新发现与 practi outdated 用它把这种行排除（只改接线不算改写，CLI 不为它写 origin；
+ * 改写别的步骤时下游步骤的接线会跟着改，旧接线版与新接线版互为「同来路的另一版」）。
+ * 非 action 节点只去掉 origin（同 stripped）。派生值，不是第二身份；幂等纯函数。
+ */
+export function computeContentHash(node: HashableNode): string {
+  if (node.type === 'action') {
+    const inputs = node.inputs?.map((item) => {
+      const { from: _from, ...rest } = item;
+      return rest;
+    });
+    return hashNode({ ...node, origin: undefined, inputs }, 0);
+  }
+  return computeStrippedHash(node);
+}
+
+/**
  * Depth-aware core (spec §6 resource guard): a caller may hand us a raw inline
  * tree of arbitrary depth (computeNodeHash is a public entry point, not only the
  * tail of parseDocument) — recursion past MAX_NODE_DEPTH is a typed refusal,
