@@ -13,6 +13,7 @@ import {
   grantedScopes,
   hubRefPath,
   normalizeHashRef,
+  requireIdentity,
   HubApiError,
   type ApiReply,
   type DirectInstanceView,
@@ -183,6 +184,9 @@ export async function runPush(opts: PushOpts): Promise<number> {
   // 10.2 第 7 条的搬家比对要用改写前的来历——finish() 会把 meta.source 重写成落点坐标
   const pulledFrom = meta.source;
   const remote = hubUrl();
+  // 写命令先验登录（零请求、退出码 2）：读路径没登录时会降级成匿名（readFetch），写不行——不先拦的话，
+  // 来历是自己私密实例的稿会被匿名读成 404，报成“实例不存在”
+  requireIdentity(dataDir);
 
   // 预检（规格 2.6 第 1 步）：文档本身的问题与根子树校验问题都变成 E_LOCAL（details 带 findings）
   let staged: StageCore;

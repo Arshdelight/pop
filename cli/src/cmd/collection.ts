@@ -10,6 +10,7 @@ import {
   grantedScopes,
   hubRefPath,
   HubApiError,
+  requireIdentity,
   type CollectionItem,
   type CollectionListItem,
   type CollectionView,
@@ -321,6 +322,11 @@ export async function runCollection(opts: CollectionOpts): Promise<number> {
   }
   const dataDir = opts.dataDir ?? defaultDataDir();
   const remote = hubUrl();
+  // ls 与 show 是读（没登录读公开面）；其余都写——写命令先验登录（零请求、退出码 2），别让读视图的
+  // 匿名降级把自己的私密实践集读成 404
+  if (opts.action !== 'ls' && opts.action !== 'show') {
+    requireIdentity(dataDir);
+  }
   const positional = opts.positional;
   switch (opts.action) {
     case 'ls': {

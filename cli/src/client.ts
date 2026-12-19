@@ -9,7 +9,7 @@ import {
 } from './credentials.js';
 import { refreshAccessToken } from './oauth.js';
 import { fetchUrl, type FetchUrlResult } from './net.js';
-import { NotLoggedInError, resolveIdentity, type ResolvedIdentity } from './cli/identity.js';
+import { neverLoggedIn, NotLoggedInError, resolveIdentity, type ResolvedIdentity } from './cli/identity.js';
 import { CliError, hubErrorMessage, hubFailure, missingScopesOf, scopeHint } from './cli/errors.js';
 import { ALIAS_FAILURES, MIN_HUB_POP3_VERSION, publishPermissionHint } from './cli/hub-hints.js';
 import { hint } from './cli/output.js';
@@ -244,6 +244,51 @@ export async function authedFetch(
   init?: AuthedRequest
 ): Promise<ApiReply> {
   return toReply(await authedRequest(dataDir, path, init));
+}
+
+/** readFetch 的返回面：ApiReply 多一个 anonymous——这一笔是不是以匿名发的（调用处给 404 配“先登录”的提示用） */
+export interface ReadReply extends ApiReply {
+  anonymous: boolean;
+}
+
+/** 匿名读到的 404：hub 对不存在与不公开同一个码，没登录的人先该怀疑的是“要登录才看得到” */
+const ANONYMOUS_404_HINT =
+  'not found — or not public: without signing in you can only read public content; run `practi login` to read your own practices and the ones shared with you';
+
+/**
+ * 读请求：有身份就带凭据（私密、协作的内容读得到）；这台机器上没有任何身份时以匿名发——
+ * 只读得到公开面，hub 对匿名读不到的一律 404、与不存在同口径，调用处照常按 404 说话（提示里叫人
+ * 先登录）。只有读路径用它：写命令照旧走 authedFetch，没登录在请求前就被拦下（零请求、退出码 2）。
+ * 盘上有身份却用不了（没有当前身份要 --as、凭据已死刷新被拒）不降级成匿名——那是登录了的事，
+ * 得让人把登录态理顺，不能悄悄换成另一个视角。
+ */
+export async function readFetch(dataDir: string, remote: string, path: string, init?: AuthedRequest): Promise<ReadReply> {
+  try {
+    const reply = await authedFetch(dataDir, path, init);
+    return { ...reply, anonymous: false };
+  } catch (e) {
+    if (e instanceof NotLoggedInError && neverLoggedIn(dataDir)) {
+      return { ...toReply(await fetchUrl(`${remote}${path}`, init)), anonymous: true };
+    }
+    throw e;
+  }
+}
+
+/** 读路径的非 2xx 统一出错（HubApiError，口径同各处原写法）；匿名读到的 404 带上“先登录”的提示，
+ *  调用处自己给了提示的以它为准 */
+export function readFailure(
+  res: ReadReply,
+  body: Record<string, unknown>,
+  currentScope?: string | null,
+  hint?: string
+): HubApiError {
+  return new HubApiError(
+    res.status,
+    text(body.code),
+    hubErrorMessage(res.status, body),
+    currentScope,
+    hint ?? (res.anonymous && res.status === 404 ? ANONYMOUS_404_HINT : undefined),
+  );
 }
 
 /** hub 那次应答的短记：`hub: HTTP <status> <code> — <hub 原话>`（给 message 收尾用；没有码就只有状态） */
@@ -732,9 +777,9 @@ function sourceRow(v: unknown): PopSourceRow | null {
 /** GET /api/v1/pop/source/<hash>：按内容哈希查出处登记（`practi source` 用）。
  *  404 = hub 上读不到那份文档（不存在/不可读），以 HubApiError(status 404) 抛出。 */
 export async function fetchPopSource(dataDir: string, remote: string, hash: string): Promise<{ hash: string; source: PopSourceRow | null }> {
-  const res = await authedFetch(dataDir, `/api/v1/pop/source/${encodeURIComponent(hash)}`);
+  const res = await readFetch(dataDir, remote, `/api/v1/pop/source/${encodeURIComponent(hash)}`);
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body), grantedScopes(dataDir));
+  if (!res.ok) throw readFailure(res, body, grantedScopes(dataDir));
   return { hash: text(body.hash) ?? hash, source: sourceRow(body.source) };
 }
 
@@ -750,9 +795,9 @@ export function normalizeHashRef(ref: string): string | null {
  *  调用方 parseDocument 验根（内容寻址的客户端责任）。非 2xx 抛 HubApiError
  *  （404 = hub 上读不到：不存在/私密/封禁）。 */
 export async function fetchPopDocument(dataDir: string, remote: string, hash: string): Promise<unknown> {
-  const res = await authedFetch(dataDir, `/api/v1/pop/${encodeURIComponent(hash)}`);
+  const res = await readFetch(dataDir, remote, `/api/v1/pop/${encodeURIComponent(hash)}`);
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body), grantedScopes(dataDir));
+  if (!res.ok) throw readFailure(res, body, grantedScopes(dataDir));
   if (body.document === undefined || body.document === null) {
     throw new Error(`${hash} — response missing document`);
   }
@@ -834,7 +879,7 @@ function lineageResult(v: unknown): LineageCheckResult | null {
  * E_HUB_UNSUPPORTED、hint 写最低 hub 版本；其余非 2xx 抛 HubApiError（401→2、403→3、其余 1）。
  */
 export async function checkLineage(dataDir: string, remote: string, hashes: string[]): Promise<LineageCheckResult[]> {
-  const res = await authedFetch(dataDir, '/api/v1/pop/lineage/check', {
+  const res = await readFetch(dataDir, remote, '/api/v1/pop/lineage/check', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ hashes }),
@@ -932,7 +977,7 @@ export class HubApiError extends CliError {
   }
 }
 
-/** GET 实例视图（show/log 直读共用口径）。authedFetch 先验凭据后联网——未登录在请求前就被拦下 */
+/** GET 实例视图（show/log 直读共用口径）。走 readFetch：没登录以匿名读公开面，读不到按 404 抛 */
 export async function fetchDirectInstance(
   dataDir: string,
   remote: string,
@@ -942,12 +987,13 @@ export async function fetchDirectInstance(
   branch?: string
 ): Promise<DirectInstanceView> {
   const q = branch !== undefined ? `?branch=${encodeURIComponent(branch)}` : '';
-  const res = await authedFetch(
+  const res = await readFetch(
     dataDir,
+    remote,
     `/api/v1/instances/${hubRefPath(owner, name, seq)}${q}`
   );
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body), grantedScopes(dataDir));
+  if (!res.ok) throw readFailure(res, body, grantedScopes(dataDir));
   const revisions = Array.isArray(body.revisions) ? (body.revisions as Record<string, unknown>[]) : [];
   // fork 字段：不是对象就给 null；upstream 不是带两个非空字符串的对象就给 null；四个布尔缺省 false
   const forkRaw = typeof body.fork === 'object' && body.fork !== null ? (body.fork as Record<string, unknown>) : null;
@@ -1017,12 +1063,13 @@ export async function fetchDirectRevision(
   hash: string,
   opts?: { withSource?: boolean }
 ): Promise<{ root_hash: string; document: unknown; status: string; source: PopSourceRow | null }> {
-  const res = await authedFetch(
+  const res = await readFetch(
     dataDir,
+    remote,
     `/api/v1/instances/${hubRefPath(owner, name, seq)}/revisions/${encodeURIComponent(hash)}${opts?.withSource === true ? '?source=1' : ''}`
   );
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) throw new HubApiError(res.status, text(body.code), hubErrorMessage(res.status, body), grantedScopes(dataDir));
+  if (!res.ok) throw readFailure(res, body, grantedScopes(dataDir));
   if (body.document === undefined || body.document === null) {
     throw new Error(`${hash} — response missing document`);
   }
@@ -1229,8 +1276,9 @@ export async function fetchAccountCollections(remote: string, owner: string): Pr
  *  没有这个端点，抛 CollectionUnsupportedError；其余非 2xx 抛 HubApiError（同
  *  fetchDirectInstance 的写法）。 */
 export async function fetchCollection(dataDir: string, remote: string, owner: string, name: string, seq?: number): Promise<CollectionView> {
-  const res = await authedFetch(
+  const res = await readFetch(
     dataDir,
+    remote,
     `/api/v1/collections/${hubRefPath(owner, name, seq)}`
   );
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
@@ -1238,7 +1286,7 @@ export async function fetchCollection(dataDir: string, remote: string, owner: st
   if (res.status === 405 || (res.status === 404 && code !== 'E_COLLECTION_NOT_FOUND')) {
     throw new CollectionUnsupportedError(hubErrorMessage(res.status, body));
   }
-  if (!res.ok) throw new HubApiError(res.status, code, hubErrorMessage(res.status, body), grantedScopes(dataDir));
+  if (!res.ok) throw readFailure(res, body, grantedScopes(dataDir));
   // 条目按 position 升序；instance 是对象且 owner/name 都非空才映射，否则按「已不可用」null；
   // 文本字段缺失给 null、布尔缺省 false
   const rawItems = Array.isArray(body.items) ? (body.items as Record<string, unknown>[]) : [];

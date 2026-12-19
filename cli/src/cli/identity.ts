@@ -159,3 +159,9 @@ export function hasIdentity(dataDir: string): boolean {
     return false;
   }
 }
+
+/** 这台配置家从没登录过（没有身份文件、没有旧的单文件），也没用 --as 点名——只有这时读命令才降级成
+ *  匿名请求（client.ts readFetch）。盘上有身份却解析不出可用的（要 --as、凭据已死）不算：那是登录了的事。 */
+export function neverLoggedIn(dataDir: string): boolean {
+  return listIdentityNames(dataDir).length === 0 && loadLegacyCredentials(dataDir) === null && selectedAs === undefined;
+}

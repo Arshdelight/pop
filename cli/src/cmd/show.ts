@@ -13,15 +13,14 @@ import { printJson, hint } from '../cli/output.js';
 import { CliError, EXIT, UsageError } from '../cli/errors.js';
 import { hubUrl } from '../cli/hub.js';
 import {
-  authedFetch,
   fetchDirectInstance,
   fetchDirectRevision,
   fetchMyUsername,
   grantedScopes,
-  hubErrorMessage,
   normalizeHashRef,
-  HubApiError,
-  type ApiReply,
+  readFailure,
+  readFetch,
+  type ReadReply,
 } from '../client.js';
 import { parseCloneRef } from '../ref.js';
 
@@ -201,12 +200,12 @@ async function showAddress(
   return printNodeView(hash, doc.nodeHashes, { source: fetched.source, choices });
 }
 
-/** 哈希源：GET /api/v1/pop/<哈希>（authedFetch；验根对照应答的 root_hash，缺省才对照请求值） */
+/** 哈希源：GET /api/v1/pop/<哈希>（readFetch：没登录读公开节点；验根对照应答的 root_hash，缺省才对照请求值） */
 async function showHash(dataDir: string, hash: string, opts: ShowOpts): Promise<number> {
-  const res: ApiReply = await authedFetch(dataDir, `/api/v1/pop/${encodeURIComponent(hash)}`);
+  const res: ReadReply = await readFetch(dataDir, hubUrl(), `/api/v1/pop/${encodeURIComponent(hash)}`);
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
-    throw new HubApiError(res.status, typeof body.code === 'string' ? body.code : null, hubErrorMessage(res.status, body), grantedScopes(dataDir));
+    throw readFailure(res, body, grantedScopes(dataDir));
   }
   if (body.document === undefined || body.document === null) {
     throw new CliError('E_HUB_ERROR', `${hash} — response missing document`, EXIT.FAILED);

@@ -1,6 +1,6 @@
 import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
-import { fetchDirectInstance, fetchMyUsername, normalizeHashRef } from '../client.js';
+import { fetchDirectInstance, fetchMyUsername, normalizeHashRef, requireIdentity } from '../client.js';
 import { CliError, EXIT, UsageError } from '../cli/errors.js';
 import { hint, printJson } from '../cli/output.js';
 import { parseCloneRef } from '../ref.js';
@@ -93,6 +93,7 @@ export async function runHistory(opts: HistoryOpts): Promise<number> {
   const seqNum = Number(rawSeq);
   const dataDir = opts.dataDir ?? defaultDataDir();
   const remote = hubUrl();
+  requireIdentity(dataDir); // 写命令先验登录：读视图没登录会降级成匿名，改历史不行（dry-run 也要，它验的是主人的权限位）
   const owner = parsed.owner ?? (await fetchMyUsername(dataDir, remote));
   // 目标支＝ref 的 @branch 段（缺省＝默认支）；view.branch 是 hub 应答的现用支名
   const view = await fetchDirectInstance(dataDir, remote, owner, parsed.name, parsed.seq, parsed.branch);

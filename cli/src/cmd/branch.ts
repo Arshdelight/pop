@@ -1,6 +1,6 @@
 import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
-import { authedFetch, fetchDirectInstance, fetchMyUsername, grantedScopes, hubRefPath, normalizeHashRef, type DirectInstanceView } from '../client.js';
+import { authedFetch, fetchDirectInstance, fetchMyUsername, grantedScopes, hubRefPath, normalizeHashRef, requireIdentity, type DirectInstanceView } from '../client.js';
 import { CliError, EXIT, UsageError, hubFailure } from '../cli/errors.js';
 import { printJson } from '../cli/output.js';
 import { parseCloneRef } from '../ref.js';
@@ -53,6 +53,7 @@ export async function runBranch(opts: BranchOpts): Promise<number> {
     if (rawName === undefined || rawName === '') {
       throw new UsageError('-d takes the branch to delete: practi branch -d <ref> <name>', BRANCH_USAGE);
     }
+    requireIdentity(dataDir); // 写命令先验登录：读视图没登录会降级成匿名，删支不行
     const owner = parsed.owner ?? (await fetchMyUsername(dataDir, remote));
     const view = await fetchDirectInstance(dataDir, remote, owner, parsed.name, parsed.seq);
     if (view.writable === false) throw writableError(view);
@@ -96,6 +97,7 @@ export async function runBranch(opts: BranchOpts): Promise<number> {
   }
 
   /* ── 建支：POST …/branches { name, from_hash? } ── */
+  requireIdentity(dataDir); // 写命令先验登录：读视图没登录会降级成匿名，建支不行
   const owner = parsed.owner ?? (await fetchMyUsername(dataDir, remote));
   const view = await fetchDirectInstance(dataDir, remote, owner, parsed.name, parsed.seq);
   if (view.writable === false) throw writableError(view);
