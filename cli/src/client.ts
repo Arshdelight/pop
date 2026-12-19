@@ -806,12 +806,15 @@ export async function fetchPopDocument(dataDir: string, remote: string, hash: st
 
 /** lineage/check 的一行（children/siblings 行，POP 3.0.0 §5.3）。source 是出处实践
  *  （DocSourceView 同口径）：ref 缺省回落 `<owner>/<name>`；owner_kind hub 给了才带
- *  （null=没给）。upstream 行筛选归调用方（outdated 只报 true 的）。 */
+ *  （null=没给）。content_hash hub 给了才带（步骤本体哈希，POP 3.0.0 §9.1 更新发现的
+ *  排除键——与叶子的相同＝同一个步骤、只差接线或来路，不算更新）。upstream 行筛选归
+ *  调用方（outdated 只报 true 的）。 */
 export interface LineageRow {
   hash: string;
   name: string;
   upstream: boolean;
   source: { ref: string; owner: string; owner_kind: string | null; name: string } | null;
+  content_hash?: string;
 }
 
 /** lineage/check 的单输入结果：parents 是该节点声明的 origin 原值数组（供客户端递归），
@@ -835,7 +838,7 @@ function lineageRow(v: unknown): LineageRow | null {
   const src = typeof raw.source === 'object' && raw.source !== null ? (raw.source as Record<string, unknown>) : null;
   const owner = src !== null ? text(src.owner) : null;
   const sname = src !== null ? text(src.name) : null;
-  return {
+  const row: LineageRow = {
     hash,
     name,
     upstream: raw.upstream === true,
@@ -849,6 +852,8 @@ function lineageRow(v: unknown): LineageRow | null {
           }
         : null,
   };
+  if (typeof raw.content_hash === 'string') row.content_hash = raw.content_hash; // 应答里是字符串才带上，没有就不出现这个键
+  return row;
 }
 
 function lineageResult(v: unknown): LineageCheckResult | null {

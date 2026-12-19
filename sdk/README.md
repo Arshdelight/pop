@@ -62,7 +62,7 @@ Media (images, files, video) ride along as content-addressed blobs with in-node 
 
 ## API surface
 
-- **Parsing & hashing** — `computeNodeHash`, `computeStrippedHash` (3.0.0: the node hash without `origin`; an origin-free node strips to itself), `stableStringify`, `parseDocument` (pure import: validate + build + hashes, no persistence — for transports with their own store), `createFromDoc` (document → content-addressed tree, `@name` labels resolved)
+- **Parsing & hashing** — `computeNodeHash`, `computeStrippedHash` (3.0.0: the node hash without `origin`; an origin-free node strips to itself), `computeContentHash` (3.1.1: the step's own hash — `origin` and the wiring pointers `inputs[].from` dropped as well; equal content hashes = the same step, differing only in wiring or provenance), `stableStringify`, `parseDocument` (pure import: validate + build + hashes, no persistence — for transports with their own store), `createFromDoc` (document → content-addressed tree, `@name` labels resolved)
 - **Storage** — `initWorkspace`, `loadWorkspace`, `saveNode`, `storeBlob`, `resolveNodeRef` (full hash or unique prefix)
 - **Views** — `aggregateView` (steps / attachments / flow / declared inputs + outputs; 3.0.0: optional `choices` — `Array<{ nodeHash, branchHash }>` — the derived external inputs / final outputs are computed along the selected branches only, and while a choice is undecided the two lists are absent and `choicesNeeded` reports what remains to be chosen)
 - **Validation** — `validateWorkspace`, `upgradeStatus` (refinement graph, advisory)

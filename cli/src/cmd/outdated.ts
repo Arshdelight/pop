@@ -1,8 +1,12 @@
 import {
   aggregateView,
   compareByCodePoint,
+  computeContentHash,
+  computeNodeHash,
   parseDocument,
   type ChoiceSelection,
+  type FlowItem,
+  type HashableNode,
   type PNode,
   type ParsedDocument,
 } from '@arshdelight/pop-sdk';
@@ -74,7 +78,10 @@ function collectLeaves(rootHash: string, nodes: Map<string, PNode>): Array<{ has
  * 三路都先过一条排除再筛 upstream／去重（2026-12-18 实施期裁决 §23）：行的哈希属于该叶子
  * 来路的传递闭包（叶子 origin 沿 target.nodes 递归展开，上限 32 跳、带环防护）时跳过——
  * 来路累积之后，叶子自己早先的版本会出现在它祖先的 children 里（同出处主体 ⇒ upstream=true），
- * 那是自己的来路，不是「上游更新」。
+ * 那是自己的来路，不是「上游更新」。同一步骤、只差接线或来路声明的不算更新（2026-12-19）：
+ * 行带的 content_hash（步骤本体哈希，SDK computeContentHash——去 origin 与 inputs[].from
+ * 重算）与叶子的相同 ⇒ 跳过。只改接线不算改写（CLI 不为它写 origin），改写别的步骤时下游
+ * 只跟着换接线、内容没变，旧接线版与新接线版互为「同来路的另一版」；被排除的行不占去重位。
  *
  * interface_compatible 是提示不是硬闸，三态：客户端比旧叶子与新叶子各自的推导集
  * （externalInputs/finalOutputs 的 (name, spec) 集合）逐字全等 ⇒ true，不等 ⇒ false；
@@ -149,6 +156,10 @@ export async function runOutdated(opts: OutdatedOpts): Promise<number> {
     // 的版本会出现在它祖先的 children 里（同出处主体 → upstream=true）。三路都过这条排除，
     // 先于 upstream 筛选与去重
     const ownLineage = new Set(originClosure(target.nodes.get(leaf.hash)?.origin ?? [], (h) => target.nodes.get(h)));
+    // 叶子的步骤本体哈希（2026-12-19）：与行的 content_hash 相同＝同一个步骤、只差接线或来路。
+    // 叶子节点取不到（池里没有）就算不出键，不排除任何行
+    const leafNode = target.nodes.get(leaf.hash);
+    const leafContentHash = leafNode !== undefined ? computeContentHash(leafNode) : null;
     // 三路按 ①自children ②自siblings ③各声明父children（去掉叶子自身——改写后代里有
     // N 自己不算 N 的更新，在 upstream 筛选之前就去掉）的顺序先到先留；先筛 upstream 与
     // 来路闭包，再按 latest_hash 去重，false 行不占去重位
@@ -170,6 +181,9 @@ export async function runOutdated(opts: OutdatedOpts): Promise<number> {
     for (const { direction, row } of rows) {
       if (ownLineage.has(row.hash)) continue; // 自己的来路（含自己早先的版本）不是上游更新
       if (row.upstream !== true) continue; // 只报正源更新；衍生行留给谱系探索
+      // 同一步骤、只差接线或来路声明的不算更新（2026-12-19）：行与叶子的 content_hash 相同
+      // 即排除；被排除的行不占去重位
+      if (leafContentHash !== null && row.content_hash !== undefined && row.content_hash === leafContentHash) continue;
       if (seenLatest.has(row.hash)) continue; // 同一 latest_hash 只报一次（①②优先于③）
       seenLatest.add(row.hash);
       const entry: Record<string, unknown> = {
@@ -273,14 +287,7 @@ async function interfaceVerdict(
   let doc = docCache.get(latestHash);
   if (doc === undefined) {
     const document = await fetchPopDocument(dataDir, remote, latestHash);
-    doc = parseDocument(document);
-    if (doc.rootHash !== latestHash) {
-      throw new CliError(
-        'E_HUB_ERROR',
-        `${latestHash} — hash mismatch: the document the hub returned hashes to ${doc.rootHash} (refusing to use it)`,
-        EXIT.FAILED,
-      );
-    }
+    doc = parseCandidate(latestHash, document);
     docCache.set(latestHash, doc);
   }
 
@@ -293,7 +300,8 @@ async function interfaceVerdict(
     choices.push({ nodeHash: nodeFull, branchHash: resolveInMap(doc.nodeHashes, pair.branchRef) });
   }
 
-  const newView = aggregateView(latestHash, doc.nodeHashes, {
+  // 根用解析后的 rootHash：候选去掉够不着的接线指针后哈希会变（parseCandidate）
+  const newView = aggregateView(doc.rootHash, doc.nodeHashes, {
     full: true,
     ...(choices.length > 0 ? { choices } : {}),
   });
@@ -311,6 +319,73 @@ async function interfaceVerdict(
     flowKeys(oldView.externalInputs) === flowKeys(newView.externalInputs) &&
     flowKeys(oldView.finalOutputs) === flowKeys(newView.finalOutputs);
   return { interface_compatible: compatible };
+}
+
+/**
+ * 候选新版是上游文档里的一个步骤，单独取回来时它的接线指针（inputs[].from）指向原树里的别的
+ * 节点——parseDocument 的自包含检查会拒（E_FLOW_FROM），而带接线的步骤是常态：2026-12-19 之前
+ * `outdated` 碰到这种候选整条命令报错退出。这里先把够不着的 from 去掉再解析：单步子树之外没有
+ * 供给方，这些输入本来就是对外的（§7：供给方在子树之外的边不算已供给），与旧叶子在原文档里的
+ * 推导同口径。完整性另核：取回的节点原样（带 from）的 computeNodeHash 必须等于 latestHash；
+ * 算不出哈希的坏文档交回 parseDocument，照旧抛它自己的错。
+ */
+function parseCandidate(latestHash: string, document: unknown): ParsedDocument {
+  let computed: string;
+  try {
+    computed = computeNodeHash(document as HashableNode);
+  } catch {
+    return parseDocument(document);
+  }
+  if (computed !== latestHash) {
+    throw new CliError(
+      'E_HUB_ERROR',
+      `${latestHash} — hash mismatch: the document the hub returned hashes to ${computed} (refusing to use it)`,
+      EXIT.FAILED,
+    );
+  }
+  return parseDocument(dropOutsideWiring(document as HashableNode));
+}
+
+/** 候选文档之内的节点哈希全集（内联节点现算，{hash} 引用取其值） */
+function hashesInside(document: HashableNode): Set<string> {
+  const inside = new Set<string>();
+  const collect = (node: unknown): void => {
+    if (typeof node !== 'object' || node === null) return;
+    const n = node as Record<string, unknown>;
+    if (typeof n.hash === 'string' && Object.keys(n).length === 1) {
+      inside.add(n.hash);
+      return;
+    }
+    try {
+      inside.add(computeNodeHash(node as HashableNode));
+    } catch {
+      /* 坏节点由后面的 parseDocument 报 */
+    }
+    if (n.type !== 'action' && Array.isArray(n.children)) for (const c of n.children) collect(c);
+  };
+  collect(document);
+  return inside;
+}
+
+/** 去掉够不着的接线指针：候选文档之内找不到 from 指向的节点时删掉该 from，其余原样 */
+function dropOutsideWiring(document: HashableNode): HashableNode {
+  const inside = hashesInside(document);
+  const drop = (item: unknown): unknown => {
+    if (typeof item !== 'object' || item === null) return item;
+    const f = item as Record<string, unknown>;
+    return f.from !== undefined && !inside.has(f.from as string) ? (({ from: _from, ...rest }) => rest)(f) : item;
+  };
+  const strip = (node: HashableNode): HashableNode => {
+    if (node.type === 'action') {
+      return { ...node, inputs: (node.inputs ?? []).map((item) => drop(item) as FlowItem) };
+    }
+    type Child = (typeof node.children)[number];
+    const children = (node.children ?? []).map((c) =>
+      typeof c === 'object' && c !== null && 'hash' in c && Object.keys(c).length === 1 ? c : (strip(c as HashableNode) as Child),
+    );
+    return { ...node, children };
+  };
+  return strip(document);
 }
 
 /** resolveInMap 的宽容形态：认不出 → null（调用方决定跳过还是报错） */

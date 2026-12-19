@@ -36,7 +36,7 @@ Every command prints **exactly one JSON value** on stdout (two-space indent, tra
 }
 ```
 
-Hashes are always full (`sha256:` + 64 hex); optional keys are simply absent when they have nothing to say. On failure stdout still carries exactly one JSON value — the error object:
+Hashes are always full (`sha256:` + 64 hex); optional keys are simply absent when they have nothing to say. One of those optional keys is `blocked_by`: it appears when the hub parked this revision behind a version that failed review — the new version will not be reviewed until that one is removed (`practi history drop <ref> <seq>`). On failure stdout still carries exactly one JSON value — the error object:
 
 ```json
 {

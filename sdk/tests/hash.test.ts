@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
-import { computeNodeHash, stableStringify } from '../src/hash.js';
+import { computeContentHash, computeNodeHash, computeStrippedHash, stableStringify } from '../src/hash.js';
 import type { ActionNode } from '../src/model.js';
 
 const FAKE = `sha256:${'a'.repeat(64)}`;
@@ -151,5 +151,52 @@ describe('Appendix A vectors (pop-spec.md, byte-for-byte)', () => {
     const h9 = computeNodeHash({ ...A1, notice: 'Do not overfill the kettle.' });
     expect(h9).toBe('sha256:25d75b54fd0f28bcacb61644c325cb12c4c2df665e389d89d0410b9949455a41');
     expect(computeNodeHash({ ...A1, notice: '  ' })).toBe(H1);
+  });
+});
+
+describe('computeContentHash (POP 3.0.0 §9.1 update-discovery exclusion key)', () => {
+  // 接线只差 from 的两版：改写别的步骤时下游只跟着换接线——同一个步骤，不算更新
+  const wired = action({ name: 'Pour', content: 'Pour along the wall.', inputs: [{ name: 'hot water', from: FAKE }] });
+
+  it('two nodes differing only in inputs[].from share the content hash (rewiring is not a rewrite)', () => {
+    const rewired = { ...wired, inputs: [{ name: 'hot water', from: FAKE2 }] };
+    expect(computeNodeHash(wired)).not.toBe(computeNodeHash(rewired)); // 节点哈希不同（接线参与身份）
+    expect(computeContentHash(wired)).toBe(computeContentHash(rewired)); // 步骤本体相同
+    expect(computeContentHash(wired)).not.toBe(computeNodeHash(wired));
+  });
+
+  it('a real content difference still shows: changed content or flows change the content hash', () => {
+    expect(computeContentHash(wired)).not.toBe(computeContentHash({ ...wired, content: 'Pour twice along the wall.' }));
+    expect(computeContentHash(wired)).not.toBe(computeContentHash({ ...wired, outputs: [{ name: 'cup of tea' }] }));
+    expect(computeContentHash(wired)).not.toBe(computeContentHash({ ...wired, inputs: [{ name: 'cold water', from: FAKE }] })); // 接线换了个流名是内容变化
+  });
+
+  it('origin does not participate either: differing only in the provenance declaration is the same step', () => {
+    expect(computeContentHash(wired)).toBe(computeContentHash({ ...wired, origin: [FAKE] }));
+    expect(computeContentHash({ ...wired, origin: [FAKE] })).not.toBe(computeNodeHash({ ...wired, origin: [FAKE] }));
+  });
+
+  it('an origin-free node with no wiring hashes exactly like its stripped hash', () => {
+    const fromless = action({ name: 'Pour', content: 'Pour along the wall.', inputs: [{ name: 'hot water' }] }); // 接线无 from
+    expect(computeContentHash(fromless)).toBe(computeStrippedHash(fromless));
+    const bare = action(); // 无 origin 无 inputs
+    expect(computeContentHash(bare)).toBe(computeStrippedHash(bare));
+    expect(computeContentHash(bare)).toBe(computeNodeHash(bare));
+  });
+
+  it('a practice node: the content hash is its stripped hash (nothing to unwire)', () => {
+    const child = computeNodeHash(action());
+    const derived = { type: 'practice', name: 'Make tea', content: 'b', op: 'seq', children: [{ hash: child }], origin: [FAKE] } as const;
+    expect(computeContentHash(derived)).toBe(computeStrippedHash(derived));
+    expect(computeContentHash(derived)).not.toBe(computeNodeHash(derived));
+    const bare = { type: 'practice', name: 'Make tea', content: 'b', op: 'seq', children: [{ hash: child }] } as const;
+    expect(computeContentHash(bare)).toBe(computeStrippedHash(bare));
+  });
+
+  it('pure: the input node is not mutated', () => {
+    const node: ActionNode = { ...wired, origin: [FAKE], inputs: [{ name: 'hot water', from: FAKE }] };
+    const before = JSON.stringify(node);
+    computeContentHash(node);
+    expect(JSON.stringify(node)).toBe(before);
   });
 });

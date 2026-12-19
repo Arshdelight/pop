@@ -13,7 +13,8 @@ import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl } from
  * 附件先 PUT 再写 → 追加／新建／--amend／--force。成功后写回工作稿、更新 meta。
  * mock hub 打桩照真 hub：POST /instances（E_DUPLICATE、alias/org 落点与 owner_kind）、
  * 实例视图（E_INSTANCE_NOT_FOUND / E_BRANCH_NOT_FOUND）、POST branches（from_hash 必须
- * 已登记）、POST revisions（parent_hash 409、附件缺 400 E_BLOB_MISSING、?force=1 链校验）、
+ * 已登记）、POST revisions（parent_hash 409、附件缺 400 E_BLOB_MISSING、?force=1 链校验、
+ * 应答可带 blocked_by——审核闸门用例）、
  * GET revisions/<hash>（origin 的 diff 基准）、GET pop/<hash>（引用解析）、PUT blobs。
  * 配置家用临时目录，全部走 127.0.0.1，不碰真实 ~/.practi。
  */
@@ -95,6 +96,8 @@ let blobWrites: Map<string, Buffer>;
 let requestLog: string[];
 let blobRejectOnce: string | null;
 let failNextRevision: { status: number; body: Record<string, unknown> } | null;
+/** POST revisions（非 force）的 201 应答附加键（blocked_by 用例用；null=不带） */
+let revisionReplyExtra: Record<string, unknown> | null;
 /** POST /instances 的覆写应答（模拟视图取到与创建之间被并发建走的竞态） */
 let createReplyOverride: { status: number; body: Record<string, unknown> } | null;
 /** 实例视图的权限位覆写（`owner/name` → writable/manageable/privileged；缺省＝主人 true/true/true） */
@@ -163,6 +166,7 @@ function resetHub(opts: { aliases?: string[] } = {}): void {
   requestLog = [];
   blobRejectOnce = null;
   failNextRevision = null;
+  revisionReplyExtra = null;
   createReplyOverride = null;
   viewAccess = new Map();
   forkMirrorOn = new Set();
@@ -380,7 +384,7 @@ beforeAll(async () => {
         docs.set(root, expanded);
         const effectiveParent = given !== undefined ? (given as string | null) : head;
         chain.unshift(rev((chain[0]?.seq ?? 0) + 1, root, effectiveParent, typeof body.message === 'string' ? body.message : ''));
-        respond(res, 201, { seq: chain[0]!.seq, root_hash: root });
+        respond(res, 201, { seq: chain[0]!.seq, root_hash: root, ...(revisionReplyExtra ?? {}) });
         return;
       }
     }
@@ -587,7 +591,7 @@ beforeAll(async () => {
         docs.set(root, expanded);
         const effectiveParent = given !== undefined ? (given as string | null) : head;
         chain.unshift(rev((chain[0]?.seq ?? 0) + 1, root, effectiveParent, typeof body.message === 'string' ? body.message : ''));
-        respond(res, 201, { seq: chain[0]!.seq, root_hash: root });
+        respond(res, 201, { seq: chain[0]!.seq, root_hash: root, ...(revisionReplyExtra ?? {}) });
         return;
       }
     }
@@ -1499,5 +1503,42 @@ describe('push：3a 顺手修', () => {
     expect(usage.code).toBe(64);
     expect(json(usage.stdout).error.message).toMatch(/declare what you based it on with --base, or pull it first/);
     expect(requestLog).toEqual([]);
+  });
+});
+
+describe('push：blocked_by（hub 版审核闸门，2026-12-19）', () => {
+  it('追加应答带 blocked_by → stderr 说出被挡的版本与 practi history drop；stdout JSON 带 blocked_by', async () => {
+    resetHub();
+    seedInstance(`${OWNER}/tea`, [{ doc: DOC1, message: 'first revision' }, { doc: DOC2, message: 'second revision' }]);
+    const home = await hubHome();
+    await pop(home, ['pull', `${OWNER}/tea`]);
+    editDraft(home, 'tea', DOC3);
+    revisionReplyExtra = { blocked_by: { seq: 2, root_hash: r2 } };
+    const out = await pop(home, ['push', 'tea', '--no-origin']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(out.stderr).toContain(
+      'this revision sits behind rejected revision v2 and will not be reviewed — remove that version with practi history drop tester/tea@main 2; if the same step is rejected again, change it and push --amend',
+    );
+    expect(json(out.stdout)).toEqual({
+      practice: 'tester/tea',
+      branch: 'main',
+      action: 'commit',
+      seq: 3,
+      root_hash: r3,
+      message: 'update',
+      blocked_by: { seq: 2, root_hash: r2 },
+    });
+    revisionReplyExtra = null;
+  });
+
+  it('应答不带 blocked_by → 没有提示、stdout 无此键', async () => {
+    resetHub();
+    seedInstance(`${OWNER}/tea`, [{ doc: DOC1, message: 'first revision' }]);
+    const home = await hubHome();
+    await pop(home, ['new', 'fresh', '--from', '-'], { input: JSON.stringify(DOC2) });
+    const out = await pop(home, ['push', 'fresh', '--to', `${OWNER}/tea`, '--base', 'v1', '--no-origin']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(out.stderr).not.toContain('sits behind rejected revision');
+    expect(json(out.stdout)).toEqual({ practice: 'tester/tea', branch: 'main', action: 'commit', seq: 2, root_hash: r2, message: 'update' });
   });
 });

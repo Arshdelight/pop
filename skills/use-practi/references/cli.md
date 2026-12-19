@@ -54,7 +54,7 @@ practi push <draft> [--to <owner>/<name>[@branch]] [--base <hash|vN>] [--amend] 
 - **`origin`** is written automatically on the nodes you changed — on a new version, and on a first version built from something you pulled (POP 3.0.0); `--no-origin` skips it. A `{ "hash": … }` reference stays a reference in your draft and on the wire — the hub expands it against what it already stores.
 - **`--public`** publishes as part of the push: once the version lands, a private practice is made public in the same command (already-public and anonymous practices are left alone). Without it a new practice lands private and stderr says how to request publication. The hub still reviews the head version before others can read its content — `--public` only removes the second command, not the review.
 - The document that is actually pushed — with its `origin` — is written back into the draft, so a second push without edits answers `action: "none"` rather than undoing the lineage.
-- Output: `{ practice, branch, action: "create" | "commit" | "amend" | "force" | "none", seq?, root_hash, message, visibility?, uploaded_blobs? }`. `visibility` appears when `--public` actually flipped the practice (`{"from":"PRIVATE","to":"PUBLIC"}`); a refused publish fails the command with the push itself already landed — the hint says so.
+- Output: `{ practice, branch, action: "create" | "commit" | "amend" | "force" | "none", seq?, root_hash, message, visibility?, uploaded_blobs?, blocked_by? }`. `visibility` appears when `--public` actually flipped the practice (`{"from":"PRIVATE","to":"PUBLIC"}`); a refused publish fails the command with the push itself already landed — the hint says so. `blocked_by` means this revision sits behind a version that failed review and will not be reviewed itself: remove that version with `practi history drop <ref> <seq>`; if the same step is rejected again, change it and `push --amend`.
 - A draft whose bytes are staged but missing locally is refused (`E_BLOB_MISSING`) with the `blob add` to redo.
 
 ## Reading
@@ -72,6 +72,7 @@ practi ls [<owner>] [--shared]         # no owner = your drafts; me = your pract
 - Reading a public practice needs no login; reading anything private, and every write, does.
 - Both searches are **literal**. On an empty result try other words, not the same ones again. A `search --node` row carries `author_ref_count` (how many independent pushers include the node verbatim) and `origin_count` (how many declared parents it names) — reuse signals, not quality scores.
 - With choice nodes, the two derived lists are absent until you decide the branches: `practi show <ref> --choose <node-hash>:<branch-hash>` (repeat for every choice on the path).
+- `outdated` reports updates, not relatives: a version that is the same step as the leaf — differing only in wiring (`inputs[].from`) or its `origin` declaration — is left out (the hub marks such rows with a `content_hash` equal to the leaf's own).
 - A private node you cannot read answers 404 — the same as a node that does not exist. The CLI's hint says so; do not retry a 404 blindly.
 
 ## Branches and history
@@ -88,6 +89,7 @@ practi history reset <ref> <seq>       # force the branch head back to this vers
 
 - A new branch starts at the default branch's head — or at the head of the `@branch` in the ref (`practi branch liz/tea@dev exp`), or at the version `--from` names. Creating and deleting need write access; the default branch cannot be deleted.
 - Rewriting acts on the hub's chain and needs the owner (or an organization admin) — a collaborator cannot. `--dry-run` prints the resulting chain without writing.
+- `drop` is also the way out of the review gate: a version that sits behind a rejected one is never reviewed — dropping the rejected one puts the versions after it up for review on their own content (the push answer marks this with `blocked_by`).
 - **A version is only lost when no branch reaches it any more**: `drop` and `reset` on `main` leave every version that `dev` still contains; `dropped` in the output counts what really went.
 - `<seq>` is the version number as `practi log` prints it. After a rewrite the hub renumbers, so read numbers fresh — stderr says so when kept versions moved. Between agents, name a version by its root hash.
 - There is no merge command: when the head moved under you, pull the latest, re-apply your change, push.
