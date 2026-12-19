@@ -1,7 +1,11 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_QUALITY_THRESHOLDS,
   computeNodeHash,
+  parseDocument,
   proseLength,
   qualityWarnings,
   type ActionNode,
@@ -26,6 +30,7 @@ interface Spec {
   notice?: string;
   op?: 'seq' | 'par' | 'choice' | 'loop' | 'set';
   outputs?: FlowItem[];
+  inputs?: FlowItem[];
   attachments?: Attachment[];
   children?: Spec[];
 }
@@ -45,6 +50,7 @@ function build(specs: Spec[]): { nodes: Map<string, PNode>; roots: string[] } {
       if (s.description !== undefined) n.description = s.description;
       if (s.notice !== undefined) n.notice = s.notice;
       if (s.attachments !== undefined) n.attachments = s.attachments;
+      if (s.inputs !== undefined) n.inputs = s.inputs;
       nodes.set(computeNodeHash(n), n);
       return n;
     }
@@ -295,6 +301,56 @@ describe('W_DESC_MISSING', () => {
   it('applies to the document root only — an inner practice is not nagged for it', () => {
     const inner = practice('Inner', [action('Step')]);
     expect(only([practice('Outer root', [inner], { description: 'outer' })], 'W_DESC_MISSING')).toEqual([]);
+  });
+});
+
+describe('W_SHOPPING_GAP', () => {
+  it('fires on a purchase step whose inputs are all wired (the items hide behind a list)', () => {
+    const hits = only(
+      [action('下单与验货', { inputs: [{ name: '配件清单', from: `sha256:${'c'.repeat(64)}` }] })],
+      'W_SHOPPING_GAP',
+    );
+    expect(hits).toHaveLength(1);
+    expect(hits[0].name).toBe('下单与验货');
+    expect(hits[0].message).toContain('none of its inputs is something the reader has to get');
+  });
+
+  it('fires with no inputs at all — the strongest form of the gap', () => {
+    expect(only([action('购买渠道与下单', { content: '在电商平台搜索型号，比价后下单，到货核对封装。' })], 'W_SHOPPING_GAP')).toHaveLength(1);
+    expect(only([action('Order the parts', { content: 'Buy the CPU and motherboard from the vendor, then verify the seals.' })], 'W_SHOPPING_GAP')).toHaveLength(1);
+  });
+
+  it('stays quiet once any input is something the reader has to get', () => {
+    expect(only([action('下单与验货', { inputs: [{ name: '主板', spec: 'ATX，LGA1700' }] })], 'W_SHOPPING_GAP')).toEqual([]);
+  });
+
+  it('does not count the notice — a warning that says “别急着下单” is preventing a mistake, not making one', () => {
+    const hits = only([action('到货验收', { notice: '别急着下单，先核对保修条款再付款。' })], 'W_SHOPPING_GAP');
+    expect(hits).toEqual([]);
+  });
+
+  it('does not count fenced code — purchase() in a script is not the reader buying', () => {
+    const body = ['intro line that is long enough to pass', '```py', 'client.purchase(order)', '```'].join('\n');
+    expect(only([action('Run the checkout script', { content: body })], 'W_SHOPPING_GAP')).toEqual([]);
+  });
+
+  it("does not count the connective phrase “in order to”", () => {
+    expect(only([action('Register the account', { content: 'Sign up in order to access the dashboard, then verify the email.' })], 'W_SHOPPING_GAP')).toEqual([]);
+  });
+
+  it('never fires on practices — the root has no inputs to inspect', () => {
+    expect(only([practice('组装一台电脑', [action('真步骤')], { content: '买配件并组装。' })], 'W_SHOPPING_GAP')).toEqual([]);
+  });
+
+  it('the five skill exemplars stay clean — the corpus regression (they are the positive samples)', () => {
+    const dir = fileURLToPath(new URL('../../skills/use-practi/examples', import.meta.url));
+    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json'));
+    expect(files).toHaveLength(5);
+    for (const f of files) {
+      const parsed = parseDocument(JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')));
+      const hits = qualityWarnings([parsed.rootHash], parsed.nodeHashes).filter((w) => w.code === 'W_SHOPPING_GAP');
+      expect(hits, `${f} should not draw W_SHOPPING_GAP`).toEqual([]);
+    }
   });
 });
 

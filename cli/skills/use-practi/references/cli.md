@@ -213,4 +213,4 @@ A failure is one JSON value: `{ error: { code, message, hint?, usage?, details? 
 | `E_SCOPE` | the credential lacks a scope (exit 3; `hint` carries the re-login command) |
 | `E_FORBIDDEN` | not yours to write — fork it, or publish under your own name |
 | `E_WEB_ONLY` | an action reserved for the web interface (`details.web_url`) |
-| `W_*` | advisory quality hints (`W_THIN_CONTENT`, `W_NO_VERIFY`, `W_CONTENT_LONG`, `W_FLAT_TREE`, `W_DEEP_TREE`, `W_DUP_NAME`, `W_VAGUE_NAME`, `W_DESC_MISSING`, `W_ORIGIN_REDUNDANT`, `W_METADATA_VOLATILE`, `W_BLOB_UNATTACHED`) — never a failure |
+| `W_*` | advisory quality hints (`W_THIN_CONTENT`, `W_NO_VERIFY`, `W_CONTENT_LONG`, `W_SHOPPING_GAP`, `W_FLAT_TREE`, `W_DEEP_TREE`, `W_DUP_NAME`, `W_VAGUE_NAME`, `W_DESC_MISSING`, `W_ORIGIN_REDUNDANT`, `W_METADATA_VOLATILE`, `W_BLOB_UNATTACHED`) — never a failure |

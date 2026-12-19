@@ -256,6 +256,7 @@ A hash-form `from` may name a node that contains an earlier version of the wirin
 |---|---|
 | `W_THIN_CONTENT` | an action's `content` (plus its `notice`) is near-empty and it carries no attachments |
 | `W_CONTENT_LONG` | a node's `content` is long enough that it is probably several steps sharing one node — splitting is the fix, not trimming (a proxy for "this node carries too many steps"; code blocks are excluded from the count) |
+| `W_SHOPPING_GAP` | an action step has the reader buy, order or sign up (purchase verbs in its name or prose, code blocks excluded) while none of its `inputs` is something the reader has to get — the things to get belong on that step's `inputs`, one line each; a list an earlier step worked out is that step's output, and the items it names are the inputs |
 | `W_NO_VERIFY` | an action declares no `outputs` — no acceptance criteria |
 | `W_FLAT_TREE` | a practice lists many steps without grouping any of them (deferred when the children are a single source's timestamped chapter list — one practice per video is already the right shape) |
 | `W_DEEP_TREE` | a tree deep enough to be a reading burden |

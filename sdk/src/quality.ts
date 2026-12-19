@@ -108,6 +108,38 @@ export function proseLength(content: string): number {
 const VAGUE_NAME_RE = /^(步骤|第\s*\d+\s*步|step|do|todo|处理|完成|其他|未命名|untitled|unnamed)\s*\d*$/i;
 const PLACEHOLDER_ONLY_RE = /^[\d\s.、,，:：;；\-—_/\\|]+$/;
 
+/**
+ * content 的散文文本（剥掉代码围栏内的行）。W_SHOPPING_GAP 用：采购动词只认散文——
+ * 脚本与命令里的 `purchase()`、`order #123` 不是读者的采购动作（与 proseLength 同一套
+ * 剥法，但不做字数统计）。
+ */
+function proseTextOf(content: string): string {
+  const kept: string[] = [];
+  let inFence = false;
+  for (const line of content.split('\n')) {
+    if (CODE_FENCE_RE.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (!inFence) kept.push(line);
+  }
+  return kept.join('\n');
+}
+
+/**
+ * 强采购动词（W_SHOPPING_GAP 的词表——码是共享词汇、词表是实现策略，§6 同款先例；从紧）：
+ * 中文 下单/购买/订购/采购；英文 buy/purchase/order 的动词形。"in order to" 是连词不是
+ * 采购动作，摘掉再匹配。宁漏勿噪：W_ 的误报代价是作者多看一眼，但"作者学会无视"的
+ * 噪声会废掉整个码（maxFlatChildren 的前车之鉴）。
+ */
+const STRONG_PURCHASE_ZH_RE = /下单|购买|订购|采购/;
+const STRONG_PURCHASE_EN_RE = /\b(?:buy|buying|purchas(?:e|es|ed|ing)|order|orders|ordering|ordered)\b/i;
+
+function hasPurchaseVerb(text: string): boolean {
+  if (STRONG_PURCHASE_ZH_RE.test(text)) return true;
+  return STRONG_PURCHASE_EN_RE.test(text.replace(/in order to/gi, ' '));
+}
+
 function isVagueName(name: string): boolean {
   const n = name.trim();
   return n === '' || VAGUE_NAME_RE.test(n) || PLACEHOLDER_ONLY_RE.test(n);
@@ -222,6 +254,18 @@ export function qualityWarnings(
             hash: h,
             name: n.name,
             message: 'no outputs declared — a step with no acceptance criteria cannot be verified',
+          });
+        }
+        // W_SHOPPING_GAP（2026-12-19 圆桌会定案）：买发生了、购物清单为空。步骤让读者去买/
+        // 下单，inputs 却没有任何一行是他要去 get 的东西——实物全被内部清单产物挡在购物清单
+        // 外（装机方案 10/10 篇的病灶）。纯词汇＋结构检查、零语义判定；散文剥围栏、不含
+        // notice（"别急着下单"是在防误操作）。自检是主防线，这里是兜底（SKILL.md 第 8 步）。
+        if ((n.inputs ?? []).every((i) => i.from !== undefined) && hasPurchaseVerb(`${n.name}\n${proseTextOf(n.content)}`)) {
+          pushNode({
+            code: 'W_SHOPPING_GAP',
+            hash: h,
+            name: n.name,
+            message: 'this step has the reader buy, order or sign up, yet none of its inputs is something the reader has to get — name each thing on the step where they first get it; a list an earlier step worked out is that step\'s output, the items it names are the inputs',
           });
         }
       } else {
