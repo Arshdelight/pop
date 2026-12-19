@@ -1,16 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { chainOf, init, json, pop, runIn, tempDataDir, writeDoc } from './helpers.js';
+import { json, pop, tempDataDir } from './helpers.js';
 
 /**
- * practi skill 五个子命令（此前没有任何测试）：
- * - install/update/uninstall：把包内 skills/use-practi 同步到 --dir 指定的技能目录
- *   （不碰真实的 ~/.agents/skills）。stdout 是 { action, skill, dir, status, written,
- *   unchanged, pruned, migrated_from? } / { action: 'uninstall', skill, dir }。
- * - import/export：POP ⇄ 技能目录。export 产出 SKILL.md + pop.doc.json sidecar；
- *   import 精确回放（无 sidecar 的目录按 E_NO_SIDECAR 拒绝——包内 use-practi 本身
- *   就是手写维护、无 sidecar，因此导入素材用 export 的产物）。
+ * practi skill 的 install/update/uninstall（practi 1.0 第 2 步起只有这三个子命令）：
+ * 把包内 skills/use-practi 同步到 --dir 指定的技能目录（不碰真实的 ~/.agents/skills）。
+ * stdout 是 { action, skill, dir, status, written, unchanged, pruned, migrated_from? }
+ * / { action: 'uninstall', skill, dir }。skill import/export 已随本地实例模式退役——
+ * 指路测试在 retired.test.ts。
  */
 
 const BUNDLED = path.join(__dirname, '..', 'skills', 'use-practi');
@@ -103,59 +101,5 @@ describe('practi skill install/update/uninstall', () => {
     const off = await pop(null, ['skill', 'uninstall', '--dir', skillsDir]);
     expect(off.code).toBe(1);
     expect(json(off.stdout).error.message).toMatch(/nothing to remove/);
-  });
-});
-
-describe('practi skill export → import round-trip', () => {
-  it('export writes SKILL.md + sidecar; import replays it byte-identically into a fresh pool', async () => {
-    const home = tempDataDir();
-    await init(home);
-    const parent = tempDataDir();
-    // 素材：包内 skill 自带的示例文档（首版 = 它）
-    const seed = writeDoc(parent, 'seed.json', JSON.parse(fs.readFileSync(path.join(BUNDLED, 'examples', 'daily-folder-backup.json'), 'utf8')));
-    await runIn(parent, home, ['new', 'skill-src', '--base', seed]);
-    const repo = path.join(parent, 'skill-src');
-    const root = chainOf(repo).commits[0]!.root;
-
-    const outDir = path.join(tempDataDir(), 'exported');
-    const ex = await runIn(repo, home, ['skill', 'export', root, '--dir', outDir]);
-    expect(ex.code, `stderr=${ex.stderr}`).toBe(0);
-    expect(json(ex.stdout)).toEqual({ action: 'export', root_hash: root, dir: outDir, files: ['SKILL.md', 'pop.doc.json'] });
-    expect(fs.existsSync(path.join(outDir, 'SKILL.md'))).toBe(true);
-    expect(fs.existsSync(path.join(outDir, 'pop.doc.json'))).toBe(true);
-
-    // 回放进一个全新实例的内容池：sidecar 精确复放 → 同一个根哈希
-    const freshHome = tempDataDir();
-    await init(freshHome);
-    const freshParent = tempDataDir();
-    await runIn(freshParent, freshHome, ['new', 'skill-dst']);
-    const freshRepo = path.join(freshParent, 'skill-dst');
-    const im = await runIn(freshRepo, freshHome, ['skill', 'import', outDir]);
-    expect(im.code, `stderr=${im.stderr}`).toBe(0);
-    expect(json(im.stdout)).toEqual({
-      action: 'import',
-      root_hash: root,
-      nodes: expect.any(Number),
-      source: 'pop.doc.json sidecar replay (byte-identical hash)',
-      warnings: [],
-    });
-    expect((json(im.stdout) as { nodes: number }).nodes).toBeGreaterThan(0);
-    // 落盘：池里真的有了这个节点（导入停在池里，不上链）
-    expect(fs.existsSync(path.join(freshRepo, '.practi', 'nodes', `${root.slice('sha256:'.length)}.md`))).toBe(true);
-    expect(chainOf(freshRepo).commits).toHaveLength(0);
-  });
-
-  it('a directory without the sidecar (the bundled use-practi itself) is refused with E_NO_SIDECAR', async () => {
-    const home = tempDataDir();
-    await init(home);
-    const parent = tempDataDir();
-    await runIn(parent, home, ['new', 'no-sidecar-p']);
-    const repo = path.join(parent, 'no-sidecar-p');
-
-    const r = await runIn(repo, home, ['skill', 'import', BUNDLED]);
-    expect(r.code).toBe(1);
-    const body = json(r.stdout);
-    expect(body.error.code).toBe('E_NO_SIDECAR');
-    expect(body.error.hint).toMatch(/import is the inverse of export/);
   });
 });

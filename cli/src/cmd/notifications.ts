@@ -38,7 +38,7 @@ export function normalizeDateBound(value: string, edge: 'since' | 'until'): stri
 /**
  * practi notifications：查询 hub 信箱（最近 N 条或 since/until 时间窗 + 未读数）。
  * 数据真相在 hub /api/v1/notifications（CLI 走 Bearer，practice:read scope 门控）；
- * 本命令只读不动已读状态——标记已读去 web 端（/notifications）做。
+ * 本命令只读不动已读状态——标记已读是 `practi notifications read`（规格 4.4）。
  * 输出 = { unread, items }（--json 的形状成为唯一输出）；失败一律 throw。
  */
 export async function runNotifications(opts: NotificationsOpts): Promise<number> {
@@ -70,5 +70,31 @@ export async function runNotifications(opts: NotificationsOpts): Promise<number>
   if (!res.ok) throw await hubFailure(res, undefined, grantedScopes(dataDir));
   const data = (await res.json()) as { items?: NotificationRow[]; unread?: number };
   printJson({ unread: data.unread ?? 0, items: data.items ?? [] });
+  return 0;
+}
+
+export interface NotificationsReadOpts {
+  dataDir?: string;
+  /** --id <id>…（可重复）：只标记这几条；不给＝全部 */
+  ids?: string[];
+}
+
+/**
+ * practi notifications read [--id <id>…]（practi 1.0 第 3b 步，规格 4.4）：标记已读——
+ * POST /api/v1/notifications/read（hub 需 notification:read；hubFailure 的 E_SCOPE 出口
+ * 自动给重登 hint）。body { ids? }：不给 --id＝全部。stdout＝hub 应答原样（{ marked }）。
+ */
+export async function runNotificationsRead(opts: NotificationsReadOpts): Promise<number> {
+  const dataDir = opts.dataDir ?? defaultDataDir();
+  const body: Record<string, unknown> = {};
+  if (opts.ids !== undefined && opts.ids.length > 0) body.ids = opts.ids;
+  const res = await authedFetch(dataDir, '/api/v1/notifications/read', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) throw await hubFailure(res, undefined, grantedScopes(dataDir));
+  printJson(data);
   return 0;
 }

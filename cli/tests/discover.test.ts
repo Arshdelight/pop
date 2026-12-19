@@ -2,14 +2,15 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { chainOf, freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl } from './helpers.js';
+import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl } from './helpers.js';
 
 /**
- * practi 的 hub 发现面（2026-11-25）：`ls --remote`（我的实例）、`ls --remote <owner>`（某账号的
- * 公开实践）、`search --remote`（公开浏览/检索 + 我的）、`clone <name>`（owner 由登录账号补全）。
+ * practi 的 hub 发现面（2026-11-25 立；practi 1.0 第 2 步起 `ls <owner>`／`search` 是唯一语法，
+ * --remote 旗标与 clone 随本地实例模式退役）：`ls me`（我的实例）、`ls <owner>`（某账号的
+ * 公开实践）、`search`（公开浏览/检索 + 我的）、`search --node`（节点检索）。
  * 本地 mock hub 打桩四个端点（GET /api/v1/instances、GET /api/v1/users/:username、
  * GET /api/v1/search/instances、GET /api/auth/me）与实例视图，凭据直写配置家——
- * 与其他 hub 桥集成测试同构。4b-3 起 stdout 只有一个 JSON 值，给人看的提示走 stderr。
+ * 与其他 hub 桥集成测试同构。stdout 只有一个 JSON 值，给人看的提示走 stderr。
  */
 
 const ME = 'tester';
@@ -237,7 +238,7 @@ async function hubHome(anonymous = false): Promise<string> {
   return dir;
 }
 
-describe('practi ls --remote：我在 hub 上的实践', () => {
+describe('practi ls me：我在 hub 上的实践', () => {
   it('每行带 owner/name/ref/visibility/title/revisions/updated；--json 传不传都一样', async () => {
     const home = await hubHome();
     myRows = [
@@ -246,7 +247,7 @@ describe('practi ls --remote：我在 hub 上的实践', () => {
       mine('long-title', 'PRIVATE', { head_name: `t${'x'.repeat(100)}`, revision_count: 1 }),
       mine('empty-one', 'PRIVATE', { revision_count: 0 }),
     ];
-    const r = await pop(home, ['ls', '--remote']);
+    const r = await pop(home, ['ls', 'me']);
     expect(r.code, `stderr=${r.stderr}`).toBe(0);
     const rows = json(r.stdout) as { owner: string; name: string; ref: string; visibility: string; title: string | null; revisions: number; updated: string }[];
     expect(rows).toHaveLength(4);
@@ -255,7 +256,7 @@ describe('practi ls --remote：我在 hub 上的实践', () => {
     expect(rows[2]).toMatchObject({ name: 'long-title', title: `t${'x'.repeat(100)}` }); // JSON 里标题不截断
     expect(rows[3]).toMatchObject({ name: 'empty-one', revisions: 0, title: null });
 
-    const flagged = await pop(home, ['ls', '--remote', '--json']);
+    const flagged = await pop(home, ['ls', 'me', '--json']);
     expect(flagged.code).toBe(0);
     expect(json(flagged.stdout)).toEqual(rows); // --json 开关不再改变输出
   });
@@ -263,7 +264,7 @@ describe('practi ls --remote：我在 hub 上的实践', () => {
   it('--json 形状逐字段（description 取实例描述）', async () => {
     const home = await hubHome();
     myRows = [mine('deploy-next', 'PUBLIC', { head_name: 'Deploy Next.js', description: '部署到阿里云', revision_count: 12 })];
-    const r = await pop(home, ['ls', '--remote', '--json']);
+    const r = await pop(home, ['ls', 'me', '--json']);
     expect(r.code, `stderr=${r.stderr}`).toBe(0);
     expect(JSON.parse(r.stdout)).toEqual([
       {
@@ -290,7 +291,7 @@ describe('practi ls --remote：我在 hub 上的实践', () => {
       mine('mirror-app', 'PUBLIC', { head_name: 'Mirror app', is_fork: true, forked_from: { owner: 'alice', name: 'deploy' }, mirror_on: true }),
       mine('lost-app', 'PRIVATE', { is_fork: true, forked_from: null, mirror_on: false }),
     ];
-    const r = await pop(home, ['ls', '--remote']);
+    const r = await pop(home, ['ls', 'me']);
     expect(r.code, `stderr=${r.stderr}`).toBe(0);
     const byName = new Map(
       (json(r.stdout) as { name: string; fork: boolean; forked_from: { owner: string; name: string } | null; mirror: boolean }[]).map((row) => [row.name, row])
@@ -304,13 +305,13 @@ describe('practi ls --remote：我在 hub 上的实践', () => {
   it('空列表：stdout 是 []，空态提示走 stderr；未登录 → 2；未配置 remote 也先被未登录拦下（默认 practihub.com，不联网）', async () => {
     const home = await hubHome();
     myRows = [];
-    const empty = await pop(home, ['ls', '--remote']);
+    const empty = await pop(home, ['ls', 'me']);
     expect(empty.code).toBe(0);
     expect(json(empty.stdout)).toEqual([]);
     expect(empty.stderr).toMatch(/no practices on the hub yet/);
 
     const anon = await hubHome(true);
-    const noLogin = await pop(anon, ['ls', '--remote']);
+    const noLogin = await pop(anon, ['ls', 'me']);
     expect(noLogin.code).toBe(2);
     expect(json(noLogin.stdout).error.code).toBe('E_NOT_LOGGED_IN');
 
@@ -318,7 +319,7 @@ describe('practi ls --remote：我在 hub 上的实践', () => {
     // 裸配置家 + 无凭据在这里就被拦下，绝不真的去连 practihub.com
     const bare = tempDataDir();
     await init(bare);
-    const noRemote = await pop(bare, ['ls', '--remote']);
+    const noRemote = await pop(bare, ['ls', 'me']);
     expect(noRemote.code).toBe(2);
     expect(json(noRemote.stdout).error.code).toBe('E_NOT_LOGGED_IN');
   });
@@ -329,7 +330,7 @@ describe('practi ls --remote：我在 hub 上的实践', () => {
       mine('deploy-next', 'PUBLIC', { head_name: 'Deploy Next.js' }),
       { ...mine('make-tea', 'ANONYMOUS', { head_name: 'Make tea', ref: 'anonymous/make-tea/3' }), owner_account: 'anonymous' },
     ];
-    const r = await pop(home, ['ls', '--remote']);
+    const r = await pop(home, ['ls', 'me']);
     expect(r.code, `stderr=${r.stderr}`).toBe(0);
     const rows = json(r.stdout) as { ref: string; owner: string; visibility: string; name: string }[];
     expect(rows.find((x) => x.name === 'make-tea')).toMatchObject({ owner: 'anonymous', ref: 'anonymous/make-tea/3', visibility: 'ANONYMOUS' });
@@ -342,20 +343,20 @@ describe('practi ls --remote：我在 hub 上的实践', () => {
       mine('fork-app', 'PUBLIC', { head_name: 'Fork app', is_fork: true, forked_from: { owner: 'alice', name: 'deploy', ref: 'alice/deploy' } }),
       mine('anon-fork', 'PUBLIC', { head_name: 'Anon fork', is_fork: true, forked_from: { owner: 'anonymous', name: 'origin', ref: 'anonymous/origin/2' } }),
     ];
-    const r = await pop(home, ['ls', '--remote']);
+    const r = await pop(home, ['ls', 'me']);
     expect(r.code, `stderr=${r.stderr}`).toBe(0);
     const rows = json(r.stdout) as { forked_from: { ref?: string } | null }[];
     expect(rows.find((x) => x.forked_from !== null && x.forked_from.ref === 'anonymous/origin/2')).toBeDefined();
   });
 });
 
-describe('practi ls --remote <owner>：某个账号的公开实践', () => {
+describe('practi ls <owner>：某个账号的公开实践', () => {
   it('每行 owner/name/title/description/updated；匿名请求 /api/v1/users/alice', async () => {
     const home = await hubHome(); // 已登录也必须匿名——公开面不依赖登录态
     accountRows = [pub('alice', 'deploy-ssr', 'Deploy an SSR app'), pub('alice', 'ci-checklist', 'CI deploy checklist')];
     usersRequested = [];
     usersAuthed = [];
-    const r = await pop(home, ['ls', '--remote', 'alice']);
+    const r = await pop(home, ['ls', 'alice']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     expect(usersRequested).toEqual(['/api/v1/users/alice']);
     expect(usersAuthed).toEqual([false]);
@@ -371,7 +372,7 @@ describe('practi ls --remote <owner>：某个账号的公开实践', () => {
       pub('alice', 'deploy-ssr', 'Deploy an SSR app', { description: 'Deploy an SSR app to the cloud' }),
       pub('alice', 'no-desc', 'No description', { description: null, head_content: 'fallback from the head doc' }),
     ];
-    const r = await pop(home, ['ls', '--remote', 'alice', '--json']);
+    const r = await pop(home, ['ls', 'alice', '--json']);
     expect(r.code, `stderr=${r.stderr}`).toBe(0);
     expect(JSON.parse(r.stdout)).toEqual([
       { owner: 'alice', name: 'deploy-ssr', title: 'Deploy an SSR app', description: 'Deploy an SSR app to the cloud', updated: '2026-11-21T03:00:00.000Z', owner_kind: 'profile' },
@@ -382,7 +383,7 @@ describe('practi ls --remote <owner>：某个账号的公开实践', () => {
   it('新 hub 非 fork 行带 fork:false（hub 给了 false 就照写，不省略）', async () => {
     const home = await hubHome();
     accountRows = [pub('alice', 'deploy-ssr', 'Deploy an SSR app', { is_fork: false, forked_from: null, mirror_on: false })];
-    const r = await pop(home, ['ls', '--remote', 'alice']);
+    const r = await pop(home, ['ls', 'alice']);
     expect(r.code, `stderr=${r.stderr}`).toBe(0);
     expect(JSON.parse(r.stdout)).toEqual([
       { owner: 'alice', name: 'deploy-ssr', title: 'Deploy an SSR app', description: null, updated: '2026-11-21T03:00:00.000Z', fork: false, forked_from: null, mirror: false, owner_kind: 'profile' },
@@ -392,7 +393,7 @@ describe('practi ls --remote <owner>：某个账号的公开实践', () => {
   it('fork 行来源不可用时 forked_from:null（hub 不区分删了还是转私密，CLI 不猜）', async () => {
     const home = await hubHome();
     accountRows = [pub('alice', 'deploy-ssr', 'Deploy an SSR app', { is_fork: true, forked_from: null, mirror_on: false })];
-    const r = await pop(home, ['ls', '--remote', 'alice']);
+    const r = await pop(home, ['ls', 'alice']);
     expect(r.code, `stderr=${r.stderr}`).toBe(0);
     expect(JSON.parse(r.stdout)).toMatchObject([{ fork: true, forked_from: null, mirror: false }]);
   });
@@ -402,7 +403,7 @@ describe('practi ls --remote <owner>：某个账号的公开实践', () => {
     accountRows = [
       pub('alice', 'deploy-ssr', 'Deploy an SSR app', { is_fork: true, forked_from: { owner: 'alice', name: 'deploy', ref: 'alice/deploy' }, mirror_on: true }),
     ];
-    const r = await pop(home, ['ls', '--remote', 'alice']);
+    const r = await pop(home, ['ls', 'alice']);
     expect(r.code, `stderr=${r.stderr}`).toBe(0);
     expect(JSON.parse(r.stdout)).toMatchObject([{ fork: true, forked_from: { owner: 'alice', name: 'deploy', ref: 'alice/deploy' }, mirror: true }]);
   });
@@ -410,7 +411,7 @@ describe('practi ls --remote <owner>：某个账号的公开实践', () => {
   it('该账号没有公开实践：stdout 是 []，空态提示走 stderr', async () => {
     const home = await hubHome();
     accountRows = [];
-    const r = await pop(home, ['ls', '--remote', 'alice']);
+    const r = await pop(home, ['ls', 'alice']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     expect(json(r.stdout)).toEqual([]);
     expect(r.stderr).toContain('alice has no public practices on the hub');
@@ -419,7 +420,7 @@ describe('practi ls --remote <owner>：某个账号的公开实践', () => {
   it('账号不存在 → 退出 1，error.code 是 E_NOT_FOUND（4b-3 用例）', async () => {
     const home = await hubHome();
     accountKnown = false;
-    const r = await pop(home, ['ls', '--remote', 'ghost']);
+    const r = await pop(home, ['ls', 'ghost']);
     accountKnown = true;
     expect(r.code).toBe(1);
     const body = json(r.stdout).error;
@@ -432,30 +433,29 @@ describe('practi ls --remote <owner>：某个账号的公开实践', () => {
     accountRows = [pub('alice', 'deploy-ssr', 'Deploy an SSR app')];
     usersRequested = [];
     usersAuthed = [];
-    const r = await pop(anon, ['ls', '--remote', 'alice']);
+    const r = await pop(anon, ['ls', 'alice']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     expect(usersAuthed).toEqual([false]);
     expect(json(r.stdout)).toMatchObject([{ owner: 'alice', name: 'deploy-ssr', title: 'Deploy an SSR app' }]);
   });
 
-  it('practi ls alice（没带 --remote）→ 用法错 64，指路 --remote；零请求', async () => {
+  it('practi ls --remote（退役旗标）→ 64 E_USAGE（未知选项）；`ls alice` 本身就是 hub 视角（上文已测）', async () => {
     const home = await hubHome();
     usersRequested = [];
-    const r = await pop(home, ['ls', 'alice']);
+    const r = await pop(home, ['ls', '--remote', 'alice']);
     expect(r.code).toBe(64);
     expect(json(r.stdout).error.code).toBe('E_USAGE');
-    expect(json(r.stdout).error.message).toContain('an account goes with --remote');
     expect(usersRequested).toEqual([]);
   });
 });
 
-describe('practi search --remote：公开实践浏览/检索 + 我的', () => {
+describe('practi search：公开实践浏览/检索 + 我的', () => {
   it('不带词 = 浏览最近更新的公开实践：匿名请求（不带 q），段头与页脚走 stderr', async () => {
     const home = await hubHome(); // 已登录也必须匿名——公开面不依赖登录态
     publicRows = [pub('alice', 'deploy-ssr', 'Deploy an SSR app'), pub('bob', 'ci-checklist', 'CI deploy checklist')];
     searchQueries = [];
     searchAuthed = [];
-    const r = await pop(home, ['search', '--remote', '--limit', '5']);
+    const r = await pop(home, ['search', '--limit', '5']);
     expect(r.code, `stderr=${r.stderr}`).toBe(0);
     expect(searchQueries).toHaveLength(1);
     const q = new URLSearchParams(searchQueries[0]!);
@@ -467,14 +467,14 @@ describe('practi search --remote：公开实践浏览/检索 + 我的', () => {
     expect(parsed.results.map((x) => `${x.ref}:${x.mine}`)).toEqual(['alice/deploy-ssr:false', 'bob/ci-checklist:false']);
     expect(parsed.public_total).toBe(2);
     expect(r.stderr).toContain('public practices on the hub, newest first');
-    expect(r.stderr).toMatch(/2 shown — .*`practi clone <owner>\/<name>`; your own: `practi ls --remote`/);
+    expect(r.stderr).toMatch(/2 shown — .*`practi pull <owner>\/<name>`; your own: `practi ls me`/);
   });
 
   it('未登录：只列公开命中，stderr 提示登录可并入自己的；零命中时同样提示', async () => {
     const home = await hubHome(true);
     publicRows = [pub('alice', 'deploy-ssr', 'Deploy-ssr guide', { description: 'Deploy an SSR app' })];
     searchQueries = [];
-    const hit = await pop(home, ['search', '--remote', 'deploy']);
+    const hit = await pop(home, ['search', 'deploy']);
     expect(hit.code, `stderr=${hit.stderr}`).toBe(0);
     expect(new URLSearchParams(searchQueries[0]!).get('q')).toBe('deploy');
     const parsed = json(hit.stdout) as { results: { ref: string; mine: boolean; description: string | null }[]; public_total: number };
@@ -483,7 +483,7 @@ describe('practi search --remote：公开实践浏览/检索 + 我的', () => {
     expect(hit.stderr).toMatch(/1 matched — /);
     expect(hit.stderr).toMatch(/log in with `practi login` to include your own practices/);
 
-    const miss = await pop(home, ['search', '--remote', 'nothing-matches-this']);
+    const miss = await pop(home, ['search', 'nothing-matches-this']);
     expect(miss.code).toBe(0);
     expect((json(miss.stdout) as { results: unknown[] }).results).toHaveLength(0);
     expect(miss.stderr).toMatch(/no practices on the hub match "nothing-matches-this"/);
@@ -498,7 +498,7 @@ describe('practi search --remote：公开实践浏览/检索 + 我的', () => {
       mine('training-plan', 'PRIVATE', { description: '部署后的训练安排' }),
     ];
     publicRows = [pub('alice', 'deploy-ssr', 'Deploy SSR guide'), pub(ME, 'shared-deploy', 'Shared deploy guide')];
-    const r = await pop(home, ['search', '--remote', 'deploy']);
+    const r = await pop(home, ['search', 'deploy']);
     expect(r.code, `stderr=${r.stderr}`).toBe(0);
     const parsed = json(r.stdout) as { results: { ref: string; mine: boolean; visibility: string; title: string | null }[] };
     expect(parsed.results.map((x) => `${x.ref}:${x.mine}`)).toEqual([
@@ -517,7 +517,7 @@ describe('practi search --remote：公开实践浏览/检索 + 我的', () => {
     const home = await hubHome(true);
     publicRows = [pub('bob', 'ci-checklist', 'CI deploy checklist'), pub('alice', 'deploy-ssr', 'Deploy SSR guide')];
     searchQueries = [];
-    const r = await pop(home, ['search', '--remote', 'checklist', 'deploy']);
+    const r = await pop(home, ['search', 'checklist', 'deploy']);
     expect(r.code, `stderr=${r.stderr}`).toBe(0);
     expect(searchQueries.map((s) => new URLSearchParams(s).get('q'))).toEqual(['checklist', 'deploy']);
     const parsed = json(r.stdout) as { results: { ref: string }[] };
@@ -529,7 +529,7 @@ describe('practi search --remote：公开实践浏览/检索 + 我的', () => {
     const home = await hubHome();
     myRows = [mine('deploy-next', 'PRIVATE', { head_name: 'Deploy Next.js' })];
     publicRows = [pub('alice', 'deploy-ssr', 'Deploy SSR guide')];
-    const r = await pop(home, ['search', '--remote', 'deploy', '--json']);
+    const r = await pop(home, ['search', 'deploy', '--json']);
     expect(r.code, `stderr=${r.stderr}`).toBe(0);
     const parsed = json(r.stdout) as {
       query: string;
@@ -543,7 +543,7 @@ describe('practi search --remote：公开实践浏览/检索 + 我的', () => {
     expect(parsed.results[0]!.visibility).toBe('PRIVATE');
     expect(parsed.public_total).toBe(1);
 
-    const browse = json((await pop(home, ['search', '--remote', '--json'])).stdout) as {
+    const browse = json((await pop(home, ['search', '--json'])).stdout) as {
       query: string;
       mode: string;
       results: unknown[];
@@ -553,7 +553,7 @@ describe('practi search --remote：公开实践浏览/检索 + 我的', () => {
     expect(browse.results).toHaveLength(1);
   });
 
-  it('search --remote：公开行按 hub 给的三键写、旧 hub 不写（mine 行恒带三键）', async () => {
+  it('search：公开行按 hub 给的三键写、旧 hub 不写（mine 行恒带三键）', async () => {
     const home = await hubHome();
     myRows = [mine('deploy-next', 'PRIVATE', { head_name: 'Deploy Next.js', is_fork: true, forked_from: { owner: 'alice', name: 'deploy' } })];
     publicRows = [
@@ -561,7 +561,7 @@ describe('practi search --remote：公开实践浏览/检索 + 我的', () => {
       pub('bob', 'plain-deploy', 'Plain deploy guide', { is_fork: false, forked_from: null, mirror_on: false }),
       pub('carol', 'old-deploy', 'Old-hub deploy guide'),
     ];
-    const r = await pop(home, ['search', '--remote', 'deploy', '--json']);
+    const r = await pop(home, ['search', 'deploy', '--json']);
     expect(r.code, `stderr=${r.stderr}`).toBe(0);
     const rows = (json(r.stdout) as { results: Record<string, unknown>[] }).results;
     const mineRow = rows.find((x) => x.name === 'deploy-next')!;
@@ -577,10 +577,10 @@ describe('practi search --remote：公开实践浏览/检索 + 我的', () => {
     expect(oldRow).not.toHaveProperty('mirror');
   });
 
-  it('search --remote：浏览态公开行同样带三键', async () => {
+  it('search：浏览态公开行同样带三键', async () => {
     const home = await hubHome();
     publicRows = [pub('alice', 'deploy-ssr', 'Deploy an SSR app', { is_fork: false, forked_from: null, mirror_on: false })];
-    const r = await pop(home, ['search', '--remote', '--limit', '5']);
+    const r = await pop(home, ['search', '--limit', '5']);
     expect(r.code, `stderr=${r.stderr}`).toBe(0);
     const rows = (json(r.stdout) as { results: Record<string, unknown>[] }).results;
     expect(rows).toMatchObject([{ fork: false, forked_from: null, mirror: false }]);
@@ -589,7 +589,7 @@ describe('practi search --remote：公开实践浏览/检索 + 我的', () => {
   it('旧版 hub（发现端点 404）→ E_HUB_UNSUPPORTED 退出 1，message 说明需要的 hub 版本', async () => {
     const home = await hubHome(true);
     searchSupported = false;
-    const r = await pop(home, ['search', '--remote', 'deploy']);
+    const r = await pop(home, ['search', 'deploy']);
     searchSupported = true;
     expect(r.code).toBe(1);
     const body = json(r.stdout).error;
@@ -597,36 +597,37 @@ describe('practi search --remote：公开实践浏览/检索 + 我的', () => {
     expect(body.message).toMatch(/cannot list or search its practices yet — it needs practihub v0\.2\.22/);
   });
 
-  it('公开命中的匿名实践：结果行带三段 ref（可直接 clone）', async () => {
+  it('公开命中的匿名实践：结果行带三段 ref（可直接 pull）', async () => {
     const home = await hubHome(true);
     publicRows = [pub('anonymous', 'make-tea', 'Make tea', { ref: 'anonymous/make-tea/3', visibility: 'ANONYMOUS' })];
     searchQueries = [];
-    const r = await pop(home, ['search', '--remote', '--limit', '5']);
+    const r = await pop(home, ['search', '--limit', '5']);
     expect(r.code, `stderr=${r.stderr}`).toBe(0);
     const parsed = json(r.stdout) as { results: { ref: string; owner: string }[] };
     expect(parsed.results[0]).toMatchObject({ owner: 'anonymous', ref: 'anonymous/make-tea/3' });
   });
 });
 
-describe('practi search --remote --node：节点检索', () => {
-  it('不带查询词 → 64 E_USAGE（usage 指路 --remote --node），零请求（节点面只搜索不浏览）', async () => {
+describe('practi search --node：节点检索', () => {
+  it('不带查询词 → 64 E_USAGE（usage 指路 --node <query...>），零请求（节点面只搜索不浏览）', async () => {
     const home = await hubHome();
     nodeQueries = [];
-    const r = await pop(home, ['search', '--remote', '--node']);
+    const r = await pop(home, ['search', '--node']);
     expect(r.code).toBe(64);
     const body = json(r.stdout).error;
     expect(body.code).toBe('E_USAGE');
-    expect(body.usage).toContain('--remote --node');
+    expect(body.usage).toContain('--node <query...>');
     expect(nodeQueries).toEqual([]);
   });
 
-  it('--node 没带 --remote → 64 E_USAGE，零请求（本地拦截，连 hub 都不问）', async () => {
+  it('--node 带词（1.0 起不再要求 --remote）照常检索', async () => {
     const anon = await hubHome(true);
+    nodeRows = [node('Install CPU')];
     nodeQueries = [];
     const r = await pop(anon, ['search', 'cpu', '--node']);
-    expect(r.code).toBe(64);
-    expect(json(r.stdout).error.code).toBe('E_USAGE');
-    expect(nodeQueries).toEqual([]);
+    expect(r.code).toBe(0);
+    expect(nodeQueries.map((x) => new URLSearchParams(x).get('q'))).toEqual(['cpu']);
+    nodeSeq = 0; // node() 工厂按序号编 hash——归零，别污染后续用例的既定序号
   });
 
   it('命中：已登录配置家也走匿名请求；stdout 与另两种模式同一组键，节点行形状与顺序照 hub', async () => {
@@ -634,7 +635,7 @@ describe('practi search --remote --node：节点检索', () => {
     nodeRows = [node('安装 CPU'), node('清洁 CPU 风扇')];
     nodeQueries = [];
     nodeAuthed = [];
-    const r = await pop(home, ['search', '--remote', '--node', 'cpu']);
+    const r = await pop(home, ['search', '--node', 'cpu']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     expect(nodeQueries).toHaveLength(1);
     const q = new URLSearchParams(nodeQueries[0]!);
@@ -675,7 +676,7 @@ describe('practi search --remote --node：节点检索', () => {
       node('Install RAM', { description: 'memory install only' }), // 只含 install
     ];
     nodeQueries = [];
-    const r = await pop(home, ['search', '--remote', '--node', 'install', 'cpu']);
+    const r = await pop(home, ['search', '--node', 'install', 'cpu']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     expect(nodeQueries.map((s) => new URLSearchParams(s).get('q'))).toEqual(['install', 'cpu']);
     const parsed = json(r.stdout) as { node_results: { name: string }[]; total: number };
@@ -686,7 +687,7 @@ describe('practi search --remote --node：节点检索', () => {
   it('--limit 1：三行命中只出第一行，total 仍是命中数', async () => {
     const home = await hubHome(true);
     nodeRows = [node('CPU one'), node('CPU two'), node('CPU three')];
-    const r = await pop(home, ['search', '--remote', '--node', 'cpu', '--limit', '1']);
+    const r = await pop(home, ['search', '--node', 'cpu', '--limit', '1']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     const parsed = json(r.stdout) as { node_results: { name: string }[]; total: number };
     expect(parsed.node_results.map((x) => x.name)).toEqual(['CPU one']);
@@ -696,7 +697,7 @@ describe('practi search --remote --node：节点检索', () => {
   it('旧版 hub（scope=nodes 回 400 E_SCHEMA）→ 1 E_HUB_UNSUPPORTED，message 说明需要的 hub 版本', async () => {
     const home = await hubHome(true);
     nodeSupported = false;
-    const r = await pop(home, ['search', '--remote', '--node', 'cpu']);
+    const r = await pop(home, ['search', '--node', 'cpu']);
     nodeSupported = true;
     expect(r.code).toBe(1);
     const body = json(r.stdout).error;
@@ -707,7 +708,7 @@ describe('practi search --remote --node：节点检索', () => {
   it('零命中 → 0，node_results 是空数组、total 0，stderr 给换词建议', async () => {
     const home = await hubHome(true);
     nodeRows = [node('安装 CPU')];
-    const r = await pop(home, ['search', '--remote', '--node', 'nothing-matches-this']);
+    const r = await pop(home, ['search', '--node', 'nothing-matches-this']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     const parsed = json(r.stdout) as { node_results: unknown[]; total: number };
     expect(parsed.node_results).toEqual([]);
@@ -716,45 +717,15 @@ describe('practi search --remote --node：节点检索', () => {
     expect(r.stderr).toContain('try fewer or different words');
   });
 
-  it('文档面不受影响：search --remote（不带 --node）照常工作，且不向 /api/v1/pop/search 发请求', async () => {
+  it('文档面不受影响：search（不带 --node）照常工作，且不向 /api/v1/pop/search 发请求', async () => {
     const home = await hubHome(true);
     publicRows = [pub('alice', 'deploy-ssr', 'Deploy an SSR app')];
     searchQueries = [];
     nodeQueries = [];
-    const r = await pop(home, ['search', '--remote', 'deploy']);
+    const r = await pop(home, ['search', 'deploy']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     expect((json(r.stdout) as { results: unknown[] }).results).toHaveLength(1);
     expect(searchQueries).toHaveLength(1);
     expect(nodeQueries).toEqual([]);
-  });
-});
-
-describe('practi clone <name>：owner 由登录账号补全', () => {
-  it('已登录：按 <我>/<name> 取实例，链文件记下 owner', async () => {
-    const home = await hubHome();
-    myRows = [mine('empty-one', 'PRIVATE')];
-    const dir = path.join(tempDataDir(), 'empty-one');
-    const r = await pop(home, ['clone', 'empty-one', '--dir', dir]);
-    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    expect(json(r.stdout)).toMatchObject({ practice: `${ME}/empty-one`, path: dir, visibility: 'PRIVATE', branch: 'main', revisions: 0 });
-    expect(chainOf(dir)).toMatchObject({ name: 'empty-one', owner: ME, current: 'main' });
-  });
-
-  it('未登录 → 2（E_NOT_LOGGED_IN）；我名下没有这个名字 → 1（E_NOT_FOUND），hint 指全地址，且不留空文件夹', async () => {
-    const anon = await hubHome(true);
-    const noLogin = await pop(anon, ['clone', 'empty-one', '--dir', path.join(tempDataDir(), 'a')]);
-    expect(noLogin.code).toBe(2);
-    expect(json(noLogin.stdout).error.code).toBe('E_NOT_LOGGED_IN');
-    expect(json(noLogin.stdout).error.message).toMatch(/takes one of your own practices — run `practi login` first, or give the full <owner>\/<name>/);
-
-    const home = await hubHome();
-    myRows = [];
-    const parent = tempDataDir();
-    const missing = await pop(home, ['clone', 'no-such-one', '--dir', path.join(parent, 'b')]);
-    expect(missing.code).toBe(1);
-    const err = json(missing.stdout).error;
-    expect(err.code).toBe('E_NOT_FOUND');
-    expect(err.hint).toMatch(/looked under your account \(tester\/no-such-one\); another owner's practice needs `practi clone <owner>\/<name>`/);
-    expect(fs.existsSync(path.join(parent, 'b'))).toBe(false);
   });
 });

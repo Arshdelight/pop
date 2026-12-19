@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parseDocument } from '@arshdelight/pop-sdk';
-import { freePort, init, json, pop, runIn, tempDataDir, chainOf, workingFile, writeDoc, useHubUrl, restoreHubUrl } from './helpers.js';
+import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl } from './helpers.js';
 
 /**
  * 直读面（2026-11-27）：带 `<owner>/<name>[@branch]` 地址直接操作 hub——
@@ -21,6 +21,15 @@ const DOC3 = { type: 'action', name: 'Tampered impostor', content: 'Not what the
 /** 在实例上、但不在支的可见列表里的版本（完整哈希直取路径用） */
 const DOC_UNLISTED = { type: 'action', name: 'Unlisted revision', content: 'On the instance, not in the visible list.' };
 
+/** 选择节点（POP 3.0.0 §7）与它的两个分支——--choose 的远程用例 */
+const CHOICE_ROOT = {
+  type: 'practice', name: 'Hot drink', description: 'tea or espresso, reader decides', op: 'choice',
+  children: [
+    { type: 'action', name: 'Brew tea', content: 'Steep loose leaves for four minutes.', inputs: [{ name: 'tea leaves' }], outputs: [{ name: 'cup of tea' }] },
+    { type: 'action', name: 'Pull espresso', content: 'Pull a double shot from the machine.', inputs: [{ name: 'espresso beans' }], outputs: [{ name: 'espresso' }] },
+  ],
+};
+
 interface Revision {
   seq: number;
   root_hash: string;
@@ -35,10 +44,14 @@ let baseUrl: string;
 let docs: Map<string, unknown>;
 let chain: Revision[];
 let patchBodies: Record<string, unknown>[];
+/** PATCH 的请求路径（与 patchBodies 同序）——裸 <名> 补全 owner 的断言用 */
+let patchPaths: string[];
 /** 非空时修订端点返回这份冒名文档（验根失败路径） */
 let tamperDoc: unknown;
 /** 置真时实例视图回 403 E_SCOPE（统一错误出口的 scope hint 路径） */
 let scopeReject = false;
+/** 非空时 PATCH 实例回这份应答（真 hub 带 changes；缺省 { ok: true }） */
+let patchReply: Record<string, unknown> | null;
 
 const OWNER = 'tester';
 const NAME = 'direct-p';
@@ -62,12 +75,17 @@ beforeAll(async () => {
     [r1, DOC1],
     [r2, DOC2],
     [parseDocument(DOC_UNLISTED).rootHash, DOC_UNLISTED],
+    [parseDocument(CHOICE_ROOT).rootHash, CHOICE_ROOT],
+    [parseDocument(CHOICE_ROOT.children[0]!).rootHash, CHOICE_ROOT.children[0]],
+    [parseDocument(CHOICE_ROOT.children[1]!).rootHash, CHOICE_ROOT.children[1]],
   ]);
   chain = [
     { seq: 2, root_hash: r2, parent_hash: r1, message: 'second revision', created_at: '2026-11-26T10:00:00.000Z', status: 'PRIVATE' },
     { seq: 1, root_hash: r1, parent_hash: null, message: 'first revision', created_at: '2026-11-25T09:00:00.000Z', status: 'PRIVATE' },
   ];
   patchBodies = [];
+  patchPaths = [];
+  patchReply = null;
   tamperDoc = null;
   scopeReject = false;
   server = http.createServer(async (req, res) => {
@@ -86,7 +104,7 @@ beforeAll(async () => {
     const revMatch = /^\/api\/v1\/instances\/([^/]+)\/([^/]+)\/revisions\/([^/]+)$/.exec(p);
     if (revMatch && req.method === 'GET') {
       const [, owner, name, hash] = revMatch;
-      if (owner !== OWNER || name !== NAME) {
+      if ((owner !== OWNER && owner !== 'ghost-alias') || name !== NAME) {
         respond(res, 404, { error: 'Instance not found', code: 'E_INSTANCE_NOT_FOUND' });
         return;
       }
@@ -103,17 +121,27 @@ beforeAll(async () => {
       }
       return;
     }
+    const popMatch = /^\/api\/v1\/pop\/([^/]+)$/.exec(p);
+    if (popMatch && req.method === 'GET') {
+      const ref = decodeURIComponent(popMatch[1]!);
+      const doc = docs.get(ref);
+      if (doc !== undefined) respond(res, 200, { root_hash: ref, document: doc, status: 'PRIVATE' });
+      else respond(res, 404, { code: 'E_NOT_FOUND', message: 'Document not found or not readable' });
+      return;
+    }
     const instMatch = /^\/api\/v1\/instances\/([^/]+)\/([^/]+)$/.exec(p);
     if (instMatch) {
       const [, owner, name] = instMatch;
-      if (owner !== OWNER || name !== NAME) {
+      // ghost-alias：改署名用例里「别名名下的旧坐标」
+      if ((owner !== OWNER && owner !== 'ghost-alias') || name !== NAME) {
         respond(res, 404, { error: 'Instance not found', code: 'E_INSTANCE_NOT_FOUND' });
         return;
       }
       if (req.method === 'PATCH') {
         const body = JSON.parse(await readBody(req)) as Record<string, unknown>;
         patchBodies.push(body);
-        respond(res, 200, { ok: true });
+        patchPaths.push(p);
+        respond(res, 200, patchReply ?? { ok: true });
         return;
       }
       if (req.method === 'GET') {
@@ -132,7 +160,7 @@ beforeAll(async () => {
           description: 'Served straight from the mock hub',
           visibility: 'PRIVATE',
           refines: null,
-          owner: { account: OWNER },
+          owner: { account: owner },
           branches: [{ name: 'main', head_hash: chain[0]?.root_hash ?? null, is_default: true }],
           branch: 'main',
           branch_head_hash: chain[0]?.root_hash ?? null,
@@ -177,31 +205,28 @@ const r1 = parseDocument(DOC1).rootHash;
 const r2 = parseDocument(DOC2).rootHash;
 
 describe('show 直读 hub', () => {
-  it('默认输出与「clone 后本地 show」的视图相同（远程多并一个 source 键）', async () => {
-    const cloned = await hubHome();
-    const parent = tempDataDir();
-    const c = await runIn(parent, cloned, ['clone', `${OWNER}/${NAME}`]);
-    expect(c.code, `stdout=${c.stdout} stderr=${c.stderr}`).toBe(0);
-    const repo = path.join(parent, NAME);
-    expect(chainOf(repo).commits).toHaveLength(2);
-    const local = await runIn(repo, cloned, ['show', r2]);
-    expect(local.code, `stderr=${local.stderr}`).toBe(0);
+  it('地址：默认渲染支头的 StandardView（mock hub 没给 source → null）', async () => {
+    const home = await hubHome();
+    const out = await pop(home, ['show', `${OWNER}/${NAME}`]);
+    expect(out.code, `stderr=${out.stderr}`).toBe(0);
+    const view = json(out.stdout) as { hash: string; name: string; source: string | null };
+    expect(view.hash).toBe(r2);
+    expect(view.name).toBe('Direct read second');
+    expect(view.source).toBeNull();
 
-    const fresh = await hubHome();
-    const remote = await pop(fresh, ['show', `${OWNER}/${NAME}`]);
-    expect(remote.code, `stderr=${remote.stderr}`).toBe(0);
-    // 远程视图 = 本地视图 + 出处键（mock hub 没给 source → null）
-    expect(json(remote.stdout)).toEqual({ ...json(local.stdout), source: null });
-    expect((json(remote.stdout) as { name: string }).name).toBe('Direct read second');
+    // 裸 <name>（＝我的实例，owner 补当前账号名）：同一视图
+    const bare = await pop(home, ['show', NAME]);
+    expect(bare.code, `stderr=${bare.stderr}`).toBe(0);
+    expect(json(bare.stdout)).toEqual(json(out.stdout));
   });
 
-  it('--doc 输出等于 hub 返回的文档；支头时 stderr 提示 --base，stdout 保持纯 JSON', async () => {
+  it('--doc 输出等于 hub 返回的文档；支头时 stderr 指路 pull，stdout 保持纯 JSON', async () => {
     const home = await hubHome();
     const out = await pop(home, ['show', `${OWNER}/${NAME}`, '--doc']);
     expect(out.code).toBe(0);
     expect(JSON.parse(out.stdout)).toEqual(DOC2);
     expect(out.stderr).toMatch(/v2, the branch head/);
-    expect(out.stderr).toMatch(/--base v2/);
+    expect(out.stderr).toMatch(new RegExp(`to build on it, practi pull ${OWNER}/${NAME}@main`));
   });
 
   it('hub 回来的文档验根不符 → 退出 1，统一错误出口（stdout JSON）', async () => {
@@ -252,6 +277,53 @@ describe('show 直读 hub', () => {
     expect(body.error.code).toBe('E_INSTANCE_NOT_FOUND');
     expect(body.error.status).toBe(404);
     expect(body.error.message).toMatch(/HTTP 404/);
+  });
+
+  it('完整哈希：GET /api/v1/pop/<hash> 直读，同一 StandardView；--doc 给文档形态', async () => {
+    const home = await hubHome();
+    const out = await pop(home, ['show', r1]);
+    expect(out.code, `stderr=${out.stderr}`).toBe(0);
+    const view = json(out.stdout) as { hash: string; name: string };
+    expect(view.hash).toBe(r1);
+    expect(view.name).toBe('Direct read first');
+
+    const doc = await pop(home, ['show', r1, '--doc']);
+    expect(doc.code).toBe(0);
+    expect(JSON.parse(doc.stdout)).toEqual(DOC1);
+    expect(doc.stderr).not.toMatch(/branch head/); // 哈希源不知道它是不是某支的头
+  });
+
+  it('--rev 与哈希同给 → 用法错 64（哈希源已钉死那一版）', async () => {
+    const home = await hubHome();
+    const r = await pop(home, ['show', r1, '--rev', 'v1']);
+    expect(r.code).toBe(64);
+    expect(json(r.stdout).error.code).toBe('E_USAGE');
+  });
+
+  it('--choose（POP 3.0.0）：沿所选分支推导两张表；没选完 choicesNeeded、stderr 提醒', async () => {
+    const home = await hubHome();
+    const root = parseDocument(CHOICE_ROOT).rootHash;
+    const b1 = parseDocument(CHOICE_ROOT.children[0]!).rootHash;
+    const b2 = parseDocument(CHOICE_ROOT.children[1]!).rootHash;
+
+    const undecided = await pop(home, ['show', `${OWNER}/${NAME}`, '--rev', root]);
+    expect(undecided.code, `stderr=${undecided.stderr}`).toBe(0);
+    const view = json(undecided.stdout) as { choicesNeeded: unknown[]; externalInputs?: unknown };
+    expect('externalInputs' in view).toBe(false);
+    expect(view.choicesNeeded).toHaveLength(1);
+    expect(undecided.stderr).toContain('1 choice(s) still undecided');
+
+    const tea = await pop(home, ['show', `${OWNER}/${NAME}`, '--rev', root, '--choose', `${root.slice(7, 15)}:${b1.slice(7, 15)}`]);
+    expect(tea.code, `stderr=${tea.stderr}`).toBe(0);
+    const teaView = json(tea.stdout) as { externalInputs: { name: string }[]; finalOutputs: { name: string }[]; choicesNeeded?: unknown };
+    expect(teaView.choicesNeeded).toBeUndefined();
+    expect(teaView.externalInputs.map((d) => d.name)).toEqual(['tea leaves']);
+    expect(teaView.finalOutputs.map((d) => d.name)).toEqual(['cup of tea']);
+
+    const esp = await pop(home, ['show', `${OWNER}/${NAME}`, '--rev', root, '--choose', `${root.slice(7, 15)}:${b2.slice(7, 15)}`]);
+    expect(esp.code).toBe(0);
+    const espView = json(esp.stdout) as { externalInputs: { name: string }[] };
+    expect(espView.externalInputs.map((d) => d.name)).toEqual(['espresso beans']);
   });
 });
 
@@ -324,9 +396,13 @@ describe('log 直读 hub', () => {
     }
   });
 
-  it('位置参数不带 / → 用法错（64，stdout 的 E_USAGE 带 usage）', async () => {
+  it('裸 <name>（＝我的实例）与地址同一历史；不带参数 → 用法错 64（helper 带着默认 --data-dir，裸跑面见 basics）', async () => {
     const home = await hubHome();
-    const bad = await pop(home, ['log', 'nope']);
+    const bare = await pop(home, ['log', NAME]);
+    expect(bare.code, `stderr=${bare.stderr}`).toBe(0);
+    expect((json(bare.stdout) as { practice: string }).practice).toBe(`${OWNER}/${NAME}`);
+
+    const bad = await pop(home, ['log']);
     expect(bad.code).toBe(64);
     const body = json(bad.stdout);
     expect(body.error.code).toBe('E_USAGE');
@@ -367,11 +443,11 @@ describe('set：PATCH 实例元数据', () => {
     const body = json(none.stdout).error;
     expect(body.code).toBe('E_USAGE');
     expect(body.message).toMatch(/nothing to set/);
-    expect(body.usage).toMatch(/practi set <owner>\/<name>/);
+    expect(body.usage).toMatch(/practi set <ref>/);
     expect(patchBodies).toHaveLength(0);
   });
 
-  it('hub 404 → 统一错误出口（stdout JSON，退出 1）；裸 <name> 不是地址 → 用法错 64', async () => {
+  it('hub 404 → 统一错误出口（stdout JSON，退出 1）；地址不是 hub 实例 → 用法错 64', async () => {
     const home = await hubHome();
     const nf = await pop(home, ['set', `${OWNER}/missing-p`, '--name', 'x']);
     expect(nf.code).toBe(1);
@@ -379,10 +455,67 @@ describe('set：PATCH 实例元数据', () => {
     expect(nfBody.error.status).toBe(404);
     expect(nfBody.error.message).toMatch(/HTTP 404/);
 
-    const bare = await pop(home, ['set', NAME, '--name', 'x']);
-    expect(bare.code).toBe(64);
-    expect(json(bare.stdout).error.code).toBe('E_USAGE');
-    expect(json(bare.stdout).error.message).toMatch(/<owner>\/<name>/);
+    const bad = await pop(home, ['set', 'p/q/r', '--name', 'x']);
+    expect(bad.code).toBe(64);
+    expect(json(bad.stdout).error.code).toBe('E_USAGE');
+    expect(json(bad.stdout).error.message).toMatch(/<ref>/);
+  });
+
+  it('裸 <name>＝我自己的实例：PATCH 路径的 owner 是登录账号（/api/auth/me 补全）', async () => {
+    const home = await hubHome();
+    patchBodies = [];
+    patchPaths = [];
+    const out = await pop(home, ['set', NAME, '--name', 'x']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(json(out.stdout)).toEqual({ ok: true });
+    expect(patchPaths).toEqual([`/api/v1/instances/${OWNER}/${NAME}`]);
+    expect(patchBodies).toEqual([{ name: 'x' }]);
+  });
+
+  it('改名成功后，本机记着旧地址的工作稿跟着搬（stderr 逐个提示）；别的稿不动', async () => {
+    const home = await hubHome();
+    patchReply = { ok: true, changes: { name: { from: NAME, to: 'renamed-p' } } };
+    const metaOf = (draft: string) =>
+      JSON.parse(fs.readFileSync(path.join(home, 'drafts', `${draft}.meta.json`), 'utf8')) as {
+        source: { owner: string; name: string } | null;
+        last_push: { owner: string; name: string } | null;
+      };
+    expect((await pop(home, ['pull', `${OWNER}/${NAME}`])).code).toBe(0);
+    expect((await pop(home, ['pull', `${OWNER}/${NAME}`, 'copy'])).code).toBe(0);
+    expect((await pop(home, ['new', 'unrelated'])).code).toBe(0);
+    expect(metaOf(NAME).source).toMatchObject({ owner: OWNER, name: NAME });
+
+    const renamed = await pop(home, ['set', `${OWNER}/${NAME}`, '--name', 'renamed-p']);
+    expect(renamed.code, `stderr=${renamed.stderr}`).toBe(0);
+    expect(json(renamed.stdout)).toEqual(patchReply);
+    expect(renamed.stderr).toContain(`draft "${NAME}" now records ${OWNER}/renamed-p — practi push ${NAME} lands there`);
+    expect(renamed.stderr).toContain(`draft "copy" now records ${OWNER}/renamed-p — practi push copy lands there`);
+    expect(renamed.stderr).not.toContain('unrelated');
+    expect(metaOf(NAME).source).toMatchObject({ owner: OWNER, name: 'renamed-p', branch: 'main' });
+    expect(metaOf('copy').source).toMatchObject({ owner: OWNER, name: 'renamed-p' });
+    expect(metaOf('unrelated').source).toBeNull();
+  });
+
+  it('改署名：新地址取 hub 应答的 changes.alias.to（回主名时是账号名）；地址没变就不动稿子', async () => {
+    const home = await hubHome();
+    const metaOf = (draft: string) =>
+      JSON.parse(fs.readFileSync(path.join(home, 'drafts', `${draft}.meta.json`), 'utf8')) as { source: { owner: string; name: string } | null };
+    // 稿子记的是别名名下的旧坐标
+    expect((await pop(home, ['pull', `ghost-alias/${NAME}`, 'signed'])).code).toBe(0);
+    expect(metaOf('signed').source).toMatchObject({ owner: 'ghost-alias', name: NAME });
+
+    patchReply = { ok: true, changes: { alias: { from: 'ghost-alias', to: OWNER } } };
+    const back = await pop(home, ['set', `ghost-alias/${NAME}`, '--alias', '']);
+    expect(back.code, `stderr=${back.stderr}`).toBe(0);
+    expect(back.stderr).toContain(`draft "signed" now records ${OWNER}/${NAME} — practi push signed lands there`);
+    expect(metaOf('signed').source).toMatchObject({ owner: OWNER, name: NAME });
+
+    // 改描述不动地址：没有提示、稿子不变
+    patchReply = { ok: true };
+    const desc = await pop(home, ['set', `${OWNER}/${NAME}`, '--description', 'x']);
+    expect(desc.code).toBe(0);
+    expect(desc.stderr).not.toContain('now records');
+    expect(metaOf('signed').source).toMatchObject({ owner: OWNER, name: NAME });
   });
 });
 
@@ -408,15 +541,5 @@ describe('配置面', () => {
     const cr = await pop(bare, ['config']);
     expect(cr.code).toBe(64);
     expect(json(cr.stdout).error.message).toMatch(/`practi config` was retired/);
-  });
-
-  it('clone 后工作文件在（直读不依赖本地文件夹的对照面）', async () => {
-    const home = await hubHome();
-    const parent = tempDataDir();
-    const c = await runIn(parent, home, ['clone', `${OWNER}/${NAME}`]);
-    expect(c.code).toBe(0);
-    const repo = path.join(parent, NAME);
-    expect(fs.existsSync(workingFile(repo))).toBe(true);
-    expect((JSON.parse(fs.readFileSync(workingFile(repo), 'utf8')) as { name: string }).name).toBe(DOC2.name);
   });
 });

@@ -1,8 +1,7 @@
 import { runLogin, runLogout, runMe } from '../../cmd/login.js';
-import { runApi } from '../../cmd/api.js';
 import { runAccountAvatar, runAccountList, runAccountRename, runAccountSet, runAccountUse } from '../../cmd/account.js';
 import { runAlias, type AliasAction } from '../../cmd/alias.js';
-import { runRemote } from '../../cmd/remote.js';
+import { runOrg } from '../../cmd/org.js';
 import { str, type CommandArgs, type CommandSpec } from '../command.js';
 import { CliError, EXIT } from '../errors.js';
 
@@ -21,7 +20,32 @@ function aliasRun(action: AliasAction) {
     });
 }
 
-/** 账号与配置：登录态、账号信息、hub 地址。条目内容照抄原 index.ts 的 USAGE 与各 case 的 help 行 */
+/** org 的选项袋：各子命令共用（分发器对整组并集解析） */
+const ORG_OPTIONS = {
+  bio: { type: 'string' as const },
+  permissions: { type: 'string' as const },
+  role: { type: 'string' as const },
+  yes: { type: 'boolean' as const },
+  remove: { type: 'boolean' as const },
+} as const;
+
+/** org 子命令共用：values → runOrg */
+function orgRun(action: Parameters<typeof runOrg>[0]['action']) {
+  return (args: CommandArgs) =>
+    runOrg({
+      dataDir: str(args.values['data-dir']),
+      action,
+      positional: args.positionals,
+      bio: args.values.bio as string | undefined,
+      permissions: args.values.permissions as string | undefined,
+      role: args.values.role as string | undefined,
+      yes: args.values.yes === true,
+      avatarRemove: args.values.remove === true,
+    });
+}
+
+/** 账号：登录态、账号信息、别名署名与组织。`remote` 已并入退役指路表（1.0 第 2 步）；
+ *  `api` 在 tools 组。条目内容照抄原 index.ts 的 USAGE 与各 case 的 help 行 */
 export const accountCommands: CommandSpec[] = [
   {
     name: 'login',
@@ -60,42 +84,6 @@ export const accountCommands: CommandSpec[] = [
     usage: ['me'],
     summary: 'show version, config home, hub and the signed-in identity (JSON)',
     run: (args) => runMe({ dataDir: str(args.values['data-dir']) }),
-  },
-  {
-    name: 'api',
-    usage: ['api [GET|POST|PUT|PATCH|DELETE|HEAD] <path> [-f key=value] [-H name:value] [--input <file|->]'],
-    summary: 'call any hub endpoint; the response body is printed as received',
-    notes: [
-      '<path> starts with "/" — full URLs are rejected (the token only ever goes to the hub).',
-      '-f becomes the query string for GET/HEAD and a JSON body otherwise; values that look like numbers, booleans, null or JSON are parsed — quote a value to force a string (-f phone="13800000000").',
-      '--input sends a file or stdin as the raw body (binary uploads); the default content-type is application/json.',
-      'not logged in exits 2; a 403 from the hub exits 3.',
-    ],
-    options: {
-      field: { type: 'string' as const, short: 'f', multiple: true },
-      header: { type: 'string' as const, short: 'H', multiple: true },
-      input: { type: 'string' as const },
-    },
-    optionNotes: {
-      field: 'key=value, repeatable; query string for GET/HEAD, JSON body otherwise',
-      header: '"name:value", repeatable; authorization and host cannot be overridden',
-      input: 'send a file or stdin ("-") as the raw body',
-    },
-    run: (args) =>
-      runApi({
-        dataDir: str(args.values['data-dir']),
-        positional: args.positionals,
-        field: args.values.field as string[] | undefined,
-        header: args.values.header as string[] | undefined,
-        input: args.values.input as string | undefined,
-      }),
-  },
-  {
-    name: 'remote',
-    usage: ['remote'],
-    summary: 'retired stub — practi connects to practihub only; prints where it points',
-    notes: ['`remote set`/`remove` no longer configure anything; local testing uses PRACTI_HUB_URL.'],
-    run: () => runRemote(),
   },
   {
     name: 'account',
@@ -254,6 +242,181 @@ export const accountCommands: CommandSpec[] = [
         ],
         positionals: { min: 1, max: 1 },
         run: aliasRun('use'),
+      },
+    ],
+  },
+  {
+    name: 'org',
+    usage: ['org <subcommand>'],
+    summary: 'organizations: membership, invites and their practices',
+    notes: [
+      'members are owner / admin / member; invites are accepted by the invitee',
+      '(`org invitations` → `org accept <id>`). Only transfer and dissolution',
+      'are web-only: those two subcommands answer E_WEB_ONLY with the',
+      "organization's page (<hub>/o/<org>?tab=settings); an API token cannot do",
+      'them. Rename and settings (profile, publish permissions) work from the CLI —',
+      'PATCH /api/v1/orgs/<org> with the org:manage scope',
+    ],
+    // 位置参数只写上限（2026-12-17 发版前审查）：给少了由各命令自己报更具体的原因；给多了原先被
+    // 分发器静默吞掉——`org invite <org> <account> admin` 会按默认角色发出邀请并退出 0
+    subcommands: [
+      {
+        name: 'ls',
+        usage: ['org ls'],
+        summary: 'the organizations you belong to, with your role in each',
+        options: ORG_OPTIONS,
+        positionals: { max: 0 },
+        run: orgRun('ls'),
+      },
+      {
+        name: 'show',
+        usage: ['org show <org>'],
+        summary: 'an organization: profile, your role, pending transfer flags',
+        options: ORG_OPTIONS,
+        positionals: { max: 1 },
+        run: orgRun('show'),
+      },
+      {
+        name: 'create',
+        usage: ['org create <name> [--bio <text>]'],
+        summary: 'create an organization (you become its owner)',
+        options: ORG_OPTIONS,
+        positionals: { max: 1 },
+        optionNotes: { bio: 'a short description shown on the organization page' },
+        run: orgRun('create'),
+      },
+      {
+        name: 'instances',
+        usage: ['org instances <org>'],
+        summary: 'the practices the organization owns',
+        options: ORG_OPTIONS,
+        positionals: { max: 1 },
+        run: orgRun('instances'),
+      },
+      {
+        name: 'members',
+        usage: ['org members <org>'],
+        summary: 'the member roster with roles',
+        options: ORG_OPTIONS,
+        positionals: { max: 1 },
+        run: orgRun('members'),
+      },
+      {
+        name: 'invite',
+        usage: ['org invite <org> <account> [--role member|admin]'],
+        summary: 'invite an account (default role: member) — the invitee accepts it themselves',
+        options: ORG_OPTIONS,
+        positionals: { max: 2 },
+        optionNotes: { role: 'member or admin (default: member)' },
+        run: orgRun('invite'),
+      },
+      {
+        name: 'withdraw',
+        usage: ['org withdraw <org> <id> --yes'],
+        summary: 'withdraw a pending invitation',
+        options: ORG_OPTIONS,
+        positionals: { max: 2 },
+        run: orgRun('withdraw'),
+      },
+      {
+        name: 'role',
+        usage: ['org role <org> <account> <member|admin>'],
+        summary: "change a member's role",
+        options: ORG_OPTIONS,
+        positionals: { max: 3 },
+        run: orgRun('role'),
+      },
+      {
+        name: 'remove',
+        usage: ['org remove <org> <account> --yes'],
+        summary: 'remove a member (content they created there stays)',
+        options: ORG_OPTIONS,
+        positionals: { max: 2 },
+        run: orgRun('remove'),
+      },
+      {
+        name: 'leave',
+        usage: ['org leave <org> --yes'],
+        summary: 'leave the organization (the owner cannot)',
+        options: ORG_OPTIONS,
+        positionals: { max: 1 },
+        run: orgRun('leave'),
+      },
+      {
+        name: 'invitations',
+        usage: ['org invitations [<org>]'],
+        summary: 'without <org>: invitations addressed to you; with <org>: the ones it sent (owners/admins)',
+        options: ORG_OPTIONS,
+        run: orgRun('invitations'),
+      },
+      {
+        name: 'accept',
+        usage: ['org accept <id>'],
+        summary: 'accept an invitation addressed to you',
+        options: ORG_OPTIONS,
+        positionals: { max: 1 },
+        run: orgRun('accept'),
+      },
+      {
+        name: 'reject',
+        usage: ['org reject <id>'],
+        summary: 'decline an invitation addressed to you',
+        options: ORG_OPTIONS,
+        positionals: { max: 1 },
+        run: orgRun('reject'),
+      },
+      {
+        name: 'transfer',
+        usage: ['org transfer <org>'],
+        summary: 'WEB-ONLY — transfer the ownership (the command just points at the web page)',
+        options: ORG_OPTIONS,
+        positionals: { max: 1 },
+        run: orgRun('transfer'),
+      },
+      {
+        name: 'dissolve',
+        usage: ['org dissolve <org>'],
+        summary: 'WEB-ONLY — dissolve the organization',
+        options: ORG_OPTIONS,
+        positionals: { max: 1 },
+        run: orgRun('dissolve'),
+      },
+      {
+        name: 'rename',
+        usage: ['org rename <org> <new-name>'],
+        summary: 'rename the organization — the old /o/<name> address 307-redirects to the new one',
+        options: ORG_OPTIONS,
+        positionals: { max: 2 },
+        run: orgRun('rename'),
+      },
+      {
+        name: 'set',
+        usage: ['org set <org> [--bio <text>] [--permissions public,anonymous|none]'],
+        summary: 'edit the profile / publish permissions (at least one of --bio / --permissions)',
+        options: ORG_OPTIONS,
+        positionals: { max: 1 },
+        optionNotes: {
+          bio: 'a short description shown on the organization page (up to 200 characters; "" clears it)',
+          permissions:
+            'what the organization may publish: a comma list of public (real-name), anonymous — or none for private content only; the whole set is replaced (owner only)',
+        },
+        run: orgRun('set'),
+      },
+      {
+        name: 'avatar',
+        usage: ['org avatar <org> <file>', 'org avatar <org> --remove'],
+        summary:
+          'upload the organization\'s own profile picture (png, jpeg, webp or gif, up to 5 MB) — or --remove to drop it',
+        notes: [
+          'needs an organization owner or admin (org:manage); the hub crops it to a',
+          'square and reviews it; removing an unset avatar succeeds (idempotent)',
+        ],
+        options: ORG_OPTIONS,
+        optionNotes: {
+          remove: 'drop the organization\'s avatar; a file and --remove are mutually exclusive',
+        },
+        positionals: { min: 1, max: 2 },
+        run: orgRun('avatar'),
       },
     ],
   },

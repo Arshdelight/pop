@@ -98,4 +98,4 @@ Five complete practices live in the skill's `examples/` directory (written in Ch
 | `daily-folder-backup.json` | computing | `seq` + `choice`, code blocks | one product wired forward through three steps; a dry run before the real command; a restore test; only what the reader has to get is declared — what they are presumed to have is simply used in `content` |
 | `patch-a-nail-hole.json` | home repair | `seq` + `loop` (until) | every tool and material declared on the step that uses it — the root's *what you need* is entirely derived, and reads as a list of things to buy |
 
-To read one in the reader: `practi new <name> --base <skill-dir>/examples/<file>.json`, then `practi web`.
+To see one the way a reader will: `practi new <draft> --from <this-skill-dir>/examples/<file>.json`, then `practi lint <draft>` — it prints the derived *what you need / what you get* lists next to any hints.

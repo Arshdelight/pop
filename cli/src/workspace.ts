@@ -2,14 +2,8 @@ import path from 'node:path';
 import type { Workspace } from '@arshdelight/pop-sdk';
 
 /**
- * 实例池工具：文件夹模型下节点池在 <实例>/.practi/（practice.yaml+nodes/+blobs/），
- * 打开一律走 practice.ts 的 openPool(repo)——本文件只留子树文件集这一个通用件。
- */
-
-/**
- * 本次操作子树的节点文件集（nodes/<hex>.md，与 sdk validateWorkspace 的 issue.file 同形态）。
- * commit/new 的门禁只统计本次子树的校验问题——池里其它文档的历史问题
- * （如 v1.1.0 前写的外链 media 引用、缺字节旧附件）不连坐本次提交。
+ * 预检的子树文件集（与 SDK validateWorkspace 的 issue.file 同形态的键）——预检只看根子树内的
+ * 校验问题，不连坐取回来的引用文档里别的历史问题（1.0 起本地没有节点池，文件集只作筛选用）。
  */
 export function subtreeFiles(ws: Workspace, root: string): Set<string> {
   const out = new Set<string>();
@@ -26,8 +20,6 @@ export function subtreeFiles(ws: Workspace, root: string): Set<string> {
   walk(root);
   return out;
 }
-
-export const PRACTI_DIRNAME = '.practi';
 export function poolPathFor(dir: string): string {
   return path.join(dir, '.practi');
 }

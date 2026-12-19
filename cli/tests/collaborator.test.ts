@@ -60,6 +60,10 @@ beforeAll(async () => {
       respond(res, 401, { error: 'unauthorized' });
       return;
     }
+    if (p === '/api/auth/me') {
+      respond(res, 200, { username: ME });
+      return;
+    }
     const listMatch = /^\/api\/v1\/instances\/([^/]+)\/([^/]+)\/collaborators$/.exec(p);
     if (listMatch && req.method === 'GET') {
       respond(res, 200, [
@@ -227,8 +231,8 @@ describe('collaborator 命令组', () => {
     const home = await hubHome();
     const before = mock.requests.length;
     for (const [args, message, usage] of [
-      [['collaborator', 'invite', 'alice/deploy', 'bob', 'editor'], 'expected at most 2 positional arguments, got 3', 'practi collaborator invite <owner>/<name> <account> [--role viewer|editor]'],
-      [['collaborator', 'role', 'alice/deploy', 'bob', 'editor', 'x'], 'expected at most 3 positional arguments, got 4', 'practi collaborator role <owner>/<name> <account> <viewer|editor>'],
+      [['collaborator', 'invite', 'alice/deploy', 'bob', 'editor'], 'expected at most 2 positional arguments, got 3', 'practi collaborator invite <ref> <account> [--role viewer|editor]'],
+      [['collaborator', 'role', 'alice/deploy', 'bob', 'editor', 'x'], 'expected at most 3 positional arguments, got 4', 'practi collaborator role <ref> <account> <viewer|editor>'],
       [['collaborator', 'invitations', 'x'], 'expected exactly 0 positional arguments, got 1', 'practi collaborator invitations'],
     ] as const) {
       const r = await pop(home, [...args]);
@@ -242,11 +246,12 @@ describe('collaborator 命令组', () => {
     expect(mock.invites).toEqual([]); // 原先第三段被忽略，会按默认 viewer 把邀请发出去
   });
 
-  it('本地预检：地址不是两段 <owner>/<name> → 64；账号名不合规 → 64；都零请求', async () => {
+  it('本地预检：地址不是实名两段（三段、@branch）→ 64；账号名不合规 → 64；都零请求', async () => {
     const home = await hubHome();
     for (const args of [
-      ['collaborator', 'list', 'deploy'],
+      ['collaborator', 'list', 'p/q/r'],
       ['collaborator', 'list', 'anonymous/x/1'],
+      ['collaborator', 'list', 'alice/deploy@dev'],
       ['collaborator', 'invite', 'alice/deploy', 'not an account!'],
       ['collaborator', 'invite', 'alice/deploy', 'bob', '--role', 'owner'],
     ]) {
@@ -255,5 +260,28 @@ describe('collaborator 命令组', () => {
       expect(json(r.stdout).error.code).toBe('E_USAGE');
     }
     expect(mock.requests).toEqual([]);
+  });
+
+  it('裸 <name>＝我自己的实例：四个子命令的路径 owner 都是登录账号（/api/auth/me 补全）', async () => {
+    const home = await hubHome();
+    // 每条命令先打 /api/auth/me（补全 owner）再发实例请求——过滤掉 me 只看业务请求
+    const hubRequests = () => mock.requests.filter((q) => q.path !== '/api/auth/me');
+    const listed = await pop(home, ['collaborator', 'list', 'deploy']);
+    expect(listed.code, `stdout=${listed.stdout} stderr=${listed.stderr}`).toBe(0);
+    expect(hubRequests()[0]).toMatchObject({ method: 'GET', path: `/api/v1/instances/${ME}/deploy/collaborators` });
+
+    const invited = await pop(home, ['collaborator', 'invite', 'deploy', 'bob']);
+    expect(invited.code).toBe(0);
+    expect(mock.invites.at(-1)).toEqual({ account: 'bob', role: 'viewer' });
+    expect(hubRequests().at(-1)).toMatchObject({ method: 'POST', path: `/api/v1/instances/${ME}/deploy/collaborators` });
+
+    const role = await pop(home, ['collaborator', 'role', 'deploy', 'bob', 'editor']);
+    expect(role.code).toBe(0);
+    expect(hubRequests().at(-1)).toMatchObject({ method: 'PATCH', path: `/api/v1/instances/${ME}/deploy/collaborators/bob` });
+
+    const removed = await pop(home, ['collaborator', 'remove', 'deploy', 'bob', '--yes']);
+    expect(removed.code).toBe(0);
+    expect(json(removed.stdout)).toEqual({ account: 'bob', removed: true });
+    expect(hubRequests().at(-1)).toMatchObject({ method: 'DELETE', path: `/api/v1/instances/${ME}/deploy/collaborators/bob` });
   });
 });

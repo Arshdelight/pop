@@ -1,21 +1,29 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { storeBlob } from '@arshdelight/pop-sdk';
-import { resolveRepo } from '../practice.js';
+import { buildPlannedNode, plan, storeBlob, type Planned, type Workspace } from '@arshdelight/pop-sdk';
 import { fetchUrl } from '../net.js';
 import { defaultDataDir } from '../state.js';
 import { printJson, hint } from '../cli/output.js';
 import { CliError, EXIT, UsageError } from '../cli/errors.js';
-import { hubUrl } from '../cli/hub.js';
-import { uploadBlob } from '../client.js';
-import { parseCloneRef } from './clone.js';
+import { normalizeHashRef } from '../client.js';
+import {
+  collectChildRefs,
+  draftExists,
+  draftFile,
+  loadDraftMeta,
+  newDraftMeta,
+  saveDraftDocument,
+  saveDraftMeta,
+  validateDraftName,
+} from '../drafts.js';
 
 export interface BlobOpts {
-  dir?: string;
   positional: string[];
+  /** --name <n>：附件名（缺省＝文件基名） */
   name?: string;
-  /** 配置家（远程模式读凭据与 remote）；本地模式不用 */
+  /** --at <节点名>：把条目挂到工作稿里唯一的内联节点上 */
+  at?: string;
   dataDir?: string;
 }
 
@@ -27,75 +35,76 @@ export interface BlobEntry {
   size: number;
 }
 
-/**
- * Stage an attachment and emit the ready-to-paste attachment entry.
- * - Local file: hashed + stored into the instance's blob channel (.practi/blobs),
- *   entry emitted without url.
- * - http(s) URL: fetched once (25MB cap), bytes ALSO stored into the instance's
- *   blob channel, entry emitted without url (2026-09-03 本地口径：指针纯 hash，
- *   bytes 一律走 .practi/blobs/<2hex>/<64hex> 内容寻址布局——url 只是导入途径，不进指针；
- *   spec §5 允许 url 字段，practi 不产生也不消费).
- * - `<owner>/<name> <file-or-url>`（两个位置参数且第一个带 /）：字节直接 PUT 上 hub，
- *   不落本地池——条目算法与本地完全一致（直连 hub 的写路径，2026-11-27）。
- *
- * stdout 只有一个 JSON 值：条目 + storage（字节落了哪）；粘贴指引走 stderr。
- * Attachments are immutable content: the emitted entry goes into the author's
- * document JSON, never mutated onto an existing node.
- */
-/** decodeURIComponent 的 URIError 兜底：a%zz 这类坏转义用原名 */
-function safeDecode(s: string): string {
-  try { return decodeURIComponent(s); } catch { return s; }
-}
-
-export async function runBlobAdd(opts: BlobOpts): Promise<number> {
-  const target = opts.positional[0];
-  if (!target) {
-    throw new UsageError(
-      'blob add needs a file or URL',
-      'blob add <file-or-url> [--name <name>]   |   practi blob add <owner>/<name> <file-or-url> [--name <name>]   (straight to the hub)',
-    );
-  }
-  // 两个位置参数且第一个带 / = 直传 hub（地址只做合法性校验，不参与请求）
-  if (target.includes('/') && opts.positional.length === 2) {
-    const parsed = parseCloneRef(target);
-    if (!parsed || parsed.owner === undefined) {
-      throw new UsageError(
-        'a hub practice needs its owner — `practi blob add <owner>/<name> <file-or-url> [--name <name>]`',
-        'blob add <owner>/<name> <file-or-url> [--name <name>]',
-      );
-    }
-    const dataDir = opts.dataDir ?? defaultDataDir();
-    const remote = hubUrl();
-    return opts.positional[1]!.match(/^https?:\/\//i)
-      ? blobFromUrl(opts.positional[1]!, opts.name, { dataDir, remote })
-      : blobFromFile(opts.positional[1]!, opts.name, { dataDir, remote });
-  }
-  const repo = resolveRepo({ dir: opts.dir, verb: 'blob add' });
-  if (repo === null) {
-    throw new CliError('E_LOCAL', 'blob add works inside a practice folder — cd into one (or `practi new <name> --base <file>` / `practi clone <owner>/<name>`)', EXIT.FAILED);
-  }
-  if (/^https?:\/\//i.test(target)) return blobFromUrl(target, opts.name, { poolDir: repo.poolDir });
-  return blobFromFile(target, opts.name, { poolDir: repo.poolDir });
-}
-
-/** 算条目（不落池）：本地与远程共用 */
-function entryFromFile(target: string, name: string | undefined): { entry: BlobEntry; bytes: Buffer } {
-  const bytes = fs.readFileSync(target);
-  const base = path.basename(target);
-  const hash = sha256(bytes);
-  return {
-    entry: { name: name ?? base, hash, mime: mimeFromName(base), size: bytes.length },
-    bytes,
-  };
-}
+const BLOB_USAGE = 'blob add [<draft>] <file-or-url> [--name <n>] [--at <node-name>]';
 
 const MAX_URL_BYTES = 25 * 1024 * 1024;
 
+/** hub 只收这四种图、单件 10MB（blobs 正门）——暂存不拦，push 时 hub 会拒 */
+const HUB_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const HUB_BLOB_MAX = 10 * 1024 * 1024;
+
+/**
+ * practi blob add [<稿名>] <文件或URL> [--name <n>] [--at <节点名>]（practi 1.0，规格 2.5）：
+ * 字节存进本地附件库（<配置家>/blobs/，内容寻址，所有工作稿共用）——不联网上传（URL 抓取
+ * 除外）。两个位置参数且第一个是工作稿名＝挂接模式：条目记进 meta 的 pending_blobs（按哈希
+ * 去重）；给了 --at 再把条目追加到那个节点的 attachments 并原子写回工作稿（不记 file_hash）。
+ * mime 不是 png/jpeg/webp/gif、或超过 10MB → stderr 一行提醒，不拦。
+ * stdout 只有一个 JSON 值：条目 + storage: local（挂接时多 draft 与 node）。
+ */
+export async function runBlobAdd(opts: BlobOpts): Promise<number> {
+  const dataDir = opts.dataDir ?? defaultDataDir();
+  if (opts.positional.length === 0) {
+    throw new UsageError('blob add needs a file or URL', BLOB_USAGE);
+  }
+  const target = opts.positional[opts.positional.length - 1]!;
+  // 两个位置参数＝挂接模式：第一个必须是现存工作稿名（规格 2.5）；否则只暂存
+  if (opts.positional.length === 2) {
+    const raw = opts.positional[0]!;
+    const checked = validateDraftName(raw);
+    if (!checked.ok) {
+      throw new UsageError(`the first argument is not a draft name — attach mode is \`practi blob add <draft> <file-or-url>\` (got "${raw}")`, BLOB_USAGE);
+    }
+    if (!draftExists(dataDir, checked.name)) {
+      throw new CliError('E_DRAFT_NOT_FOUND', `no draft named "${raw}"`, EXIT.FAILED, undefined, undefined, 'list drafts with practi ls');
+    }
+    const { entry, bytes } = await readTarget(target, opts.name);
+    warnIfUnfittable(entry);
+    store(entry, bytes, dataDir);
+    return attach(dataDir, checked.name, target, entry, opts.at);
+  }
+  const { entry, bytes } = await readTarget(target, opts.name);
+  warnIfUnfittable(entry);
+  store(entry, bytes, dataDir);
+  hint(`paste this object into an action's "attachments", or attach it with: practi blob add <draft> ${target} --at <node>`);
+  printJson({ ...entry, storage: 'local' });
+  return 0;
+}
+
+/** 读文件或抓 URL，算条目（cmd/blob.ts 的既有算法；不联网上传——URL 抓取除外） */
+async function readTarget(target: string, nameOpt: string | undefined): Promise<{ entry: BlobEntry; bytes: Buffer }> {
+  return /^https?:\/\//i.test(target) ? entryFromUrl(target, nameOpt) : entryFromFile(target, nameOpt);
+}
+
+function entryFromFile(target: string, name: string | undefined): { entry: BlobEntry; bytes: Buffer } {
+  let bytes: Buffer;
+  try {
+    bytes = fs.readFileSync(target);
+  } catch (e) {
+    throw new CliError('E_LOCAL', `cannot read ${target} (${(e as Error).message})`, EXIT.FAILED);
+  }
+  const base = path.basename(target);
+  return { entry: { name: name ?? base, hash: sha256(bytes), mime: mimeFromName(base), size: bytes.length }, bytes };
+}
+
 async function entryFromUrl(url: string, name: string | undefined): Promise<{ entry: BlobEntry; bytes: Buffer }> {
-  // 走 net.ts 而不是全局 fetch：有系统代理的机器上 fetch 会直接 "fetch failed"
-  // （Node 的 undici 不读 Windows 注册表代理）——实测复现过的真实故障
-  const res = await fetchUrl(url, { maxBytes: MAX_URL_BYTES });
-  if (!res.ok) throw new Error(`fetch ${url} → HTTP ${res.status}`);
+  // 走 net.ts 而不是全局 fetch：有系统代理的机器上 fetch 会直接 "fetch failed"（实测故障）
+  let res;
+  try {
+    res = await fetchUrl(url, { maxBytes: MAX_URL_BYTES });
+  } catch (e) {
+    throw new CliError('E_LOCAL', `cannot fetch ${url} (${(e as Error).message})`, EXIT.FAILED);
+  }
+  if (!res.ok) throw new CliError('E_LOCAL', `cannot fetch ${url} (HTTP ${res.status})`, EXIT.FAILED);
   const contentType = res.contentType;
   const bytes = res.bytes;
   let base = '';
@@ -116,39 +125,183 @@ async function entryFromUrl(url: string, name: string | undefined): Promise<{ en
   };
 }
 
-/** 落池目的地：本地模式给 poolDir（storeBlob），远程模式给 hub 坐标（uploadBlob） */
-type BlobSink = { poolDir: string } | { dataDir: string; remote: string };
-
-async function blobFromFile(target: string, name: string | undefined, sink: BlobSink): Promise<number> {
-  const { entry, bytes } = entryFromFile(target, name);
-  const failed = await sinkBytes(entry, bytes, sink);
-  if (failed !== null) throw new CliError('E_HUB_ERROR', failed, EXIT.FAILED);
-  return emitEntry(entry, sink);
+/** hub 的形状提醒（不拦）：mime 不在四种图里、或超过 10MB，各占半句 */
+function warnIfUnfittable(entry: BlobEntry): void {
+  const badMime = !HUB_IMAGE_MIMES.has(entry.mime);
+  const tooBig = entry.size > HUB_BLOB_MAX;
+  if (!badMime && !tooBig) return;
+  const parts: string[] = [];
+  if (badMime) parts.push(`mime "${entry.mime}" is not one of png/jpeg/webp/gif`);
+  if (tooBig) parts.push(`${entry.size} bytes is over the 10MB cap`);
+  hint(`note: the hub only accepts png/jpeg/webp/gif blobs up to 10MB per file — ${parts.join(' and ')}; it may be refused at push`);
 }
 
-async function blobFromUrl(url: string, name: string | undefined, sink: BlobSink): Promise<number> {
-  const { entry, bytes } = await entryFromUrl(url, name);
-  const failed = await sinkBytes(entry, bytes, sink);
-  if (failed !== null) throw new CliError('E_HUB_ERROR', failed, EXIT.FAILED);
-  return emitEntry(entry, sink);
+/** 存进本地附件库（<配置家>/blobs/，storeBlob 自己拼内容寻址布局；幂等）；不联网上传 */
+function store(entry: BlobEntry, bytes: Buffer, dataDir: string): void {
+  const stored = storeBlob(dataDir, bytes);
+  if (stored !== entry.hash) throw new Error('internal error: stored blob hash mismatch');
 }
 
-/** 成功出口：stdout 只印条目 + storage（字节落了哪）；粘贴指引走 stderr */
-function emitEntry(entry: BlobEntry, sink: BlobSink): number {
-  const storage: 'local' | 'hub' = 'poolDir' in sink ? 'local' : 'hub';
-  printJson({ ...entry, storage });
-  hint('paste this object into an action\'s "attachments", then reference it in content as ![caption](<name>)');
+/** 挂接模式：条目记进 meta 的 pending_blobs（按哈希去重）；给了 --at 再挂到节点上 */
+async function attach(dataDir: string, name: string, target: string, entry: BlobEntry, at: string | undefined): Promise<number> {
+  const meta = loadDraftMeta(dataDir, name) ?? newDraftMeta(name);
+  if (!meta.pending_blobs.some((p) => p.hash === entry.hash)) {
+    meta.pending_blobs = [...meta.pending_blobs, { name: entry.name, hash: entry.hash, mime: entry.mime, size: entry.size }];
+  }
+  // 哈希在文档含 @标签时算不出最终值——那种情况只给 name（规格 2.5 / 第 9 节）
+  let node: { name: string; hash?: string } | undefined;
+  if (at !== undefined) {
+    const file = draftFile(dataDir, name);
+    let doc: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new CliError('E_JSON', `${file} is not a JSON object — a pop document is needed to attach to`, EXIT.FAILED);
+      }
+      doc = parsed as Record<string, unknown>;
+    } catch (e) {
+      if (e instanceof CliError) throw e;
+      // 文件之前不是合法 JSON → E_JSON、不写（规格 2.5）
+      throw new CliError('E_JSON', `${file}: ${(e as Error).message}`, EXIT.FAILED);
+    }
+    const planned = planOffline(doc);
+    const matches = collectMatches(planned, doc, at);
+    if (matches.length === 0) {
+      throw new CliError('E_NODE_NOT_FOUND', `no node named "${at}" in draft "${name}"`, EXIT.FAILED, undefined, undefined, 'the draft is a plain JSON file — read it to see the node names');
+    }
+    if (matches.length > 1) {
+      throw new CliError(
+        'E_DUP_NAME',
+        `--at "${at}" matches ${matches.length} nodes — node names must be unique within a draft`,
+        EXIT.FAILED,
+        matches.map((m) => ({
+          code: 'E_DUP_NAME',
+          message: m.parent === null ? 'this node matches the name (it is the document root)' : `this node matches the name (under "${m.parent}")`,
+          hash: buildPlannedNode(m.planned).hash,
+          parent: m.parent,
+        })),
+        undefined,
+        'rename one of them in the draft, or pick a name that matches exactly one node',
+      );
+    }
+    const match = matches[0]!;
+    if (match.planned.isPractice) {
+      // 挂上去会让文档非法（attachments 只许出现在叶子动作上，sdk/src/doc.ts）——就地拒
+      throw new CliError('E_SCHEMA', `node "${at}" is a practice node — attachments belong on action nodes`, EXIT.FAILED, undefined, undefined, 'pick an action node (a step without children)');
+    }
+    const atts = match.node.attachments;
+    if (Array.isArray(atts) && atts.some((a) => a !== null && typeof a === 'object' && (a as { name?: unknown }).name === entry.name)) {
+      throw new CliError(
+        'E_BLOB_DUP_NAME',
+        `attachment "${entry.name}" already exists on node "${at}"`,
+        EXIT.FAILED,
+        undefined,
+        undefined,
+        'attachment names must be unique within a node — pick another with --name',
+      );
+    }
+    const item = { name: entry.name, hash: entry.hash, mime: entry.mime, size: entry.size };
+    match.node.attachments = Array.isArray(atts) ? [...atts, item] : [item];
+    // 原子写回（不记 file_hash——挂了附件的工作稿相对基准确实变了，规格第 1 节）
+    saveDraftDocument(dataDir, name, doc);
+    // node 的哈希按改写后的文档重算（走 SDK 的 plan/build，与协议同源）。
+    // 文档含 @标签（inputs[].from 以 "@" 开头）时 plan() 不解析标签（resolveLabels 在
+    // parseDocument 内部）——算出的哈希不是最终值，省略 node.hash 这个键（node.name 照给）
+    if (docHasFromLabel(doc)) {
+      node = { name: at };
+    } else {
+      const replanned = planOffline(doc);
+      const rematches = collectMatches(replanned, doc, at);
+      if (rematches.length === 1) node = { name: at, hash: buildPlannedNode(rematches[0]!.planned).hash };
+    }
+  }
+  saveDraftMeta(dataDir, meta);
+  if (node !== undefined) {
+    hint(`referenced in content as ![caption](${entry.name})`);
+  } else {
+    hint(`paste this object into an action's "attachments", or attach it with: practi blob add ${name} ${target} --at <node>`);
+  }
+  printJson({
+    ...entry,
+    storage: 'local',
+    draft: name,
+    ...(node !== undefined ? { node } : {}),
+  });
   return 0;
 }
 
-/** 把字节落到池（本地）或 hub（远程）。返回 null=成功；字符串=失败原因（已定形，调用方抛） */
-async function sinkBytes(entry: BlobEntry, bytes: Buffer, sink: BlobSink): Promise<string | null> {
-  if ('poolDir' in sink) {
-    const stored = storeBlob(sink.poolDir, bytes);
-    if (stored !== entry.hash) throw new Error('internal error: stored blob hash mismatch');
-    return null;
+/** 文档里有没有 @标签（inputs[].from 以 "@" 开头——hub 落库前由 hub 自己解析成节点哈希） */
+function docHasFromLabel(doc: Record<string, unknown>): boolean {
+  const walk = (node: Record<string, unknown>): boolean => {
+    const inputs = node.inputs;
+    if (Array.isArray(inputs)) {
+      for (const item of inputs) {
+        if (item !== null && typeof item === 'object' && !Array.isArray(item)) {
+          const from = (item as { from?: unknown }).from;
+          if (typeof from === 'string' && from.startsWith('@')) return true;
+        }
+      }
+    }
+    const children = node.children;
+    if (Array.isArray(children)) {
+      return children.some(
+        (c) => c !== null && typeof c === 'object' && !Array.isArray(c) && walk(c as Record<string, unknown>),
+      );
+    }
+    return false;
+  };
+  return walk(doc);
+}
+
+/**
+ * 离线解析作者文档（挂接找点与节点哈希用）：plan() 要求 {hash} 引用已存在 ws.nodes——本地
+ * 没有那些字节，塞占位节点满足存在性检查（占位不进树的哈希：pin 只带哈希串）。注意这条路
+ * 不跑 SDK 的 from-label 解析（resolveLabels 在 parseDocument 内部）——带 "@name" 标签的
+ * 文档算出的节点哈希不是最终值（标签未解析）；含标签的文档由调用方省略 node.hash，不影响写入。
+ */
+function planOffline(doc: Record<string, unknown>): Planned {
+  const ws: Workspace = { root: '', config: { name: '', schema: 1 }, nodes: new Map(), parseIssues: [], texts: new Map() };
+  for (const raw of collectChildRefs(doc)) {
+    const h = normalizeHashRef(raw);
+    if (h !== null && !ws.nodes.has(h)) {
+      ws.nodes.set(h, { type: 'action', name: 'referenced content', content: '' });
+    }
   }
-  return uploadBlob(sink.dataDir, sink.remote, entry.hash, bytes);
+  return plan({ ws }, doc, '$');
+}
+
+/** 按名字找内联节点（plan 树与文档 JSON 并行走，children 一一对应）；parent＝最近的外层节点名 */
+interface NodeMatch {
+  planned: Planned;
+  node: Record<string, unknown>;
+  parent: string | null;
+}
+
+function collectMatches(planned: Planned, doc: Record<string, unknown>, target: string): NodeMatch[] {
+  const matches: NodeMatch[] = [];
+  const walk = (p: Planned, json: Record<string, unknown>, parent: string | null): void => {
+    if (p.name === target) matches.push({ planned: p, node: json, parent });
+    const children = json.children;
+    if (p.isPractice && Array.isArray(children)) {
+      p.children.forEach((entry, i) => {
+        const childJson = children[i];
+        if (entry.kind === 'inline' && childJson !== null && typeof childJson === 'object' && !Array.isArray(childJson)) {
+          walk(entry.node, childJson as Record<string, unknown>, p.name);
+        }
+      });
+    }
+  };
+  walk(planned, doc, null);
+  return matches;
+}
+
+/** decodeURIComponent 的 URIError 兜底：a%zz 这类坏转义用原名 */
+function safeDecode(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
 }
 
 function sha256(bytes: Buffer): string {

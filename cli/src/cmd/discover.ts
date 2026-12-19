@@ -16,15 +16,15 @@ import { CliError, EXIT, UsageError } from '../cli/errors.js';
 import { hint, printJson } from '../cli/output.js';
 
 /**
- * hub 发现面（2026-11-25）：`practi ls --remote` 与 `practi search --remote` 的实现。
+ * hub 发现面（2026-11-25 立，practi 1.0 起是 `practi ls <owner>`／`practi search` 的唯一实现）：
  * 数据真相在 hub——GET /api/v1/instances（我的，owner 全量视角）与
- * GET /api/v1/search/instances（公开，匿名）。两个都是 anywhere 命令，不碰实践文件夹。
- * 输出 = 各自的 JSON 对象（--json 的形状成为唯一输出）；给人看的提示走 stderr。
- * 节点面（2026-12-12）：`search --remote --node` 走 GET /api/v1/pop/search?scope=nodes
+ * GET /api/v1/search/instances（公开，匿名）。两个都是 anywhere 命令。
+ * 输出 = 各自的 JSON 对象；给人看的提示走 stderr。
+ * 节点面（2026-12-12）：`search --node` 走 GET /api/v1/pop/search?scope=nodes
  * （匿名）——hub 上公开可读的步骤行，带哈希、机审状态与出处；只搜索不浏览。
  */
 
-const CLONE_HINT = 'get one down with `practi clone <owner>/<name>`';
+const PULL_HINT = 'pull one down with `practi pull <owner>/<name>`';
 const LOGIN_NOTE = '(log in with `practi login` to include your own practices)';
 
 /** 行地址一律用 ref：实名 `<owner>/<name>`、匿名 `anonymous/<name>/<seq>`（clone 的地址） */
@@ -32,7 +32,7 @@ const key = (r: RemoteInstance): string => r.ref;
 
 /** 一行的机器形态。hub 给了 fork 三键才写 fork／forked_from／mirror——旧版 hub 不给
  *  （isFork 为 null）就不写，不知道 ≠ 不是 fork；给了 false 照写（确定不是 fork）。
- *  我的实例（owner 视角）恒给三键，所以 ls --remote 的形状不变。revisions 与 owner_kind
+ *  我的实例（owner 视角）恒给三键，所以 ls me 的形状不变。revisions 与 owner_kind
  *  同款“hub 给了才写”（2026-12-16 组织席位：owner_kind＝profile/org；组织实例行可能没有版本数） */
 function jsonRow(r: RemoteInstance): Record<string, unknown> {
   const row: Record<string, unknown> = {
@@ -68,13 +68,13 @@ export interface LsRemoteOpts {
   dataDir?: string;
 }
 
-/** practi ls --remote：我在 hub 上的全部实践（私密/公开），按最近更新排 */
+/** practi ls me（＝我的实例清单，owner 全量视角）：我在 hub 上的全部实践（私密/公开），按最近更新排 */
 export async function runLsRemote(opts: LsRemoteOpts): Promise<number> {
   const home = opts.dataDir ?? defaultDataDir();
   const remote = hubUrl();
   const rows = await reachable(remote, () => fetchMyInstances(home, remote));
   if (rows.length === 0) {
-    hint('no practices on the hub yet — `practi push` inside a practice folder creates one');
+    hint('no practices on the hub yet — `practi new <name>` starts a draft, `practi push <name>` creates one');
   }
   printJson(rows.map(jsonRow));
   return 0;
@@ -85,10 +85,10 @@ export interface LsRemoteAccountOpts {
   owner: string;
 }
 
-/** practi ls --remote <owner>：某个账号的公开实践（匿名可读，不需要登录）。账号查无且已登录
+/** practi ls <owner>：某个账号的公开实践（匿名可读，不需要登录）。账号查无且已登录
  *  时再问组织（GET /api/v1/orgs/<owner>/instances 要登录；2026-12-16 组织席位）——坐标
  *  owner/name 对账号与组织通用，组织行的 owner_kind 是 "org"；两条都查无才报查无。未登录
- *  查无时 hint 点明组织要登录。不带 owner 的 --remote 列自己的，另走 runLsRemote */
+ *  查无时 hint 点明组织要登录。owner 是我自己的账号名时列自己的，另走 runLsRemote */
 export async function runLsRemoteAccount(opts: LsRemoteAccountOpts): Promise<number> {
   const remote = hubUrl();
   const rows = await reachable(remote, () => fetchAccountPractices(remote, opts.owner));
@@ -157,14 +157,14 @@ export async function runLsShared(opts: LsSharedOpts): Promise<number> {
 
 export interface SearchRemoteOpts {
   dataDir?: string;
-  /** 查询词；多词 = AND（与本地 search 同约定），全空 = 浏览最近更新的公开实践 */
+  /** 查询词；多词 = AND，全空 = 浏览最近更新的公开实践 */
   positional: string[];
   limit: number;
   /** --node：改搜 hub 上公开可读的步骤（节点）行，不并入「我的」 */
   node?: boolean;
 }
 
-/** practi search --remote [query...]：公开实践（hub 排名）+ 我自己的（按名字/描述匹配，排前面） */
+/** practi search [query...]：公开实践（hub 排名）+ 我自己的（按名字/描述匹配，排前面） */
 export async function runSearchRemote(opts: SearchRemoteOpts): Promise<number> {
   const home = opts.dataDir ?? defaultDataDir();
   const remote = hubUrl();
@@ -227,14 +227,14 @@ export async function runSearchRemote(opts: SearchRemoteOpts): Promise<number> {
     } else {
       hint('public practices on the hub, newest first');
       const more = publicTotal > pubShown.length ? ` (${publicTotal} in total)` : '';
-      hint(`${pubShown.length} shown${more} — ${CLONE_HINT}; your own: \`practi ls --remote\``);
+      hint(`${pubShown.length} shown${more} — ${PULL_HINT}; your own: \`practi ls me\``);
     }
   } else if (mineShown.length === 0 && pubShown.length === 0) {
     hint(`no practices on the hub match "${terms.join(' ')}"`);
     hint('  the hub search matches wording — try fewer or different words');
     if (!signedIn) hint(`  ${LOGIN_NOTE}`);
   } else {
-    hint(`${mineShown.length + pubShown.length} matched — ${CLONE_HINT}`);
+    hint(`${mineShown.length + pubShown.length} matched — ${PULL_HINT}`);
     if (!signedIn) hint(LOGIN_NOTE);
   }
   printJson(payload);
@@ -261,7 +261,7 @@ function nodeRow(r: RemoteNode): Record<string, unknown> {
   };
 }
 
-/** practi search --remote --node <query...>：hub 上公开可读的步骤（节点）行。与另外两种模式
+/** practi search --node <query...>：hub 上公开可读的步骤（节点）行。与另一种模式
  *  同一组键（results 恒为 []、public_total 恒为 0——读 results 的既有消费者不会拿到 undefined），
  *  节点行只进 node_results；不并入「我的」（没有「我的节点」这一面），不读登录态。 */
 async function runSearchNodes(opts: SearchRemoteOpts, terms: string[]): Promise<number> {
@@ -269,7 +269,7 @@ async function runSearchNodes(opts: SearchRemoteOpts, terms: string[]): Promise<
     // 节点面只搜索不浏览（hub 对空 q 回 400 E_SCHEMA）——没给词本地直接拦下，零请求
     throw new UsageError(
       '--node takes a query: it searches the hub for reusable steps, it does not browse',
-      'search --remote --node <query...> [--limit N] [--json]',
+      'search --node <query...> [--limit N] [--json]',
     );
   }
   const remote = hubUrl();

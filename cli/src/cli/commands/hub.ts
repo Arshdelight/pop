@@ -1,15 +1,13 @@
-import { runLs } from '../../cmd/ls.js';
 import { runSet } from '../../cmd/set.js';
-import { runPush } from '../../cmd/push.js';
-import { runPull } from '../../cmd/pull.js';
-import { runClone } from '../../cmd/clone.js';
 import { runFork } from '../../cmd/fork.js';
 import { runSource } from '../../cmd/source.js';
 import { runOutdated } from '../../cmd/outdated.js';
+import { runBranch } from '../../cmd/branch.js';
+import { runHistory } from '../../cmd/history.js';
+import { runIssue } from '../../cmd/issue.js';
 import { runCollection } from '../../cmd/collection.js';
-import { runNotifications } from '../../cmd/notifications.js';
+import { runNotifications, runNotificationsRead } from '../../cmd/notifications.js';
 import { runAppeal } from '../../cmd/appeal.js';
-import { runOrg } from '../../cmd/org.js';
 import { runCollaborator } from '../../cmd/collaborator.js';
 import { runTransfer } from '../../cmd/transfer.js';
 import { runVisibility } from '../../cmd/visibility.js';
@@ -18,8 +16,8 @@ import { str, type CommandArgs, type CommandSpec } from '../command.js';
 import { UsageError } from '../errors.js';
 
 /**
- * hub：与 practihub 往来的命令。条目内容照抄原 index.ts 的 USAGE 与各 case 的 help 行；
- * run 里的调用原样搬运（含 limit 解析这类小胶水）；输出已统一成 JSON（4b-3）。
+ * hub：与 practihub 往来的实例与协作命令（practi 1.0 第 2 步重排：核心动词在 core.ts，
+ * 这一组接在其后）。条目的 run 里的调用原样搬运（含 limit 解析这类小胶水）；输出统一 JSON。
  */
 
 /** collection 的 parseArgs 选项袋：原 case 对所有子命令一次解析，照原样给每个子命令都挂全（不收紧可接受的写法） */
@@ -71,31 +69,33 @@ const APPEAL_OPTIONS = {
 /** 创建型与改署名命令共用的 --alias 选项与说明（查无就建：2026-12-12 用户定） */
 const ALIAS_OPTION = { alias: { type: 'string' as const } } as const;
 
-/** org 的选项袋：各子命令共用（分发器对整组并集解析） */
-const ORG_OPTIONS = {
-  bio: { type: 'string' as const },
-  permissions: { type: 'string' as const },
-  role: { type: 'string' as const },
-  yes: { type: 'boolean' as const },
-} as const;
-
 /** collaborator 的选项袋：各子命令共用 */
 const COLLABORATOR_OPTIONS = {
   role: { type: 'string' as const },
   yes: { type: 'boolean' as const },
 } as const;
 
-/** org 子命令共用：values → runOrg */
-function orgRun(action: Parameters<typeof runOrg>[0]['action']) {
+/** issue 的选项袋：各子命令共用（分发器对整组并集解析） */
+const ISSUE_OPTIONS = {
+  state: { type: 'string' as const },
+  title: { type: 'string' as const },
+  body: { type: 'string' as const },
+  message: { type: 'string' as const, short: 'm' },
+  delete: { type: 'string' as const },
+} as const;
+
+/** issue 子命令共用：values → runIssue */
+function issueRun(action: Parameters<typeof runIssue>[0]['action']) {
   return (args: CommandArgs) =>
-    runOrg({
+    runIssue({
       dataDir: str(args.values['data-dir']),
       action,
       positional: args.positionals,
-      bio: args.values.bio as string | undefined,
-      permissions: args.values.permissions as string | undefined,
-      role: args.values.role as string | undefined,
-      yes: args.values.yes === true,
+      state: args.values.state as string | undefined,
+      title: args.values.title as string | undefined,
+      body: args.values.body as string | undefined,
+      message: args.values.message as string | undefined,
+      deleteId: args.values.delete as string | undefined,
     });
 }
 
@@ -110,6 +110,7 @@ function collaboratorRun(action: Parameters<typeof runCollaborator>[0]['action']
       yes: args.values.yes === true,
     });
 }
+
 const ALIAS_OPTION_NOTE: Record<string, string> = {
   alias: 'sign this content as an alias — a free name is created under your account on the spot ("" = main account name; default: PRACTI_ALIAS or `practi alias use` record)',
 };
@@ -130,46 +131,126 @@ const ALIAS_ADD_OPTION_NOTE: Record<string, string> = {
 
 export const hubCommands: CommandSpec[] = [
   {
-    name: 'push',
-    usage: ['push [--force] [--alias <name>] [--org <org>]'],
-    summary: 'sync the practice to the hub',
-    notes: ['first push creates it; divergence errors, --force overwrites and the hub drops unreachable objects; --org lands the first push under an organization (first push only)'],
-    options: {
-      force: { type: 'boolean' as const },
-      dir: { type: 'string' as const },
-      ...ALIAS_OPTION,
-      ...ORG_OPTION,
-    },
-    optionNotes: { ...ALIAS_OPTION_NOTE, ...ORG_OPTION_NOTE },
+    name: 'source',
+    usage: ['source <hash> [--json]'],
+    summary: 'which practice first registered this content on the hub',
+    notes: ['provenance; a full hash — bare 64-hex is fine, prefixes are not'],
+    options: { json: { type: 'boolean' as const } },
     run: (args) =>
-      runPush({
-        dir: args.values.dir as string | undefined,
-        force: args.values.force === true,
-        alias: args.values.alias as string | undefined,
-        org: args.values.org as string | undefined,
+      runSource({ dataDir: str(args.values['data-dir']), positional: args.positionals }),
+  },
+  {
+    name: 'outdated',
+    usage: ['outdated <ref> [--choose <node-hash>:<branch-hash>…]   (ref: <owner>/<name>[@branch], a draft name, or a full hash)'],
+    summary: 'find the leaves whose upstream authors published newer versions',
+    notes: [
+      'the ref is a hub address (its branch head), the name of one of your drafts',
+      '(checked after the same preflight as lint), or a full document hash;',
+      'leaf hashes and their declared origins go to the hub\'s lineage check',
+      '(batches of 50), and only upstream=true rows come back as updates:',
+      'direction "children" = a verbatim-reused leaf has a newer version,',
+      '"siblings" = the origin of a rewritten leaf got a newer child',
+      '',
+      'interface_compatible is a hint, not a gate: true = the derived',
+      '*what you need / what you get* lists are word-for-word equal (directly',
+      'substitutable), false = look before replacing; while a choice in the new',
+      'version is undecided the key is absent and the row carries choices_needed',
+      '(--choose <node-hash>:<branch-hash>, repeatable, prefixes ≥4 hex OK)',
+      '',
+      'apply an update: GET /api/v1/pop/<latest_hash>, paste it over the leaf in',
+      'the draft, then push',
+    ],
+    options: {
+      choose: { type: 'string' as const },
+    },
+    optionNotes: {
+      choose: '<node-hash>:<branch-hash> — derive the interface along this selection when comparing (repeatable)',
+    },
+    positionals: { max: 1 },
+    run: (args) =>
+      runOutdated({
+        positional: args.positionals,
+        choose: args.values.choose as string[] | undefined,
+        dataDir: str(args.values['data-dir']),
       }),
   },
   {
-    name: 'pull',
-    usage: ['pull'],
-    summary: 'reconcile with the hub',
-    notes: ['fetch missing revisions, fast-forward the branch, update the working file'],
-    options: { dir: { type: 'string' as const } },
-    run: (args) => runPull({ dir: args.values.dir as string | undefined }),
+    name: 'branch',
+    usage: ['branch <ref>', 'branch <ref> <name> [--from <hash|vN>]', 'branch -d <ref> <name>'],
+    summary: 'list a practice\'s branches on the hub, create one, or delete one',
+    notes: [
+      'the ref is a hub address (<owner>/<name>[@branch], anonymous/<name>/<seq>,',
+      'or a bare <name> of your own); the listing puts the default branch first',
+      'with the head\'s version number (seq) and the version count per branch',
+      '',
+      'a new branch starts at the default branch head — or at the head of',
+      'the branch named in the ref (owner/name@dev) — unless --from picks a',
+      'starting version (v<N> anywhere in the practice\'s history, or a full',
+      'hash); creating and deleting need write access (the owner, an editor',
+      'collaborator, or an owning-organization member); the default branch',
+      'cannot be deleted — move its head with `practi history reset` instead',
+    ],
+    options: {
+      from: { type: 'string' as const },
+      d: { type: 'boolean' as const, short: 'd' },
+    },
+    optionNotes: {
+      from: 'start the branch at this version — v<N> (searched across the practice\'s branches) or a full document hash; default: the default branch head',
+      d: 'delete the named branch (its versions stay as long as another branch reaches them)',
+    },
+    positionals: { min: 1, max: 2 },
+    run: (args) =>
+      runBranch({
+        dataDir: str(args.values['data-dir']),
+        positional: args.positionals,
+        from: args.values.from as string | undefined,
+        delete: args.values.d === true,
+      }),
   },
   {
-    name: 'clone',
-    usage: ['clone <owner>/<name>[@branch] [--dir <path>]', 'clone <name> [--dir <path>]'],
-    summary: 'clone a hub practice into a local practice folder',
-    notes: ['just <name> = one of your own; find names with `practi ls --remote` / `practi search --remote`'],
-    options: { dir: { type: 'string' as const } },
-    run: (args) => runClone({ positional: args.positionals, dir: args.values.dir as string | undefined }),
+    name: 'history',
+    usage: ['history <reword|squash|drop|reset> <ref> <seq> [-m <msg>] [--dry-run]'],
+    summary: 'rewrite the history of one branch on the hub (owner or organization admin)',
+    notes: [
+      'v<N> is the version to rewrite on the branch; versions still reachable',
+      'from any other branch survive — one is only lost when no branch reaches',
+      'it any more (those show up as "dropped")',
+      '',
+      'reword changes a version\'s message (-m required); squash merges v<N>',
+      'into its successor — the successor keeps its document, the message comes',
+      'from v<N> (-m replaces it); drop removes v<N> and splices its successor',
+      'to its parent; reset moves the branch head back to v<N> (later versions',
+      'become unreachable)',
+      '',
+      'rewriting replaces the whole instance\'s revision table in one shot, so',
+      'it needs the owner or an organization admin — collaborators cannot',
+      '(fork and rewrite your own copy); --dry-run prints the resulting chain',
+      'without touching the hub; version numbers are re-assigned afterwards',
+      '(kept versions can renumber) — re-read with `practi log`',
+    ],
+    options: {
+      message: { type: 'string' as const, short: 'm' },
+      'dry-run': { type: 'boolean' as const },
+    },
+    optionNotes: {
+      message: 'the message: reword\'s new one (required), or a replacement for the message squash keeps',
+      'dry-run': 'show the rewritten chain without sending anything',
+    },
+    positionals: { min: 3, max: 3 },
+    run: (args) =>
+      runHistory({
+        dataDir: str(args.values['data-dir']),
+        positional: args.positionals,
+        message: args.values.message as string | undefined,
+        dryRun: args.values['dry-run'] === true,
+      }),
   },
   {
     name: 'set',
-    usage: ['set <owner>/<name> [--name <n>] [--description <text>] [--refines <hash>] [--mirror on|off] [--issues on|off] [--alias <name|"">]'],
-    summary: 'update instance metadata',
+    usage: ['set <ref> [--name <n>] [--description <text>] [--refines <hash>] [--mirror on|off] [--issues on|off] [--alias <name|"">]'],
+    summary: 'update instance metadata on the hub',
     notes: [
+      'the ref is a hub address — a bare <name> is one of your own;',
       '(--description "" clears); a fork can mirror its upstream, any instance\'s',
       "discussions can be switched off or on",
     ],
@@ -197,20 +278,17 @@ export const hubCommands: CommandSpec[] = [
   },
   {
     name: 'fork',
-    usage: ['fork <owner>/<name> [--name <n>] [--private] [--mirror] [--alias <n>] [--org <org>] [--clone [--dir <path>]]'],
-    summary: 'fork a public practice into your account',
+    usage: ['fork <owner>/<name> [--name <n>] [--private] [--mirror] [--alias <n>] [--org <org>]'],
+    summary: 'fork a public practice on the hub into your account',
     notes: [
       'a copy of its public versions you can edit; --private keeps the copy',
-      "private, --mirror makes it follow the upstream's public versions instead,",
-      '--clone also brings it down as a local folder; --org puts the copy',
-      'under an organization (members only)',
+      "private, --mirror makes it follow the upstream's public versions instead;",
+      '--org puts the copy under an organization (members only)',
     ],
     options: {
       name: { type: 'string' as const },
       private: { type: 'boolean' as const },
       mirror: { type: 'boolean' as const },
-      clone: { type: 'boolean' as const },
-      dir: { type: 'string' as const },
       ...ALIAS_OPTION,
       ...ORG_OPTION,
     },
@@ -225,77 +303,62 @@ export const hubCommands: CommandSpec[] = [
         mirror: args.values.mirror === true,
         alias: args.values.alias as string | undefined,
         org: args.values.org as string | undefined,
-        clone: args.values.clone === true,
-        dir: args.values.dir as string | undefined,
       }),
   },
   {
-    name: 'source',
-    usage: ['source <hash> [--json]'],
-    summary: 'which practice first registered this content on the hub',
-    notes: ['provenance; a full hash — bare 64-hex is fine, prefixes are not'],
+    name: 'visibility',
+    usage: ['visibility <ref> public|private|anonymous'],
+    summary: "make the instance public, revert to private, or hide your account behind the instance's anonymous address",
+    notes: [
+      'the ref is a hub address — a bare <name> is one of your own;',
+      '(needs an approved head version); versions not yet approved stay hidden',
+      'from others until they pass review',
+    ],
     options: { json: { type: 'boolean' as const } },
     run: (args) =>
-      runSource({ dataDir: str(args.values['data-dir']), positional: args.positionals }),
+      runVisibility({ dataDir: str(args.values['data-dir']), positional: args.positionals }),
   },
   {
-    name: 'outdated',
-    usage: ['outdated [<owner>/<name>[@branch] | <hash>] [--choose <node-hash>:<branch-hash>…]'],
-    summary: "find the leaves whose upstream authors published newer versions",
+    name: 'delete',
+    usage: ['delete <ref> --yes'],
+    summary: 'permanently delete the hub instance and its revisions',
     notes: [
-      'no argument = the head of the practice folder you are in;',
-      'leaf hashes and their declared origins go to the hub\'s lineage check',
-      '(batches of 50), and only upstream=true rows come back as updates:',
-      'direction "children" = a verbatim-reused leaf has a newer version,',
-      '"siblings" = the origin of a rewritten leaf got a newer child',
-      '',
-      'interface_compatible is a hint, not a gate: true = the derived',
-      '*what you need / what you get* lists are word-for-word equal (directly',
-      'substitutable), false = look before replacing; while a choice in the new',
-      'version is undecided the key is absent and the row carries choices_needed',
-      '(--choose <node-hash>:<branch-hash>, repeatable, prefixes ≥4 hex OK)',
-      '',
-      'apply an update: GET /api/v1/pop/<latest_hash>, replace the leaf verbatim,',
-      '`practi commit` (origin is written automatically), `practi push`',
+      'the ref is a hub address — a bare <name> is one of your own;',
+      '--dry-run prints what would be deleted without touching the hub',
     ],
     options: {
-      choose: { type: 'string' as const },
-      dir: { type: 'string' as const },
+      yes: { type: 'boolean' as const },
+      'dry-run': { type: 'boolean' as const },
     },
-    optionNotes: {
-      choose: '<node-hash>:<branch-hash> — derive the interface along this selection when comparing (repeatable)',
-    },
-    positionals: { max: 1 },
     run: (args) =>
-      runOutdated({
-        positional: args.positionals,
-        choose: args.values.choose as string[] | undefined,
-        dir: args.values.dir as string | undefined,
+      runDelete({
         dataDir: str(args.values['data-dir']),
+        positional: args.positionals,
+        yes: args.values.yes === true,
+        dryRun: args.values['dry-run'] === true,
       }),
   },
   {
-    name: 'ls',
-    usage: ['ls [--remote [<owner>]] [--shared] [--json]'],
-    summary: 'cross-practice overview from the practices home',
+    name: 'transfer',
+    usage: ['transfer <ref> --to <org> --yes'],
+    summary: 'move one of your personal practices under an organization',
     notes: [
-      '(branch / head / revisions / unpushed per practice); --remote lists your',
-      'practices on the hub instead, marking forks and mirrors; --remote <owner>',
-      "lists another account's public practices, or an organization's when the",
-      'name is no account (login required); --shared lists the instances you',
-      'collaborate on',
+      'the ref is a hub address — a bare <name> is one of your own;',
+      'the address becomes <org>/<name> and the old one stops resolving',
+      '(needs the practice:delete scope)',
     ],
     options: {
-      json: { type: 'boolean' as const },
-      remote: { type: 'boolean' as const },
-      shared: { type: 'boolean' as const },
+      to: { type: 'string' as const },
+      yes: { type: 'boolean' as const },
     },
+    optionNotes: { to: 'the organization to move the practice under (required)' },
+    positionals: { min: 1, max: 1 },
     run: (args) =>
-      runLs({
+      runTransfer({
         dataDir: str(args.values['data-dir']),
-        remote: args.values.remote === true,
-        shared: args.values.shared === true,
         positional: args.positionals,
+        to: args.values.to as string | undefined,
+        yes: args.values.yes === true,
       }),
   },
   {
@@ -368,225 +431,6 @@ export const hubCommands: CommandSpec[] = [
     ],
   },
   {
-    name: 'notifications',
-    usage: ['notifications [-n <limit>] [--since YYYY-MM-DD|ISO] [--until YYYY-MM-DD|ISO] [--json]'],
-    summary: 'mailbox from the hub',
-    notes: ['recent N, or a since/until range; YYYY-MM-DD or ISO datetime'],
-    options: {
-      limit: { type: 'string' as const, short: 'n' },
-      since: { type: 'string' as const },
-      until: { type: 'string' as const },
-      json: { type: 'boolean' as const },
-    },
-    run: (args) => {
-      const limit = args.values.limit !== undefined ? Number(args.values.limit) : undefined;
-      if (limit !== undefined && !Number.isFinite(limit)) {
-        throw new UsageError('--limit/-n expects a number', 'notifications [-n <limit>] [--since YYYY-MM-DD|ISO] [--until YYYY-MM-DD|ISO] [--json]');
-      }
-      return runNotifications({
-        dataDir: str(args.values['data-dir']),
-        limit,
-        since: args.values.since as string | undefined,
-        until: args.values.until as string | undefined,
-      });
-    },
-  },
-  {
-    name: 'appeal',
-    usage: ['appeal submit|list'],
-    summary: 'review appeals',
-    subcommands: [
-      {
-        name: 'submit',
-        usage: ['appeal submit <owner>/<name> --root <hash> --reason <text>'],
-        summary: 'file a review appeal for a rejected version',
-        notes: ['the hub targets the offending pop server-side'],
-        options: APPEAL_OPTIONS,
-        run: (args) =>
-          runAppeal({
-            dataDir: str(args.values['data-dir']),
-            action: 'submit',
-            positional: args.positionals,
-            root: args.values.root as string | undefined,
-            reason: args.values.reason as string | undefined,
-          }),
-      },
-      {
-        name: 'list',
-        usage: ['appeal list <owner>/<name> [--json]'],
-        summary: 'your appeals for this instance + head review state',
-        options: APPEAL_OPTIONS,
-        run: (args) =>
-          runAppeal({
-            dataDir: str(args.values['data-dir']),
-            action: 'list',
-            positional: args.positionals,
-            root: args.values.root as string | undefined,
-            reason: args.values.reason as string | undefined,
-          }),
-      },
-    ],
-  },
-  {
-    name: 'org',
-    usage: ['org <subcommand>'],
-    summary: 'organizations: membership, invites and their practices',
-    notes: [
-      'members are owner / admin / member; invites are accepted by the invitee',
-      '(`org invitations` → `org accept <id>`). Only transfer and dissolution',
-      'are web-only: those two subcommands answer E_WEB_ONLY with the',
-      "organization's page (<hub>/o/<org>?tab=settings); an API token cannot do",
-      'them. Rename and settings (profile, publish permissions) work from the CLI —',
-      'PATCH /api/v1/orgs/<org> with the org:manage scope',
-    ],
-    // 位置参数只写上限（2026-12-17 发版前审查）：给少了由各命令自己报更具体的原因；给多了原先被
-    // 分发器静默吞掉——`org invite <org> <account> admin` 会按默认角色发出邀请并退出 0
-    subcommands: [
-      {
-        name: 'ls',
-        usage: ['org ls'],
-        summary: 'the organizations you belong to, with your role in each',
-        options: ORG_OPTIONS,
-        positionals: { max: 0 },
-        run: orgRun('ls'),
-      },
-      {
-        name: 'show',
-        usage: ['org show <org>'],
-        summary: 'an organization: profile, your role, pending transfer flags',
-        options: ORG_OPTIONS,
-        positionals: { max: 1 },
-        run: orgRun('show'),
-      },
-      {
-        name: 'create',
-        usage: ['org create <name> [--bio <text>]'],
-        summary: 'create an organization (you become its owner)',
-        options: ORG_OPTIONS,
-        positionals: { max: 1 },
-        optionNotes: { bio: 'a short description shown on the organization page' },
-        run: orgRun('create'),
-      },
-      {
-        name: 'instances',
-        usage: ['org instances <org>'],
-        summary: 'the practices the organization owns',
-        options: ORG_OPTIONS,
-        positionals: { max: 1 },
-        run: orgRun('instances'),
-      },
-      {
-        name: 'members',
-        usage: ['org members <org>'],
-        summary: 'the member roster with roles',
-        options: ORG_OPTIONS,
-        positionals: { max: 1 },
-        run: orgRun('members'),
-      },
-      {
-        name: 'invite',
-        usage: ['org invite <org> <account> [--role member|admin]'],
-        summary: 'invite an account (default role: member) — the invitee accepts it themselves',
-        options: ORG_OPTIONS,
-        positionals: { max: 2 },
-        optionNotes: { role: 'member or admin (default: member)' },
-        run: orgRun('invite'),
-      },
-      {
-        name: 'withdraw',
-        usage: ['org withdraw <org> <id> --yes'],
-        summary: 'withdraw a pending invitation',
-        options: ORG_OPTIONS,
-        positionals: { max: 2 },
-        run: orgRun('withdraw'),
-      },
-      {
-        name: 'role',
-        usage: ['org role <org> <account> <member|admin>'],
-        summary: "change a member's role",
-        options: ORG_OPTIONS,
-        positionals: { max: 3 },
-        run: orgRun('role'),
-      },
-      {
-        name: 'remove',
-        usage: ['org remove <org> <account> --yes'],
-        summary: 'remove a member (content they created there stays)',
-        options: ORG_OPTIONS,
-        positionals: { max: 2 },
-        run: orgRun('remove'),
-      },
-      {
-        name: 'leave',
-        usage: ['org leave <org> --yes'],
-        summary: 'leave the organization (the owner cannot)',
-        options: ORG_OPTIONS,
-        positionals: { max: 1 },
-        run: orgRun('leave'),
-      },
-      {
-        name: 'invitations',
-        usage: ['org invitations [<org>]'],
-        summary: 'without <org>: invitations addressed to you; with <org>: the ones it sent (owners/admins)',
-        options: ORG_OPTIONS,
-        run: orgRun('invitations'),
-      },
-      {
-        name: 'accept',
-        usage: ['org accept <id>'],
-        summary: 'accept an invitation addressed to you',
-        options: ORG_OPTIONS,
-        positionals: { max: 1 },
-        run: orgRun('accept'),
-      },
-      {
-        name: 'reject',
-        usage: ['org reject <id>'],
-        summary: 'decline an invitation addressed to you',
-        options: ORG_OPTIONS,
-        positionals: { max: 1 },
-        run: orgRun('reject'),
-      },
-      {
-        name: 'transfer',
-        usage: ['org transfer <org>'],
-        summary: 'WEB-ONLY — transfer the ownership (the command just points at the web page)',
-        options: ORG_OPTIONS,
-        positionals: { max: 1 },
-        run: orgRun('transfer'),
-      },
-      {
-        name: 'dissolve',
-        usage: ['org dissolve <org>'],
-        summary: 'WEB-ONLY — dissolve the organization',
-        options: ORG_OPTIONS,
-        positionals: { max: 1 },
-        run: orgRun('dissolve'),
-      },
-      {
-        name: 'rename',
-        usage: ['org rename <org> <new-name>'],
-        summary: 'rename the organization — the old /o/<name> address 307-redirects to the new one',
-        options: ORG_OPTIONS,
-        positionals: { max: 2 },
-        run: orgRun('rename'),
-      },
-      {
-        name: 'set',
-        usage: ['org set <org> [--bio <text>] [--permissions public,anonymous|none]'],
-        summary: 'edit the profile / publish permissions (at least one of --bio / --permissions)',
-        options: ORG_OPTIONS,
-        positionals: { max: 1 },
-        optionNotes: {
-          bio: 'a short description shown on the organization page (up to 200 characters; "" clears it)',
-          permissions:
-            'what the organization may publish: a comma list of public (real-name), anonymous — or none for private content only; the whole set is replaced (owner only)',
-        },
-        run: orgRun('set'),
-      },
-    ],
-  },
-  {
     name: 'collaborator',
     usage: ['collaborator <subcommand>'],
     summary: "manage an instance's collaborators (viewers read and discuss, editors also push)",
@@ -595,16 +439,18 @@ export const hubCommands: CommandSpec[] = [
     subcommands: [
       {
         name: 'list',
-        usage: ['collaborator list <owner>/<name>'],
+        usage: ['collaborator list <ref>'],
         summary: 'who collaborates on the instance, with roles',
+        notes: ['the ref is a hub address — a bare <name> is one of your own'],
         options: COLLABORATOR_OPTIONS,
         positionals: { max: 1 },
         run: collaboratorRun('list'),
       },
       {
         name: 'invite',
-        usage: ['collaborator invite <owner>/<name> <account> [--role viewer|editor]'],
+        usage: ['collaborator invite <ref> <account> [--role viewer|editor]'],
         summary: 'invite a collaborator (default viewer) — the invitee accepts it themselves',
+        notes: ['the ref is a hub address — a bare <name> is one of your own'],
         options: COLLABORATOR_OPTIONS,
         positionals: { max: 2 },
         optionNotes: { role: 'viewer or editor (default: viewer)' },
@@ -612,16 +458,18 @@ export const hubCommands: CommandSpec[] = [
       },
       {
         name: 'role',
-        usage: ['collaborator role <owner>/<name> <account> <viewer|editor>'],
+        usage: ['collaborator role <ref> <account> <viewer|editor>'],
         summary: "change a collaborator's role",
+        notes: ['the ref is a hub address — a bare <name> is one of your own'],
         options: COLLABORATOR_OPTIONS,
         positionals: { max: 3 },
         run: collaboratorRun('role'),
       },
       {
         name: 'remove',
-        usage: ['collaborator remove <owner>/<name> <account> --yes'],
+        usage: ['collaborator remove <ref> <account> --yes'],
         summary: 'remove a collaborator',
+        notes: ['the ref is a hub address — a bare <name> is one of your own'],
         options: COLLABORATOR_OPTIONS,
         positionals: { max: 2 },
         run: collaboratorRun('remove'),
@@ -653,59 +501,156 @@ export const hubCommands: CommandSpec[] = [
     ],
   },
   {
-    name: 'transfer',
-    usage: ['transfer [<owner>/<name>] --to <org> --yes'],
-    summary: 'move one of your personal practices under an organization',
+    name: 'issue',
+    usage: ['issue <subcommand>'],
+    summary: 'discussions on a practice (list, open, read, comment, close)',
     notes: [
-      'the address becomes <org>/<name> and the old one stops resolving;',
-      'without an address the practice in the current directory is taken',
-      '(needs the practice:delete scope; a matching local copy follows)',
+      'discussions live on the hub with the practice; the reply body comes back',
+      'as-is (the discussion number is the hub\'s per-practice counter)',
     ],
-    options: {
-      to: { type: 'string' as const },
-      yes: { type: 'boolean' as const },
-    },
-    optionNotes: { to: 'the organization to move the practice under (required)' },
-    run: (args) =>
-      runTransfer({
-        dataDir: str(args.values['data-dir']),
-        positional: args.positionals,
-        to: args.values.to as string | undefined,
-        yes: args.values.yes === true,
-      }),
+    subcommands: [
+      {
+        name: 'list',
+        usage: ['issue list <ref> [--state open|closed]'],
+        summary: 'a practice\'s discussions (open by default)',
+        options: ISSUE_OPTIONS,
+        positionals: { max: 1 },
+        run: issueRun('list'),
+      },
+      {
+        name: 'new',
+        usage: ['issue new <ref> --title "<t>" [--body "<b>"]'],
+        summary: 'open a discussion — the hub reviews the text and notifies the owner',
+        options: ISSUE_OPTIONS,
+        optionNotes: {
+          title: 'the discussion title (required)',
+          body: 'the opening post (optional)',
+        },
+        positionals: { max: 1 },
+        run: issueRun('new'),
+      },
+      {
+        name: 'show',
+        usage: ['issue show <ref> <number>'],
+        summary: 'one discussion with its comment timeline',
+        options: ISSUE_OPTIONS,
+        positionals: { min: 2, max: 2 },
+        run: issueRun('show'),
+      },
+      {
+        name: 'comment',
+        usage: ['issue comment <ref> <number> -m "<text>"', 'issue comment <ref> <number> --delete <comment-id>'],
+        summary: 'reply to a discussion (the hub reviews the text), or delete one of your replies',
+        notes: [
+          'the comment id for --delete is the id in the comments list of',
+          '`practi issue show` — your own replies, or any reply if you manage the practice',
+        ],
+        options: ISSUE_OPTIONS,
+        optionNotes: {
+          message: 'the comment body (required to post)',
+          delete: 'delete this comment (by its id) instead of posting',
+        },
+        positionals: { min: 2, max: 2 },
+        run: issueRun('comment'),
+      },
+      {
+        name: 'close',
+        usage: ['issue close <ref> <number>'],
+        summary: 'close a discussion (you manage the practice, or you opened it)',
+        options: ISSUE_OPTIONS,
+        positionals: { min: 2, max: 2 },
+        run: issueRun('close'),
+      },
+      {
+        name: 'reopen',
+        usage: ['issue reopen <ref> <number>'],
+        summary: 'reopen a closed discussion',
+        options: ISSUE_OPTIONS,
+        positionals: { min: 2, max: 2 },
+        run: issueRun('reopen'),
+      },
+    ],
   },
   {
-    name: 'visibility',
-    usage: ['visibility <owner>/<name> public|private|anonymous'],
-    summary: "make the instance public, revert to private, or hide your account behind the instance's anonymous address",
-    notes: [
-      '(needs an approved head version); versions not yet approved stay hidden',
-      'from others until they pass review',
+    name: 'appeal',
+    usage: ['appeal submit|list'],
+    summary: 'review appeals',
+    subcommands: [
+      {
+        name: 'submit',
+        usage: ['appeal submit <ref> --root <hash> --reason <text>'],
+        summary: 'file a review appeal for a rejected version',
+        notes: [
+          'the ref is a hub address — a bare <name> is one of your own;',
+          'the hub targets the offending pop server-side',
+        ],
+        options: APPEAL_OPTIONS,
+        run: (args) =>
+          runAppeal({
+            dataDir: str(args.values['data-dir']),
+            action: 'submit',
+            positional: args.positionals,
+            root: args.values.root as string | undefined,
+            reason: args.values.reason as string | undefined,
+          }),
+      },
+      {
+        name: 'list',
+        usage: ['appeal list <ref> [--json]'],
+        summary: 'your appeals for this instance + head review state',
+        notes: ['the ref is a hub address — a bare <name> is one of your own'],
+        options: APPEAL_OPTIONS,
+        run: (args) =>
+          runAppeal({
+            dataDir: str(args.values['data-dir']),
+            action: 'list',
+            positional: args.positionals,
+            root: args.values.root as string | undefined,
+            reason: args.values.reason as string | undefined,
+          }),
+      },
     ],
-    options: { json: { type: 'boolean' as const } },
-    run: (args) =>
-      runVisibility({ dataDir: str(args.values['data-dir']), positional: args.positionals }),
   },
   {
-    name: 'delete',
-    usage: ['delete <owner>/<name> --yes [--local <dir>]'],
-    summary: 'permanently delete the hub instance and its revisions',
+    name: 'notifications',
+    usage: [
+      'notifications [-n <limit>] [--since YYYY-MM-DD|ISO] [--until YYYY-MM-DD|ISO] [--json]',
+      'notifications read [--id <id>…]',
+    ],
+    summary: 'mailbox from the hub, and marking notifications read',
     notes: [
-      '--local also removes that practice folder (same name only)',
-      '--dry-run prints what would be deleted without touching the hub',
+      'without `read`: the recent N, or a since/until range; YYYY-MM-DD or ISO datetime',
+      '`notifications read` marks notifications as read — all of them, or just',
+      'the ones named with --id (repeatable); it prints the hub\'s { marked } count',
     ],
     options: {
-      yes: { type: 'boolean' as const },
-      local: { type: 'string' as const },
-      'dry-run': { type: 'boolean' as const },
+      limit: { type: 'string' as const, short: 'n' },
+      since: { type: 'string' as const },
+      until: { type: 'string' as const },
+      json: { type: 'boolean' as const },
+      id: { type: 'string' as const, multiple: true },
     },
-    run: (args) =>
-      runDelete({
+    optionNotes: {
+      id: 'a notification id to mark read (repeatable); without it, everything is marked',
+    },
+    run: (args) => {
+      // `read` 走首位位置参数（列表形态从不带位置参数，既有行为不变）
+      if (args.positionals[0] === 'read') {
+        return runNotificationsRead({
+          dataDir: str(args.values['data-dir']),
+          ids: args.values.id as string[] | undefined,
+        });
+      }
+      const limit = args.values.limit !== undefined ? Number(args.values.limit) : undefined;
+      if (limit !== undefined && !Number.isFinite(limit)) {
+        throw new UsageError('--limit/-n expects a number', 'notifications [-n <limit>] [--since YYYY-MM-DD|ISO] [--until YYYY-MM-DD|ISO] [--json]');
+      }
+      return runNotifications({
         dataDir: str(args.values['data-dir']),
-        positional: args.positionals,
-        yes: args.values.yes === true,
-        local: str(args.values.local),
-        dryRun: args.values['dry-run'] === true,
-      }),
+        limit,
+        since: args.values.since as string | undefined,
+        until: args.values.until as string | undefined,
+      });
+    },
   },
 ];

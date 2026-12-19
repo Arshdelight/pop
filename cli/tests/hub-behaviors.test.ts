@@ -2,7 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { freePort, init, json, pop, runIn, tempDataDir, useHubUrl, restoreHubUrl } from './helpers.js';
+import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl } from './helpers.js';
 
 /**
  * 用户行为面命令组（2026-11-19，practi 从工具面补齐 hub 用户行为）：
@@ -63,6 +63,12 @@ beforeAll(async () => {
       const p = (req.url ?? '').split('?')[0];
       const bodyText = ['POST', 'PATCH'].includes(req.method ?? '') ? await readBody(req) : '';
       last = { method: req.method ?? '', path: p, body: bodyText ? (JSON.parse(bodyText) as Record<string, unknown>) : {} };
+
+      // 裸 <名> 的 owner 补全走这里（＝登录账号 liz）
+      if (p === '/api/auth/me') {
+        respond(res, 200, { username: 'liz' });
+        return;
+      }
 
       if (req.method === 'POST' && p === '/api/v1/instances/liz/thing/appeals') {
         respond(res, 201, { id: 'ticket-1' });
@@ -223,6 +229,11 @@ describe('visibility（实例可见性，pop#1）', () => {
     const twoPart = await pop(home, ['visibility', 'anonymous/thing', 'anonymous']);
     expect(twoPart.code).toBe(64);
     expect(json(twoPart.stdout).error.message).toMatch(/already an anonymous address/);
+
+    // 可见性是实例级的：带 @branch 是用法错（不静默忽略）
+    const withBranch = await pop(home, ['visibility', 'liz/thing@dev', 'public']);
+    expect(withBranch.code).toBe(64);
+    expect(json(withBranch.stdout).error.message).toMatch(/no @branch/);
     expect(last).toBeNull();
   });
 
@@ -278,7 +289,7 @@ describe('delete（删 hub 实例）', () => {
     const body = json(rs.stdout).error;
     expect(body.code).toBe('E_USAGE');
     expect(body.message).toContain('permanently deletes');
-    expect(body.usage).toBe('practi delete <owner>/<name> --yes');
+    expect(body.usage).toBe('practi delete <ref> --yes');
     expect(last).toBeNull();
   });
 
@@ -333,44 +344,101 @@ describe('delete（删 hub 实例）', () => {
     expect(body.message).toContain('HTTP 403');
   });
 
-  it('--dry-run：不连 hub，打印 would_delete（--local 带出 local_would_be_removed）；带 --yes 也不删', async () => {
+  it('--dry-run：不连 hub，打印 would_delete；带 --yes 也不删（--local 随本地实例模式退役）', async () => {
     const home = await hubHome();
     last = null;
     const rs = await pop(home, ['delete', 'liz/thing', '--dry-run']);
     expect(rs.code).toBe(0);
     expect(json(rs.stdout)).toEqual({ dry_run: true, would_delete: 'liz/thing' });
     expect(last).toBeNull();
-    const localDir = path.join(tempDataDir(), 'thing');
-    const withLocal = await pop(home, ['delete', 'liz/thing', '--dry-run', '--local', localDir]);
-    expect(withLocal.code).toBe(0);
-    expect(json(withLocal.stdout)).toEqual({ dry_run: true, would_delete: 'liz/thing', local_would_be_removed: localDir });
-    expect(last).toBeNull();
     const withYes = await pop(home, ['delete', 'liz/thing', '--yes', '--dry-run']);
     expect(withYes.code).toBe(0);
     expect(json(withYes.stdout)).toEqual({ dry_run: true, would_delete: 'liz/thing' });
     expect(last).toBeNull();
-  });
 
-  it('--local：删 hub 成功后移除同名实践文件夹，结果对象带 local_removed', async () => {
-    const home = await hubHome();
-    const dir = path.join(tempDataDir(), 'thing');
-    const rs0 = await runIn(path.dirname(dir), home, ['new', 'thing', '--dir', dir]);
-    expect(rs0.code).toBe(0);
-    const rs = await pop(home, ['delete', 'liz/thing', '--yes', '--local', dir]);
-    expect(rs.code).toBe(0);
-    expect(json(rs.stdout)).toEqual({ ok: true, local_removed: dir });
-    expect(fs.existsSync(dir)).toBe(false);
-  });
-
-  it('--local：文件夹不是同名实践时拒删，且不发请求', async () => {
-    const home = await hubHome();
-    const dir = path.join(tempDataDir(), 'else');
-    await init(dir);
-    last = null;
-    const rs = await pop(home, ['delete', 'liz/thing', '--yes', '--local', dir]);
-    expect(rs.code).toBe(1);
-    expect(json(rs.stdout).error.code).toBe('E_LOCAL');
+    const local = await pop(home, ['delete', 'liz/thing', '--yes', '--local', 'anywhere']);
+    expect(local.code).toBe(64);
+    expect(json(local.stdout).error.code).toBe('E_USAGE');
     expect(last).toBeNull();
-    expect(fs.existsSync(dir)).toBe(true);
+  });
+});
+
+describe('裸 <name>＝我自己的实例（owner 由登录账号补全，mock hub 的 /api/auth/me 回 liz）', () => {
+  it('visibility：PATCH /api/v1/instances/liz/thing', async () => {
+    const home = await hubHome();
+    const rs = await pop(home, ['visibility', 'thing', 'public']);
+    expect(rs.code, `stdout=${rs.stdout} stderr=${rs.stderr}`).toBe(0);
+    expect(last?.method).toBe('PATCH');
+    expect(last?.path).toBe('/api/v1/instances/liz/thing');
+    expect(last?.body).toMatchObject({ visibility: 'PUBLIC' });
+  });
+
+  it('appeal：submit 与 list 都落到 /api/v1/instances/liz/thing/appeals', async () => {
+    const home = await hubHome();
+    const submitted = await pop(home, ['appeal', 'submit', 'thing', '--root', ROOT, '--reason', 'x']);
+    expect(submitted.code, `stdout=${submitted.stdout} stderr=${submitted.stderr}`).toBe(0);
+    expect(last?.method).toBe('POST');
+    expect(last?.path).toBe('/api/v1/instances/liz/thing/appeals');
+    expect(json(submitted.stdout)).toEqual({ id: 'ticket-1' });
+
+    const listed = await pop(home, ['appeal', 'list', 'thing']);
+    expect(listed.code).toBe(0);
+    expect(last?.method).toBe('GET');
+    expect(last?.path).toBe('/api/v1/instances/liz/thing/appeals');
+  });
+
+  it('delete --yes：DELETE /api/v1/instances/liz/thing（先 /api/auth/me 补全 owner）', async () => {
+    const home = await hubHome();
+    const rs = await pop(home, ['delete', 'thing', '--yes']);
+    expect(rs.code, `stdout=${rs.stdout} stderr=${rs.stderr}`).toBe(0);
+    expect(last?.method).toBe('DELETE');
+    expect(last?.path).toBe('/api/v1/instances/liz/thing');
+    expect(json(rs.stdout)).toEqual({ ok: true });
+  });
+
+  /** 身份文件家（accounts/<name>.json，本机知道用户名）——legacy practi.auth.json 不带用户名 */
+  async function namedHome(): Promise<string> {
+    const dir = tempDataDir();
+    await init(dir);
+    useHubUrl(baseUrl);
+    fs.mkdirSync(path.join(dir, 'accounts'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'accounts', 'bob.json'),
+      JSON.stringify({
+        schema: 1,
+        kind: 'oauth',
+        username: 'bob',
+        hub: baseUrl,
+        client_id: 'mock-client',
+        resource: `${baseUrl}/cli`,
+        scope: 'practice:read practice:write practice:delete',
+        client_name: 'practi cli',
+        access_token: 'mock-access',
+        refresh_token: 'mock-refresh',
+        expires_at: Date.now() + 3_600_000,
+      }, null, 2),
+    );
+    fs.writeFileSync(path.join(dir, 'accounts', 'current.json'), `${JSON.stringify({ username: 'bob' }, null, 2)}\n`);
+    return dir;
+  }
+
+  it('delete --dry-run + 裸名（已登录，身份文件带用户名）：owner 取本机身份，不连 hub', async () => {
+    const home = await namedHome();
+    last = null;
+    const rs = await pop(home, ['delete', 'thing', '--dry-run']);
+    expect(rs.code, `stdout=${rs.stdout} stderr=${rs.stderr}`).toBe(0);
+    expect(json(rs.stdout)).toEqual({ dry_run: true, would_delete: 'bob/thing' });
+    expect(last).toBeNull(); // dry-run 不发任何请求
+  });
+
+  it('delete 裸名 + --dry-run + 未登录的空配置家：owner 写 <your-account>，退出 0、零请求', async () => {
+    const anon = tempDataDir();
+    await init(anon);
+    useHubUrl(baseUrl);
+    last = null;
+    const rs = await pop(anon, ['delete', 'thing', '--dry-run']);
+    expect(rs.code, `stdout=${rs.stdout} stderr=${rs.stderr}`).toBe(0);
+    expect(json(rs.stdout)).toEqual({ dry_run: true, would_delete: '<your-account>/thing' });
+    expect(last).toBeNull();
   });
 });

@@ -64,7 +64,7 @@ export async function dispatch(rawArgv: string[]): Promise<number> {
     throw new UsageError(`unknown command: ${cmd}`);
   }
   if (entry.retiredPointer !== undefined) {
-    throw new RetiredError(`\`practi ${entry.name}\` was retired — ${entry.retiredPointer}`);
+    throw new RetiredError(`\`practi ${entry.name}\` was retired — ${entry.retiredPointer}`, entry.retiredHint);
   }
 
   const rest = argv.slice(1);
@@ -101,6 +101,10 @@ export async function dispatch(rawArgv: string[]): Promise<number> {
       throw new UsageError(`unknown subcommand: ${entry.name} ${subName}`, entry.usage?.[0]);
     }
     spec = sub;
+    // 子命令级退役指路（`practi skill import|export`）：选中子命令后也查
+    if (spec.retiredPointer !== undefined) {
+      throw new RetiredError(`\`practi ${entry.name} ${sub.name}\` was retired — ${spec.retiredPointer}`, spec.retiredHint);
+    }
     path = `${entry.name} ${sub.name}`;
     positionals = positionals.slice(1); // 子命令名不进 run 的 positionals
   } else {

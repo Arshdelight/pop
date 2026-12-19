@@ -1,213 +1,163 @@
-import {
-  chainHead,
-  resolveRepo,
-  saveChain,
-  workingRoot,
-  type ChainCommit,
-  type Repo,
-} from '../practice.js';
+import { defaultDataDir } from '../state.js';
+import { hubUrl } from '../cli/hub.js';
+import { fetchDirectInstance, fetchMyUsername, normalizeHashRef } from '../client.js';
 import { CliError, EXIT, UsageError } from '../cli/errors.js';
-import { printJson } from '../cli/output.js';
+import { hint, printJson } from '../cli/output.js';
+import { parseCloneRef } from '../ref.js';
+import { planRewrite, sendRewrite, type CommitRow, type RewriteTarget } from '../rewrite.js';
+
+/**
+ * practi history <reword|squash|drop|reset> <ref> <seq>（practi 1.0 第 3b 步，规格 10.3）：
+ * 直接改 hub 上实例的历史——主人或组织管理员才行（planRewrite 的 manageable 预检，
+ * 退出 3）。做法照 10.2：取目标支的链 → 在客户端按操作改这份列表 → planRewrite 拼出
+ * **整实例**的新链与支表（别的支够得着的版本一律留下）→ sendRewrite（documents 恒为
+ * 空数组：改写只动提交行，所有根都已在 hub 上）。--dry-run 只算不发。
+ * 失败一律 throw（统一错误出口）；输出契约：stdout 恰好一个 JSON 值。
+ */
+
+export type HistoryAction = 'reword' | 'squash' | 'drop' | 'reset';
 
 export interface HistoryOpts {
+  dataDir?: string;
+  /** 位置参数：[动作, <ref>, <seq>] */
   positional: string[];
-  dir?: string;
+  /** -m <msg>：reword 必给（新说明）；squash 可给（替换合并后的说明） */
   message?: string;
+  /** --dry-run：只输出改写后的链，不发请求 */
+  dryRun?: boolean;
 }
 
-/** usage 进错误对象（reportFatal 补 "usage: practi " 前缀） */
-const HISTORY_USAGE = 'history reword <seq> -m <msg> | squash <seq> | drop <seq> | reset <seq>';
+const HISTORY_USAGE =
+  'history <reword|squash|drop|reset> <ref> <seq> [-m <msg>] [--dry-run]   (ref: <owner>/<name>[@branch], anonymous/<name>/<seq>, or a bare <name> of your own)';
 
-/** 链与 hub 分叉的重写收口提示（契约：进结果对象的 warnings） */
-const DIVERGED_WARNING = 'the local chain diverged from the hub — `practi push --force` to overwrite (the hub drops unreachable objects)';
-
-/** 重排 seq 为 1..n 连续（链重写后统一收口） */
-function renumber(chain: Repo['chain']): void {
-  chain.commits.sort((a, b) => a.seq - b.seq);
-  chain.commits.forEach((c, i) => (c.seq = i + 1));
-}
-
-/** 重写前的 parent 快照——悬空支指针要沿「重写前」的 parent 链回走到存活祖先 */
-function parentsSnapshot(chain: Repo['chain']): Map<string, string | null> {
-  return new Map(chain.commits.map((c) => [c.root, c.parent] as const));
-}
-
-/** 重写收口：清全链 pushedAt（对账靠 push --force），悬空支指针沿重写前 parent 修到存活祖先。
- *  返回要进结果对象 warnings 的提示（链与 hub 分叉）。 */
-function dirty(repo: Repo, before?: Map<string, string | null>): string[] {
-  const warnings: string[] = [DIVERGED_WARNING];
-  const alive = new Set(repo.chain.commits.map((c) => c.root));
-  rewriteSettle(repo, alive, before ?? parentsSnapshot(repo.chain));
-  return warnings;
-}
-
-/** 支指针落在了被重写丢弃的 root 上 → 沿重写前 parent 链回走到存活祖先，走不到=空支 */
-function rewriteSettle(repo: Repo, alive: Set<string>, oldParents: Map<string, string | null>): void {
-  for (const [b, r] of Object.entries(repo.chain.branches)) {
-    if (r !== null && alive.has(r)) continue;
-    let moved: string | null = null;
-    const seen = new Set<string>();
-    let cur = r;
-    while (cur !== null && !seen.has(cur)) {
-      seen.add(cur);
-      if (alive.has(cur)) {
-        moved = cur;
-        break;
-      }
-      cur = oldParents.get(cur) ?? null;
+/** 操作后的目标支链与动作专用的用法检查（10.3；i＝目标条在链里的下标，新的在先） */
+function transformChain(action: HistoryAction, chain: (CommitRow & { seq: number })[], idx: number, message: string | undefined): CommitRow[] {
+  switch (action) {
+    case 'reword': {
+      // 说明换掉，链不动（root/parent 原样）
+      return chain.map((c, i) => (i === idx ? { root_hash: c.root_hash, parent_hash: c.parent_hash, message: message! } : { ...c }));
     }
-    repo.chain.branches[b] = moved;
+    case 'squash': {
+      // 并进后继（更新那条）：后继的 parent 改成它的 parent、说明取它的，它自己出链
+      const merged = chain.slice();
+      const target = merged[idx]!;
+      merged[idx - 1] = {
+        root_hash: merged[idx - 1]!.root_hash,
+        parent_hash: target.parent_hash,
+        message: message ?? target.message,
+        seq: merged[idx - 1]!.seq, // 后继的 root 不变——seq 同样照旧（发送前会重排，行带 seq 只是 transform 的入参形状）
+      };
+      return merged.filter((_, i) => i !== idx);
+    }
+    case 'drop': {
+      // 它出链；有后继时后继的 parent 接到它的 parent 上
+      const kept = chain.filter((_, i) => i !== idx).map((c) => ({ ...c }));
+      if (idx > 0) kept[idx - 1]!.parent_hash = chain[idx]!.parent_hash;
+      return kept;
+    }
+    case 'reset': {
+      // 支头移到第 seq 条：之后的版本不可达（slice 保住链的线性）
+      return chain.slice(idx).map((c) => ({ ...c }));
+    }
   }
-  for (const c of repo.chain.commits) delete c.pushedAt;
-  saveChain(repo);
-}
-
-/** head 的 root 是否因本次重写变动（变动则给工作文件的处置提示，进 warnings） */
-function headChanged(chain: Repo['chain'], beforeHead: string | null): boolean {
-  return chainHead(chain) !== beforeHead;
 }
 
 /**
- * 重写后收尾（git reset 的「不动工作树」语义）：链是权威，工作文件原样保留——
- * 它相对新头成了未提交改动，由使用者决定 commit 留下还是 export 丢弃。
- * 返回提示句（head 没动或文件不持改写前内容时 null）。
- */
-function moveHeadFollowup(repo: Repo, beforeHead: string | null): string | null {
-  if (!headChanged(repo.chain, beforeHead)) return null;
-  const head = chainHead(repo.chain);
-  const fileRoot = workingRoot(repo);
-  if (head !== null && fileRoot !== null && fileRoot !== head) {
-    const hint = `practi export ${head.slice(7, 19)} -o ${repo.chain.name}.json`;
-    return `the working file still holds the pre-rewrite content — commit it to keep, or ${hint} to discard`;
-  }
-  return null;
-}
-
-/**
- * practi history — 实例提交链的本地重写（push 时与 hub 对账）：
- *   history reword <seq> -m <msg>   改任意条提交说明（root 不变）
- *   history squash <seq>            合并 seq 与 seq+1（内容取 seq+1，说明拼接）
- *   history drop <seq>              删除中间某条提交（其后 parent 接前）
- *   history reset <seq>             支头回退到 seq（其后提交丢弃，工作文件回写）
- * 支头内容替换走 `practi commit --amend`。已推送的链同样可改——push 时分叉报错，
- * --force 用本地链覆盖（hub 清不可达对象）。
- * 成功 printJson 结果对象；失败一律 throw（统一错误出口）。
+ * practi history：改 hub 上一条支的历史。四种操作共用一条路——取目标支视图定目标条 →
+ * 客户端改链（用法错就地拦，零请求）→ planRewrite（整实例改写计划；权限与断链都在
+ * 这里本地拦）→ dry-run 直接输出 plan，否则 sendRewrite 后重取目标支视图取实际编号。
  */
 export async function runHistory(opts: HistoryOpts): Promise<number> {
-  const action = opts.positional[0];
-  if (!action) {
-    throw new UsageError('missing the history action', HISTORY_USAGE);
+  const [rawAction, rawRef, rawSeq] = opts.positional;
+  const action = rawAction as HistoryAction;
+  if (action !== 'reword' && action !== 'squash' && action !== 'drop' && action !== 'reset') {
+    throw new UsageError(
+      `history takes an action of reword, squash, drop or reset — got "${rawAction ?? ''}"`,
+      HISTORY_USAGE,
+    );
   }
-  const repo = resolveRepo({ dir: opts.dir, verb: 'history' });
-  if (repo === null) {
-    throw new CliError('E_LOCAL', 'history works inside a practice folder — cd into one (or `practi new <name> --base <file>` / `practi clone <owner>/<name>`)', EXIT.FAILED);
+  if (action === 'reword' && opts.message === undefined) {
+    throw new UsageError('reword takes the new message: -m "<msg>"', HISTORY_USAGE);
   }
-  const chain = repo.chain;
-  const practice = chain.owner === null ? chain.name : `${chain.owner}/${chain.name}`;
+  if ((action === 'drop' || action === 'reset') && opts.message !== undefined) {
+    throw new UsageError(`${action} takes no -m — only reword and squash take a message`, HISTORY_USAGE);
+  }
+  // 哈希不是合法的 <ref>（10.3）——history 改的是实例的历史，内容地址给不了支
+  if (rawRef === undefined || parseCloneRef(rawRef) === null || normalizeHashRef(rawRef) !== null) {
+    throw new UsageError(`history takes a practice address, not "${rawRef ?? ''}" — <owner>/<name>[@branch], anonymous/<name>/<seq>, or a bare <name> of your own`, HISTORY_USAGE);
+  }
+  const parsed = parseCloneRef(rawRef)!;
+  if (!/^\d+$/.test(rawSeq ?? '') || Number(rawSeq) < 1) {
+    throw new UsageError(`<seq> is the version number to rewrite — a positive integer, got "${rawSeq ?? ''}"`, HISTORY_USAGE);
+  }
+  const seqNum = Number(rawSeq);
+  const dataDir = opts.dataDir ?? defaultDataDir();
+  const remote = hubUrl();
+  const owner = parsed.owner ?? (await fetchMyUsername(dataDir, remote));
+  // 目标支＝ref 的 @branch 段（缺省＝默认支）；view.branch 是 hub 应答的现用支名
+  const view = await fetchDirectInstance(dataDir, remote, owner, parsed.name, parsed.seq, parsed.branch);
+  const branch = view.branch;
+  const chain = view.revisions;
+  const idx = chain.findIndex((c) => c.seq === seqNum);
+  if (idx === -1) {
+    throw new CliError(
+      'E_NOT_FOUND',
+      `v${seqNum} is not in the history of ${view.ref}@${branch}`,
+      EXIT.FAILED,
+      undefined,
+      undefined,
+      `practi log ${view.ref}@${branch}`,
+    );
+  }
 
-  if (action === 'reword') {
-    const tip = findCommit(repo, opts.positional[1] ?? '');
-    if (opts.message === undefined) {
-      throw new UsageError('reword needs the new message — pass -m <msg>', 'history reword <seq> -m <msg>');
-    }
-    tip.message = opts.message;
-    const warnings = dirty(repo);
+  // 动作专用的用法检查（先于任何写请求）
+  if (action === 'squash' && idx === 0) {
+    throw new UsageError(`v${seqNum} is the head of ${branch} — nothing comes after it to squash into (use drop)`, HISTORY_USAGE);
+  }
+  if (action === 'drop' && chain.length === 1) {
+    throw new UsageError('a branch needs at least one version', HISTORY_USAGE);
+  }
+  if (action === 'reset' && idx === 0) {
+    throw new UsageError(`v${seqNum} is already the head of ${branch}`, HISTORY_USAGE);
+  }
+
+  const newChain = transformChain(action, chain, idx, opts.message);
+  // 坐标用视图的现用名（账号/实例可能改名）；seq 是匿名三段的序号
+  const target: RewriteTarget = {
+    owner: view.owner.account,
+    name: view.name,
+    ...(parsed.seq !== undefined ? { seq: parsed.seq } : {}),
+    branch,
+  };
+  const plan = await planRewrite(dataDir, remote, target, { transform: () => newChain });
+
+  if (opts.dryRun === true) {
     printJson({
-      practice,
-      branch: chain.current,
-      action: 'reword',
-      seq: tip.seq,
-      root_hash: tip.root,
-      message: tip.message,
-      ...(warnings.length > 0 ? { warnings } : {}),
+      practice: plan.practice,
+      branch: plan.branch,
+      action,
+      dry_run: true,
+      dropped: plan.dropped,
+      commits: plan.chain.map((c) => ({ seq: c.seq, root_hash: c.root_hash, message: c.message })),
     });
     return 0;
   }
 
-  if (action === 'squash') {
-    const first = findCommit(repo, opts.positional[1] ?? '');
-    const second = chain.commits.find((c) => c.seq === first.seq + 1);
-    if (!second) {
-      throw new CliError('E_LOCAL', `v${first.seq} has no successor to squash into it`, EXIT.FAILED);
-    }
-    const beforeHead = chainHead(chain);
-    const before = parentsSnapshot(chain);
-    // 内容取后者的 root（squash = 两次编辑折叠成一次落定），parent 保持 first 的原 parent
-    first.root = second.root;
-    first.message = `${first.message}\n${second.message}`;
-    chain.commits = chain.commits.filter((c) => c !== second);
-    for (const [b, r] of Object.entries(chain.branches)) {
-      if (r === second.root) chain.branches[b] = first.root;
-    }
-    renumber(chain);
-    const warnings = dirty(repo, before);
-    const headNote = moveHeadFollowup(repo, beforeHead);
-    if (headNote !== null) warnings.push(headNote);
-    printJson({
-      practice,
-      branch: chain.current,
-      action: 'squash',
-      seq: first.seq,
-      squashed: [first.seq + 1],
-      root_hash: first.root,
-      ...(warnings.length > 0 ? { warnings } : {}),
-    });
-    return 0;
+  const reply = await sendRewrite(dataDir, target, plan, []);
+  // 成功后重取目标支视图：hub 重排过 seq，输出用实际编号
+  const after = await fetchDirectInstance(dataDir, remote, target.owner, target.name, target.seq, plan.branch);
+  // 留存版本的编号有变的 → 一行提示（pre-rewrite 的视图对 root 记 seq，逐条对）
+  const seqBefore = new Map(chain.map((c) => [c.root_hash, c.seq]));
+  if (after.revisions.some((r) => seqBefore.get(r.root_hash) !== r.seq)) {
+    hint(`version numbers were re-assigned — re-read them with practi log ${plan.practice}`);
   }
-
-  if (action === 'drop') {
-    const victim = findCommit(repo, opts.positional[1] ?? '');
-    const beforeHead = chainHead(chain);
-    const before = parentsSnapshot(chain);
-    const next = chain.commits.find((c) => c.parent === victim.root);
-    if (next) next.parent = victim.parent;
-    for (const [b, r] of Object.entries(chain.branches)) {
-      if (r === victim.root) chain.branches[b] = victim.parent;
-    }
-    chain.commits = chain.commits.filter((c) => c !== victim);
-    renumber(chain);
-    const warnings = dirty(repo, before);
-    const headNote = moveHeadFollowup(repo, beforeHead);
-    if (headNote !== null) warnings.push(headNote);
-    printJson({
-      practice,
-      branch: chain.current,
-      action: 'drop',
-      dropped: victim.seq,
-      head: chainHead(chain),
-      ...(warnings.length > 0 ? { warnings } : {}),
-    });
-    return 0;
-  }
-
-  if (action === 'reset') {
-    const target = findCommit(repo, opts.positional[1] ?? '');
-    const beforeHead = chainHead(chain);
-    const before = parentsSnapshot(chain);
-    chain.branches[chain.current] = target.root;
-    chain.commits = chain.commits.filter((c) => c.seq <= target.seq);
-    renumber(chain);
-    const warnings = dirty(repo, before);
-    const headNote = moveHeadFollowup(repo, beforeHead);
-    if (headNote !== null) warnings.push(headNote);
-    printJson({
-      practice,
-      branch: chain.current,
-      action: 'reset',
-      seq: target.seq,
-      head: chainHead(chain),
-      ...(warnings.length > 0 ? { warnings } : {}),
-    });
-    return 0;
-  }
-
-  throw new UsageError(`unknown history action "${action}"`, HISTORY_USAGE);
-}
-
-/** 按 seq 找链上的提交；找不到抛 E_LOCAL（消息沿用旧句） */
-function findCommit(repo: Repo, seqStr: string): ChainCommit {
-  const seq = Number(seqStr);
-  const c = repo.chain.commits.find((x) => x.seq === seq);
-  if (!c) throw new CliError('E_LOCAL', `no commit v${seqStr} in ${repo.chain.name} (practi log)`, EXIT.FAILED);
-  return c;
+  printJson({
+    practice: plan.practice,
+    branch: plan.branch,
+    action,
+    dry_run: false,
+    dropped: typeof reply.dropped === 'number' ? reply.dropped : plan.dropped,
+    commits: after.revisions.map((r) => ({ seq: r.seq, root_hash: r.root_hash, message: r.message })),
+  });
+  return 0;
 }

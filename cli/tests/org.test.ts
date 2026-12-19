@@ -3,11 +3,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parseDocument } from '@arshdelight/pop-sdk';
-import { chainOf, freePort, init, json, pop, runIn, tempDataDir, useHubUrl, restoreHubUrl, writeDoc } from './helpers.js';
+import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl } from './helpers.js';
 import { KNOWN_SCOPES, DEFAULT_LOGIN_SCOPES } from '../src/cli/scopes.js';
 
 /**
- * 组织席位（2026-12-16）：`--org` 落点（push 首推 / new --file / fork / collection new）、
+ * 组织席位（2026-12-16）：`--org` 落点（fork / collection new——push 的 --org 与 new --file
+ * 随本地实例模式退役，1.0 的组织落点走 `push --to <org>/<name>`）、
  * `ls --remote <组织>`（账号查无回落组织接口）、`ls --shared`（/api/auth/me 的 collaborations）、
  * search 行的 owner_kind 透传、scope 表的 org:manage。本地 mock hub 打桩，凭据直写配置家——
  * 与 fork.test.ts / discover.test.ts 同构；互斥预检（--org 与别名署名）断言零请求。
@@ -55,6 +56,10 @@ interface MockState {
   orgPatches: { org: string; body: Row }[];
   /** PATCH org 的姿态：null＝默认 200 { ok, name, changes }；否则回指定的状态码与应答体 */
   patchReply: { status: number; body: Row } | null;
+  /** org avatar（1.0 第 3b 步）的请求记录（org、method、content-type、原始 multipart 体） */
+  avatarRequests: { org: string; method: string; contentType?: string; body: string }[];
+  /** avatar 的覆写应答（403 非管理员等） */
+  avatarReply: { status: number; body: Row } | null;
 }
 
 let server: http.Server;
@@ -92,6 +97,8 @@ function resetHub(): void {
     orgInvites: [],
     orgPatches: [],
     patchReply: null,
+    avatarRequests: [],
+    avatarReply: null,
   };
 }
 
@@ -119,9 +126,12 @@ beforeAll(async () => {
     const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
     const p = url.pathname;
     let body: Row = {};
-    if (req.method === 'POST' || req.method === 'PATCH') {
+    // 原始体留一份（avatar 的 multipart 不能 JSON.parse）
+    let rawBody = '';
+    if (req.method === 'POST' || req.method === 'PATCH' || req.method === 'DELETE') {
+      rawBody = await readBody(req);
       try {
-        body = JSON.parse(await readBody(req)) as Row;
+        body = JSON.parse(rawBody) as Row;
       } catch {
         body = {};
       }
@@ -169,6 +179,28 @@ beforeAll(async () => {
         ...(mock.memberships !== null ? { memberships: mock.memberships } : {}),
       });
       return;
+    }
+    // ── org avatar（1.0 第 3b 步，规格 4.4）：POST multipart（字段 file）/ DELETE 幂等 ──
+    const orgAvatar = /^\/api\/v1\/orgs\/([^/]+)\/avatar$/.exec(p);
+    if (orgAvatar) {
+      mock.avatarRequests.push({
+        org: decodeURIComponent(orgAvatar[1]!),
+        method: req.method ?? '',
+        contentType: req.headers['content-type'],
+        body: rawBody,
+      });
+      if (mock.avatarReply !== null) {
+        respond(res, mock.avatarReply.status, mock.avatarReply.body);
+        return;
+      }
+      if (req.method === 'POST') {
+        respond(res, 200, { avatarUrl: 'https://cdn.example.example/org-avatar.png' });
+        return;
+      }
+      if (req.method === 'DELETE') {
+        respond(res, 200, { ok: true });
+        return;
+      }
     }
     // ── org 命令组的桩（2026-12-16 ⑦b）──
     const orgInfo = /^\/api\/v1\/orgs\/(?!invitations$)([^/]+)$/.exec(p);
@@ -377,60 +409,7 @@ async function hubHome(anonymous = false): Promise<string> {
 }
 
 /** 带一篇首版修订的实例文件夹（push 用） */
-async function practiceWithCommit(home: string, name = 'p'): Promise<string> {
-  const parent = tempDataDir();
-  const file = writeDoc(parent, 'seed-doc.json', DOC);
-  const created = await runIn(parent, home, ['new', name, '--base', file]);
-  if (created.code !== 0) throw new Error(`new failed: ${created.stdout}\n${created.stderr}`);
-  return path.join(parent, name);
-}
-
 describe('创建到组织：--org 的请求体与成功输出', () => {
-  it('push --org（首推）：创建请求带 org、不带 alias 键；owner/owner_kind 回填输出与链文件', async () => {
-    const home = await hubHome();
-    const repo = await practiceWithCommit(home);
-    const r = await runIn(repo, home, ['push', '--org', ORG]);
-    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    expect(mock.createdInstances).toEqual([{ name: 'p', visibility: 'PRIVATE', org: ORG }]);
-    const out = json(r.stdout) as Record<string, unknown>;
-    expect(out).toMatchObject({ practice: `${ORG}/p`, branch: 'main', created: true, action: 'pushed', owner_kind: 'org' });
-    expect(chainOf(repo).owner).toBe(ORG);
-    expect(r.stderr).toContain(`practi visibility ${ORG}/p public`);
-  });
-
-  it('push --org --alias ""（显式主名）：允许，请求仍是 org 不带 alias', async () => {
-    const home = await hubHome();
-    const repo = await practiceWithCommit(home, 'main-signed');
-    const r = await runIn(repo, home, ['push', '--org', ORG, '--alias', '']);
-    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    expect(mock.createdInstances).toEqual([{ name: 'main-signed', visibility: 'PRIVATE', org: ORG }]);
-    expect(json(r.stdout)).toMatchObject({ practice: `${ORG}/main-signed`, owner_kind: 'org' });
-  });
-
-  it('new --file --org：创建请求带 org、不带 alias；成功输出带 owner_kind 与 instance', async () => {
-    const home = await hubHome();
-    const file = writeDoc(tempDataDir(), 'hub-only.json', DOC);
-    const r = await pop(home, ['new', 'hub-only', '--file', file, '--org', ORG]);
-    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    expect(mock.createdInstances).toEqual([{ name: 'hub-only', visibility: 'PRIVATE', org: ORG }]);
-    const out = json(r.stdout) as { practice: string; revision: { seq: number }; instance: Row; owner_kind?: string };
-    expect(out.practice).toBe('hub-only');
-    expect(out.revision.seq).toBe(1);
-    expect(out.instance).toMatchObject({ owner: ORG, owner_kind: 'org' });
-    expect(out.owner_kind).toBe('org');
-  });
-
-  it('fork --org：请求体恰为 { org }；输出 hub 应答原样（owner=组织、owner_kind=org）', async () => {
-    const home = await hubHome();
-    mock.views.set('alice/deploy', 'alice');
-    const r = await pop(home, ['fork', 'alice/deploy', '--org', ORG]);
-    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    expect(mock.forkPosts).toEqual([{ owner: 'alice', name: 'deploy', body: { org: ORG } }]);
-    const out = json(r.stdout) as Row;
-    expect(out).toMatchObject({ owner: ORG, owner_kind: 'org', name: 'deploy', forked_from: { owner: 'alice', name: 'deploy' } });
-    expect(r.stderr).toContain('`practi clone deploy`');
-  });
-
   it('collection new --org：请求体恰为 { name, org }；输出 owner_kind 原样', async () => {
     const home = await hubHome();
     const r = await pop(home, ['collection', 'new', 'team-list', '--org', ORG]);
@@ -439,68 +418,15 @@ describe('创建到组织：--org 的请求体与成功输出', () => {
     expect(json(r.stdout)).toMatchObject({ name: 'team-list', owner: ORG, owner_kind: 'org' });
   });
 
-  it('组织名下的实例在 hub 404（被删）：原样报错，链文件的 owner 不被当成账号改名改写', async () => {
-    const home = await hubHome();
-    const repo = await practiceWithCommit(home, 'gone');
-    const first = await runIn(repo, home, ['push', '--org', ORG]);
-    expect(first.code).toBe(0);
-    expect(chainOf(repo).owner).toBe(ORG);
-    mock.views.delete(`${ORG}/gone`); // 实例从 hub 上消失
-    const r = await runIn(repo, home, ['push']);
-    expect(r.code).toBe(1);
-    const body = json(r.stdout).error;
-    expect(body.code).toBe('E_INSTANCE_NOT_FOUND');
-    expect(body.hint).toContain('this address no longer resolves');
-    expect(chainOf(repo).owner).toBe(ORG); // 链文件原样
-  });
 });
 
 describe('--org 的本地预检：E_USAGE、退出 64、零请求', () => {
-  it('push --org 与显式 --alias 同给 → 64；PRACTI_ALIAS 同给 → 64；本机 alias use 记录同给 → 64', async () => {
-    const home = await hubHome();
-    const flagged = await pop(home, ['push', '--org', ORG, '--alias', 'bot']);
-    expect(flagged.code).toBe(64);
-    const flaggedBody = json(flagged.stdout).error;
-    expect(flaggedBody.code).toBe('E_USAGE');
-    expect(flaggedBody.message).toContain('no alias signature');
-    expect(flaggedBody.message).toContain('bot');
-    expect(flaggedBody.usage).toBe('practi push [--force] [--alias <name>] [--org <org>]');
-
-    const env = await pop(home, ['push', '--org', ORG], { env: { PRACTI_ALIAS: 'bot' } });
-    expect(env.code).toBe(64);
-    expect(json(env.stdout).error.code).toBe('E_USAGE');
-    expect(json(env.stdout).error.message).toContain('bot');
-
-    // 本机记录那档：alias use bot（纯本地）之后，不带 --alias 也拦
-    const used = await pop(home, ['alias', 'use', 'bot']);
-    expect(used.code).toBe(0);
-    const stored = await pop(home, ['push', '--org', ORG]);
-    expect(stored.code).toBe(64);
-    expect(json(stored.stdout).error.message).toContain('bot');
-
-    expect(mock.requests).toEqual([]);
-  });
-
-  it('new：--org 不带 --file → 64（同 --alias 的处理）；--file 与 --alias 同给 → 64', async () => {
-    const home = await hubHome();
-    const noFile = await pop(home, ['new', 'x', '--org', ORG]);
-    expect(noFile.code).toBe(64);
-    expect(json(noFile.stdout).error.code).toBe('E_USAGE');
-    expect(json(noFile.stdout).error.message).toContain('--org only applies with --file');
-
-    const file = writeDoc(tempDataDir(), 'hub-only.json', DOC);
-    const conflict = await pop(home, ['new', 'hub-only', '--file', file, '--org', ORG, '--alias', 'bot']);
-    expect(conflict.code).toBe(64);
-    expect(json(conflict.stdout).error.message).toContain('no alias signature');
-    expect(mock.requests).toEqual([]);
-  });
-
   it('fork / collection new：--org 与 --alias 同给 → 64，零请求', async () => {
     const home = await hubHome();
     const fork = await pop(home, ['fork', 'alice/deploy', '--org', ORG, '--alias', 'bot']);
     expect(fork.code).toBe(64);
     expect(json(fork.stdout).error.code).toBe('E_USAGE');
-    expect(json(fork.stdout).error.usage).toBe('practi fork <owner>/<name> [--name <n>] [--private] [--mirror] [--alias <n>] [--org <org>] [--clone [--dir <path>]]');
+    expect(json(fork.stdout).error.usage).toBe('practi fork <owner>/<name> [--name <n>] [--private] [--mirror] [--alias <n>] [--org <org>]');
 
     const col = await pop(home, ['collection', 'new', 'team-list', '--org', ORG, '--alias', 'bot']);
     expect(col.code).toBe(64);
@@ -524,23 +450,6 @@ describe('--org 的本地预检：E_USAGE、退出 64、零请求', () => {
     expect(mock.requests).toEqual([]);
   });
 
-  it('--org 空串 → 64；push 非首推带 --org → 64（落点首推已定）', async () => {
-    const home = await hubHome();
-    const empty = await pop(home, ['push', '--org', '']);
-    expect(empty.code).toBe(64);
-    expect(json(empty.stdout).error.message).toContain('--org expects an organization name');
-
-    const repo = await practiceWithCommit(home, 'twice');
-    const first = await runIn(repo, home, ['push', '--org', ORG]);
-    expect(first.code).toBe(0);
-    const before = mock.requests.length;
-    const second = await runIn(repo, home, ['push', '--org', ORG]);
-    expect(second.code).toBe(64);
-    const body = json(second.stdout).error;
-    expect(body.code).toBe('E_USAGE');
-    expect(body.message).toContain('--org applies to the first push only');
-    expect(mock.requests.length).toBe(before); // 不发请求
-  });
 });
 
 describe('位置参数上限：多写的段 → 64 E_USAGE、零请求（2026-12-17 发版前审查）', () => {
@@ -580,7 +489,7 @@ describe('位置参数上限：多写的段 → 64 E_USAGE、零请求（2026-12
   });
 });
 
-describe('ls --remote <组织>：账号查无回落组织接口', () => {
+describe('ls <组织>：账号查无回落组织接口', () => {
   it('账号 404 → 组织接口（带 Bearer）：行与“我的”同形状，owner_kind=org，缺的字段不出键', async () => {
     const home = await hubHome();
     mock.orgRows = [
@@ -594,7 +503,7 @@ describe('ls --remote <组织>：账号查无回落组织接口', () => {
       }),
       orgRow('bare', { head_name: null, head_content: null, revision_count: undefined, updated_at: null }),
     ];
-    const r = await pop(home, ['ls', '--remote', ORG]);
+    const r = await pop(home, ['ls', ORG]);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     const orgReqs = mock.requests.filter((q) => q.path === `/api/v1/orgs/${ORG}/instances`);
     expect(orgReqs).toHaveLength(1);
@@ -631,7 +540,7 @@ describe('ls --remote <组织>：账号查无回落组织接口', () => {
     const home = await hubHome();
     mock.accountKnown = true;
     mock.accountRows = [{ owner: 'alice', name: 'deploy-ssr', head_name: 'Deploy an SSR app', updated_at: '2026-11-21T03:00:00.000Z' }];
-    const r = await pop(home, ['ls', '--remote', 'alice']);
+    const r = await pop(home, ['ls', 'alice']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     expect(JSON.parse(r.stdout)).toEqual([
       { owner: 'alice', name: 'deploy-ssr', title: 'Deploy an SSR app', description: null, updated: '2026-11-21T03:00:00.000Z', owner_kind: 'profile' },
@@ -642,7 +551,7 @@ describe('ls --remote <组织>：账号查无回落组织接口', () => {
   it('两条都查无（组织 404 E_ORG_NOT_FOUND）→ E_NOT_FOUND「no account or organization named」；未登录 → 同码，hint 点明组织要登录', async () => {
     const home = await hubHome();
     mock.orgMode = 'notfound';
-    const both = await pop(home, ['ls', '--remote', 'ghost']);
+    const both = await pop(home, ['ls', 'ghost']);
     expect(both.code).toBe(1);
     const body = json(both.stdout).error;
     expect(body.code).toBe('E_NOT_FOUND');
@@ -651,7 +560,7 @@ describe('ls --remote <组织>：账号查无回落组织接口', () => {
 
     const anon = await hubHome(true);
     mock.orgMode = 'notfound';
-    const out = await pop(anon, ['ls', '--remote', 'ghost']);
+    const out = await pop(anon, ['ls', 'ghost']);
     expect(out.code).toBe(1);
     const anonBody = json(out.stdout).error;
     expect(anonBody.code).toBe('E_NOT_FOUND');
@@ -663,7 +572,7 @@ describe('ls --remote <组织>：账号查无回落组织接口', () => {
   it('老 hub（组织路由 404 无码）→ E_HUB_UNSUPPORTED 不写版本号；org 回 400 E_SCHEMA 同码', async () => {
     const home = await hubHome();
     mock.orgMode = 'oldhub';
-    const old = await pop(home, ['ls', '--remote', ORG]);
+    const old = await pop(home, ['ls', ORG]);
     expect(old.code).toBe(1);
     const oldBody = json(old.stdout).error;
     expect(oldBody.code).toBe('E_HUB_UNSUPPORTED');
@@ -671,7 +580,7 @@ describe('ls --remote <组织>：账号查无回落组织接口', () => {
     expect(oldBody.message).not.toMatch(/v0\.\d/);
 
     mock.orgMode = 'schema';
-    const schema = await pop(home, ['ls', '--remote', ORG]);
+    const schema = await pop(home, ['ls', ORG]);
     expect(schema.code).toBe(1);
     expect(json(schema.stdout).error.code).toBe('E_HUB_UNSUPPORTED');
     expect(json(schema.stdout).error.message).toContain('does not support organizations');
@@ -704,16 +613,11 @@ describe('ls --shared：我协作的实例', () => {
     expect(r.stderr).toContain('no collaborations');
   });
 
-  it('--shared 与 --remote 同给 → 64；--shared 带账号 → 64；未登录 → 退出 2', async () => {
+  it('--shared 带账号 → 64（--shared 只列我协作的）；未登录 → 退出 2', async () => {
     const home = await hubHome();
-    const both = await pop(home, ['ls', '--shared', '--remote']);
-    expect(both.code).toBe(64);
-    expect(json(both.stdout).error.code).toBe('E_USAGE');
-    expect(json(both.stdout).error.message).toContain('mutually exclusive');
-
     const withOwner = await pop(home, ['ls', '--shared', 'alice']);
     expect(withOwner.code).toBe(64);
-    expect(json(withOwner.stdout).error.message).toContain('an account goes with --remote');
+    expect(json(withOwner.stdout).error.message).toContain('it takes no account name');
 
     const anon = await hubHome(true);
     const out = await pop(anon, ['ls', '--shared']);
@@ -722,14 +626,14 @@ describe('ls --shared：我协作的实例', () => {
   });
 });
 
-describe('search --remote：owner_kind 原样带出', () => {
+describe('search：owner_kind 原样带出', () => {
   it('结果行 hub 给了 owner_kind 就透传，没给就不出键', async () => {
     const home = await hubHome(true);
     mock.searchRows = [
       { owner: ORG, name: 'org-guide', description: null, head_name: 'Org guide', head_content: null, updated_at: '2026-12-16T00:00:00.000Z', revision_count: 2, owner_kind: 'org' },
       { owner: 'bob', name: 'plain-guide', description: null, head_name: 'Plain guide', head_content: null, updated_at: '2026-12-16T00:00:00.000Z', revision_count: 2 },
     ];
-    const r = await pop(home, ['search', '--remote']);
+    const r = await pop(home, ['search']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     const rows = (json(r.stdout) as { results: Row[] }).results;
     expect(rows[0]).toMatchObject({ ref: `${ORG}/org-guide`, owner_kind: 'org' });
@@ -748,56 +652,6 @@ describe('scope 表：org:manage', () => {
 });
 
 describe('落点校验（A0）：老 hub 静默忽略 org 键，带 --org 的创建成功后拦下', () => {
-  it('push --org：创建应答不带 owner_kind → E_HUB_UNSUPPORTED，message 带建出来的地址与删除命令；chain.owner 保持 null', async () => {
-    const home = await hubHome();
-    mock.ignoreOrg = true;
-    const repo = await practiceWithCommit(home, 'p');
-    const r = await runIn(repo, home, ['push', '--org', ORG]);
-    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(1);
-    const body = json(r.stdout).error;
-    expect(body.code).toBe('E_HUB_UNSUPPORTED');
-    expect(body.message).toContain(`"${ME}/p"`);
-    expect(body.message).toContain(`practi delete ${ME}/p --yes`);
-    expect(chainOf(repo).owner).toBeNull(); // 没有被写成组织名
-  });
-
-  it('push --org 首推撞名、组织里查无同名（探组织 404）→ E_HUB_UNSUPPORTED；chain.owner 保持 null', async () => {
-    const home = await hubHome();
-    mock.dupNames.add('dup');
-    const repo = await practiceWithCommit(home, 'dup');
-    const r = await runIn(repo, home, ['push', '--org', ORG]);
-    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(1);
-    const body = json(r.stdout).error;
-    expect(body.code).toBe('E_HUB_UNSUPPORTED');
-    expect(body.message).toContain('already exists under your account');
-    expect(chainOf(repo).owner).toBeNull();
-    // 探的是组织名下的地址
-    expect(mock.requests.some((q) => q.method === 'GET' && q.path === `/api/v1/instances/${ORG}/dup`)).toBe(true);
-  });
-
-  it('push --org 首推撞名、组织里确有同名（探组织 200）→ 回填组织名照常推', async () => {
-    const home = await hubHome();
-    mock.dupNames.add('dup');
-    mock.views.set(`${ORG}/dup`, ORG);
-    const repo = await practiceWithCommit(home, 'dup');
-    const r = await runIn(repo, home, ['push', '--org', ORG]);
-    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    expect(json(r.stdout)).toMatchObject({ practice: `${ORG}/dup`, created: true, action: 'pushed' });
-    expect(chainOf(repo).owner).toBe(ORG);
-  });
-
-  it('new --file --org：创建应答不带 owner_kind → E_HUB_UNSUPPORTED，且首版请求没有发出', async () => {
-    const home = await hubHome();
-    mock.ignoreOrg = true;
-    const file = writeDoc(tempDataDir(), 'hub-only.json', DOC);
-    const r = await pop(home, ['new', 'hub-only', '--file', file, '--org', ORG]);
-    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(1);
-    const body = json(r.stdout).error;
-    expect(body.code).toBe('E_HUB_UNSUPPORTED');
-    expect(body.message).toContain(`"${ME}/hub-only"`);
-    expect(mock.requests.some((q) => q.method === 'POST' && q.path.includes('/branches/main/revisions'))).toBe(false);
-  });
-
   it('fork --org：副本应答不带 owner_kind → E_HUB_UNSUPPORTED，message 带个人名下的地址', async () => {
     const home = await hubHome();
     mock.ignoreOrg = true;
@@ -1095,5 +949,65 @@ describe('org rename / set：PATCH 的请求体、本地预检与失败 hint（�
     const body = json(r.stdout).error;
     expect(body.code).toBe('E_FORBIDDEN');
     expect(body.hint).toContain('owners and admins');
+  });
+});
+
+describe('org avatar（1.0 第 3b 步，规格 4.4）：multipart 字段 file、--remove 走 DELETE', () => {
+  it('传文件 → POST multipart/form-data（字段 file、带 filename），stdout＝{ avatar_url }（与 alias／account 头像同形）', async () => {
+    resetHub();
+    const home = await hubHome();
+    const pic = path.join(tempDataDir(), 'pic.png');
+    fs.writeFileSync(pic, Buffer.from('png bytes for the org avatar test', 'utf8'));
+    const r = await pop(home, ['org', 'avatar', ORG, pic]);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(json(r.stdout)).toEqual({ avatar_url: 'https://cdn.example.example/org-avatar.png' });
+    expect(mock.avatarRequests).toHaveLength(1);
+    const req = mock.avatarRequests[0]!;
+    expect(req).toMatchObject({ org: ORG, method: 'POST' });
+    expect(req.contentType ?? '').toMatch(/^multipart\/form-data; boundary=/);
+    expect(req.body).toContain('form-data; name="file"'); // 字段名照 hub 的 formData 取键
+    expect(req.body).toContain('filename="pic.png"');
+    expect(req.body).toContain('png bytes for the org avatar test');
+  });
+
+  it('--remove → DELETE，stdout＝{ avatar_url: null }；文件与 --remove 同给 → 64 零请求', async () => {
+    resetHub();
+    const home = await hubHome();
+    const r = await pop(home, ['org', 'avatar', ORG, '--remove']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(json(r.stdout)).toEqual({ avatar_url: null });
+    expect(mock.avatarRequests[0]).toMatchObject({ org: ORG, method: 'DELETE' });
+
+    const pic = path.join(tempDataDir(), 'pic.png');
+    fs.writeFileSync(pic, Buffer.from('x', 'utf8'));
+    const both = await pop(home, ['org', 'avatar', ORG, pic, '--remove']);
+    expect(both.code).toBe(64);
+    expect(json(both.stdout).error.message).toContain('not both');
+    expect(mock.avatarRequests).toHaveLength(1); // 用法错零请求
+
+    const none = await pop(home, ['org', 'avatar', ORG]);
+    expect(none.code).toBe(64);
+    expect(json(none.stdout).error.message).toContain('--remove to drop the organization avatar');
+  });
+
+  it('非法扩展名 → 64 不发请求；非管理员（hub 403 E_FORBIDDEN）→ 退出 3，hint 提到 owners and admins', async () => {
+    resetHub();
+    const home = await hubHome();
+    const txt = path.join(tempDataDir(), 'pic.txt');
+    fs.writeFileSync(txt, Buffer.from('not an image', 'utf8'));
+    const bad = await pop(home, ['org', 'avatar', ORG, txt]);
+    expect(bad.code).toBe(64);
+    expect(json(bad.stdout).error.message).toMatch(/use png, jpeg, webp or gif/);
+    expect(mock.avatarRequests).toHaveLength(0);
+
+    mock.avatarReply = { status: 403, body: { error: 'Forbidden', code: 'E_FORBIDDEN' } };
+    const pic = path.join(tempDataDir(), 'pic.png');
+    fs.writeFileSync(pic, Buffer.from('png bytes here', 'utf8'));
+    const denied = await pop(home, ['org', 'avatar', ORG, pic]);
+    expect(denied.code).toBe(3);
+    const body = json(denied.stdout).error;
+    expect(body.code).toBe('E_FORBIDDEN');
+    expect(body.hint).toContain('owners and admins');
+    expect(mock.avatarRequests).toHaveLength(1);
   });
 });

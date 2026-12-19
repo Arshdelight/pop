@@ -7,14 +7,14 @@ import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl } from
 
 /**
  * fork 与 set 的镜像/讨论开关（mock hub 集成，2026-11-29）：
- * - `fork <owner>/<name> [--name n] [--private] [--mirror] [--clone [--dir]]`：
+ * - `fork <owner>/<name> [--name n] [--private] [--mirror]`：
  *   POST /api/v1/instances/{o}/{n}/forks——四种错误码（E_FORK_SELF / 404 不区分 /
  *   E_NOTHING_TO_FORK / E_DUPLICATE）与缺省规则（名字沿用上游、可见性跟随上游）照 hub 侧事实
  * - `set <owner>/<name> --mirror on|off --issues on|off`：PATCH 的四个镜像错误码
  *   （E_MIRROR_NOT_FORK / E_MIRROR_MODIFIED / E_MIRROR_UPSTREAM_UNAVAILABLE / E_MIRROR_READ_ONLY）
  * 本地 mock 打桩六个端点（GET me、GET instances 列表、POST forks、GET/PATCH 实例视图、
  * GET 修订），凭据直写配置家——与 discover.test.ts / direct-write.test.ts 同构。
- * 4b-3 起两个命令的 stdout 都是单个 JSON 值：fork = hub 应答原样（--clone 加 clone 键）、
+ * 4b-3 起两个命令的 stdout 都是单个 JSON 值：fork = hub 应答原样、
  * set = 最后一次 PATCH 的 hub 应答；错误一律是统一错误出口的 JSON 对象。
  * 全部走 127.0.0.1，不碰真实网络。
  */
@@ -64,7 +64,7 @@ let forkPosts: { owner: string; name: string; body: Record<string, unknown> }[];
 let patches: { owner: string; name: string; body: Record<string, unknown> }[];
 /** 收到的全部请求（方法、路径、body）——「零请求」断言用 */
 let requests: { method: string; path: string; body?: unknown }[];
-/** 一次性失败：下一次 GET 修订回 404（fork --clone 的失败路径用） */
+/** 一次性失败：下一次 GET 修订回 404（模拟上游修订不可读） */
 let failNextRevisionGet: boolean;
 /** 一次性失败：下一次带 description 的 PATCH 回 E_CONTENT_REJECTED（set 分两步、第二步失败用） */
 let rejectDescriptions: boolean;
@@ -355,7 +355,7 @@ describe('practi fork：POST /forks 的请求体与输出', () => {
       forked_from: { owner: 'alice', name: 'deploy', ref: 'alice/deploy' },
       mirror: false,
     });
-    expect(r.stderr).toMatch(/next:    get a local folder with `practi clone deploy`/);
+    expect(r.stderr).toMatch(/next:    pull it and edit: `practi pull tester\/deploy` — push sends a new version/);
   });
 
   it('--name my-deploy --private：body 带 name 与 visibility；应答 visibility=PRIVATE', async () => {
@@ -387,7 +387,7 @@ describe('practi fork：POST /forks 的请求体与输出', () => {
     expect(bare.code).toBe(64);
     expect(json(bare.stdout).error.code).toBe('E_USAGE');
     expect(json(bare.stdout).error.message).toContain("a fork copies someone else's practice — give its full address: `practi fork <owner>/<name>`");
-    expect(json(bare.stdout).error.usage).toBe('practi fork <owner>/<name> [--name <n>] [--private] [--mirror] [--alias <n>] [--org <org>] [--clone [--dir <path>]]');
+    expect(json(bare.stdout).error.usage).toBe('practi fork <owner>/<name> [--name <n>] [--private] [--mirror] [--alias <n>] [--org <org>]');
 
     const branchy = await pop(home, ['fork', 'alice/deploy@main']);
     expect(branchy.code).toBe(64);
@@ -448,35 +448,7 @@ describe('practi fork：POST /forks 的请求体与输出', () => {
     expect(forkPosts[0]!.owner).toBe('anonymous');
     expect(forkPosts[0]!.name).toBe('origin');
     expect(json(r.stdout)).toMatchObject({ name: 'origin', forked_from: { ref: 'anonymous/origin/2' } });
-    expect(r.stderr).toContain('`practi clone origin`');
-  });
-});
-
-describe('practi fork --clone：fork 完顺手克隆', () => {
-  it('克隆成功：hub 应答上多一个 clone 键（path/branch/head/revisions）', async () => {
-    resetHub();
-    seedUpstream();
-    const home = await hubHome();
-    const dir = path.join(tempDataDir(), 'deploy');
-    const r = await pop(home, ['fork', 'alice/deploy', '--clone', '--dir', dir]);
-    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    const body = json(r.stdout) as { name: string; clone: { path: string; branch: string; head: string | null; revisions: number } };
-    expect(body.name).toBe('deploy');
-    expect(body.clone).toEqual({ path: dir, branch: 'main', head: UPSTREAM_ROOT, revisions: 1 });
-    expect(fs.existsSync(path.join(dir, 'deploy.json'))).toBe(true);
-  });
-
-  it('克隆失败（修订接口 404）：stderr 提示 fork 还在 hub 上可稍后再 clone，错误对象是 E_CLONE_INCOMPLETE', async () => {
-    resetHub();
-    seedUpstream();
-    failNextRevisionGet = true;
-    const home = await hubHome();
-    const dir = path.join(tempDataDir(), 'deploy');
-    const r = await pop(home, ['fork', 'alice/deploy', '--clone', '--dir', dir]);
-    expect(r.code).toBe(1);
-    expect(r.stderr).toContain('note: the fork tester/deploy exists on the hub');
-    expect(r.stderr).toContain('`practi clone deploy`');
-    expect(json(r.stdout).error.code).toBe('E_CLONE_INCOMPLETE');
+    expect(r.stderr).toContain('`practi pull tester/origin`');
   });
 });
 
@@ -542,7 +514,7 @@ describe('practi set --mirror/--issues：PATCH 请求体与输出', () => {
     const body = json(r.stdout).error;
     expect(body.code).toBe('E_USAGE');
     expect(body.message).toContain('--mirror expects on or off');
-    expect(body.usage).toMatch(/practi set <owner>\/<name>/);
+    expect(body.usage).toMatch(/practi set <ref>/);
     expect(patches).toHaveLength(before);
     expect(requests.filter((q) => q.method === 'PATCH')).toHaveLength(0);
   });

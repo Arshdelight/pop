@@ -5,17 +5,14 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { parseDocument } from '@arshdelight/pop-sdk';
 import { ACCOUNT_NAME_MAX, validateNameInput } from '@arshdelight/pop-sdk/names';
 import {
-  chainOf,
   freePort,
   init,
   json,
   pop,
-  runIn,
   tempDataDir,
   useHubUrl,
   restoreHubUrl,
-  writeDoc,
-} from './helpers.js';
+  } from './helpers.js';
 
 /**
  * practi alias（2026-12-11 别名署名，替代退役的 sub-account）：
@@ -469,14 +466,6 @@ async function hubHome(): Promise<string> {
 }
 
 /** 带一篇首版修订的实例文件夹（push 用） */
-async function practiceWithCommit(home: string): Promise<string> {
-  const parent = tempDataDir();
-  const file = writeDoc(parent, 'seed-doc.json', DOC);
-  const created = await runIn(parent, home, ['new', 'p', '--base', file]);
-  if (created.code !== 0) throw new Error(`new failed: ${created.stdout}\n${created.stderr}`);
-  return path.join(parent, 'p');
-}
-
 function signatureFile(home: string): { schema: number; signatures: Record<string, string> } {
   return JSON.parse(fs.readFileSync(path.join(home, 'accounts', 'signature.json'), 'utf8'));
 }
@@ -1000,45 +989,7 @@ describe('署名三级选法：flag > env > stored；--alias "" 压过 env', () 
   });
 });
 
-describe('创建型命令的 body.alias', () => {
-  it('new --file：POST /instances 的 body.alias＝署名；不带 --file 给 --alias → 64', async () => {
-    const home = await hubHome();
-    // 假 hub 与真 hub 同口径校验署名：先用到的别名入表（这条只断言请求形状，不测自动建）
-    aliases.push({ name: 'alpha', createdAt: '2026-12-11T02:00:00.000Z', instanceCount: 0, collectionCount: 0 });
-    await pop(home, ['alias', 'use', 'bot']);
-    const parent = tempDataDir();
-    const file = writeDoc(parent, 'first.json', DOC);
-    const r = await runIn(parent, home, ['new', 'np', '--file', file, '--alias', 'alpha']);
-    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    expect(createdInstances[0]).toEqual({ name: 'np', visibility: 'PRIVATE', alias: 'alpha' });
-
-    const local = await runIn(parent, home, ['new', 'nope', '--alias', 'alpha']);
-    expect(local.code).toBe(64);
-    expect(json(local.stdout).error.message).toContain('--alias only applies with --file');
-  });
-
-  it('push 首推：创建请求带 alias；E_DUPLICATE 回退按署名段（chain.owner=别名）', async () => {
-    const home = await hubHome();
-    await pop(home, ['alias', 'use', 'bot']);
-    const repo = await practiceWithCommit(home);
-    const ok = await runIn(repo, home, ['push']);
-    expect(ok.code, `stdout=${ok.stdout} stderr=${ok.stderr}`).toBe(0);
-    expect(createdInstances.at(-1)).toEqual({ name: 'p', visibility: 'PRIVATE', alias: 'bot' });
-    // 假 hub 与真 hub 同口径：别名下建出来的实例 owner＝别名段（此前桩恒回登录账号）
-    expect(chainOf(repo).owner).toBe('bot');
-
-    // 撞名回退：下一个文件夹首推时 hub 回 409，owner 落到署名段
-    duplicateOnCreate = true;
-    const repo2 = await practiceWithCommit(home);
-    const dup = await runIn(repo2, home, ['push']);
-    expect(dup.code, `stdout=${dup.stdout} stderr=${dup.stderr}`).toBe(0);
-    expect(chainOf(repo2).owner).toBe('bot');
-    expect(json(dup.stdout).practice).toBe('bot/p');
-    // 视图按署名段地址取
-    expect(requests.some((q) => q.path === '/api/v1/instances/bot/p')).toBe(true);
-    duplicateOnCreate = false;
-  });
-
+describe('创建型命令的 body.alias（fork / collection new；push 首推与 new --file 随本地实例模式退役）', () => {
   it('fork / collection new：body.alias 都带署名（本机记录来源）', async () => {
     const home = await hubHome();
     await pop(home, ['alias', 'use', 'bot']);
@@ -1153,32 +1104,7 @@ function expectNothingWasCreated(name: string): void {
   expect(aliases.some((a) => a.name === name)).toBe(false);
 }
 
-describe('显式 --alias 查无就建：六个入口的 400 → 建别名 → 重发成功流', () => {
-  it('push --alias Nova：建 nova 再发一遍，退出 0，实例落 nova 名下、stderr 有建成行', async () => {
-    const home = await hubHome();
-    const repo = await practiceWithCommit(home);
-    const r = await runIn(repo, home, ['push', '--alias', 'Nova']);
-    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    assertAutoCreateFlow('POST', '/api/v1/instances');
-    expectCreatedHint(r.stderr);
-    expect(aliases.some((a) => a.name === 'nova')).toBe(true);
-    expect(chainOf(repo).owner).toBe('nova');
-    expect(createdInstances.at(-1)).toEqual({ name: 'p', visibility: 'PRIVATE', alias: 'nova' });
-    expect(json(r.stdout).practice).toBe('nova/p');
-  });
-
-  it('new --file --alias Nova：同流，stdout 的 instance.owner＝nova', async () => {
-    const home = await hubHome();
-    const parent = tempDataDir();
-    const file = writeDoc(parent, 'hub-doc.json', DOC);
-    const r = await runIn(parent, home, ['new', 'np', '--file', file, '--alias', 'Nova']);
-    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    assertAutoCreateFlow('POST', '/api/v1/instances');
-    expectCreatedHint(r.stderr);
-    expect(aliases.some((a) => a.name === 'nova')).toBe(true);
-    expect(json(r.stdout).instance.owner).toBe('nova');
-  });
-
+describe('显式 --alias 查无就建：四个入口的 400 → 建别名 → 重发成功流（push/new --file 随本地实例模式退役）', () => {
   it('fork --alias Nova：同流，应答 owner＝nova', async () => {
     const home = await hubHome();
     const r = await pop(home, ['fork', 'alice/deploy', '--alias', 'Nova']);
@@ -1217,17 +1143,6 @@ describe('显式 --alias 查无就建：六个入口的 400 → 建别名 → �
 });
 
 describe('不触发自动建：别名已在、主名、非显式来源', () => {
-  it('push --alias Bot（别名已在表里）：零建别名请求，署名请求只发一次', async () => {
-    const home = await hubHome();
-    const repo = await practiceWithCommit(home);
-    const r = await runIn(repo, home, ['push', '--alias', 'Bot']);
-    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    expect(r.stderr).not.toContain('created it');
-    expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/aliases')).toHaveLength(0);
-    expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/instances')).toHaveLength(1);
-    expect(createdInstances.at(-1)).toEqual({ name: 'p', visibility: 'PRIVATE', alias: 'bot' });
-  });
-
   it('--alias ""（主名）：别名逻辑完全不参与', async () => {
     const home = await hubHome();
     const r = await pop(home, ['collection', 'new', 'c-main', '--alias', '']);
@@ -1235,28 +1150,6 @@ describe('不触发自动建：别名已在、主名、非显式来源', () => {
     expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/aliases')).toHaveLength(0);
     expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/collections')).toHaveLength(1);
     expect(collectionCreates.at(-1)).toEqual({ name: 'c-main', alias: '' });
-  });
-
-  it('本机记录查无不建：alias use ghost 后 push → E_ALIAS_NOT_FOUND 点名来源与出路', async () => {
-    const home = await hubHome();
-    await pop(home, ['alias', 'use', 'ghost']);
-    const repo = await practiceWithCommit(home);
-    const r = await runIn(repo, home, ['push']);
-    expect(r.code).toBe(1);
-    const body = json(r.stdout).error;
-    expect(body.code).toBe('E_ALIAS_NOT_FOUND');
-    expect(body.status).toBe(400);
-    expect(body.message).toContain(`no alias 'ghost' under this account`);
-    expect(body.message).toContain('the signature came from');
-    expect(body.message).toContain('practi alias use'); // 本机记录那档（撇号在别名两侧，避开不抄）
-    expect(body.message).toContain('which may be stale');
-    expect(body.message).toContain('nothing was published (hub: HTTP 400 E_ALIAS_NOT_FOUND — Unknown alias: ghost)');
-    expect(body.hint).toContain(`create 'ghost' with`);
-    expect(body.hint).toContain('`practi alias use <name>`');
-    expect(body.hint).toContain(`pass --alias 'ghost' on the command to create it on the spot`);
-    expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/aliases')).toHaveLength(0);
-    expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/instances')).toHaveLength(1);
-    expect(createdInstances).toHaveLength(0);
   });
 
   it('环境变量查无不建：PRACTI_ALIAS=ghost 下 collection new → 同码，来源点名环境变量', async () => {
@@ -1436,8 +1329,7 @@ describe('建不出来：一种原因一个码（--alias Nova 建别名失败）
   it('已被占（409 E_ALIAS_NAME_TAKEN）：退出 1、message 带理由与 hub 原话，实例没建成', async () => {
     const home = await hubHome();
     aliasCreateError = { status: 409, body: { code: 'E_ALIAS_NAME_TAKEN', error: 'That name is already taken' } };
-    const repo = await practiceWithCommit(home);
-    const r = await runIn(repo, home, ['push', '--alias', 'Nova']);
+    const r = await pop(home, ['collection', 'new', 'c-taken', '--alias', 'Nova']);
     expect(r.code).toBe(1);
     const body = json(r.stdout).error;
     expect(body.code).toBe('E_ALIAS_NAME_TAKEN');
@@ -1448,7 +1340,6 @@ describe('建不出来：一种原因一个码（--alias Nova 建别名失败）
         'nothing was published (hub: HTTP 409 E_ALIAS_NAME_TAKEN — That name is already taken)',
     );
     expect(body.hint).toContain('pick a different name');
-    expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/instances')).toHaveLength(1);
     expect(requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/aliases')).toHaveLength(1);
     expect(createdInstances).toHaveLength(0);
     expect(aliases.some((a) => a.name === 'nova')).toBe(false);

@@ -1,15 +1,15 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { init, json, pop, tempDataDir } from './helpers.js';
 
 /**
- * hub 地址（2026-12-06）：practi 只连 practihub，地址由 PRACTI_HUB_URL 给（只给本地测试用），
- * 不设就是官方地址。`practi remote` 是退役存根——不再能改地址，practi.json 里的 remote 键
- * 读时丢弃。断言面用 `practi remote` 存根（它打印 hubUrl() 的取值，不联网）。
+ * hub 地址（2026-12-06；practi 1.0 第 2 步起 `remote` 是退役指路）：practi 只连 practihub，
+ * 地址由 PRACTI_HUB_URL 给（只给本地测试用），不设就是官方地址。
+ * 观测面用 `practi ls me`——hubUrl() 的校验在身份解析之前：非法 URL 在本地就 64（E_USAGE），
+ * 合法 URL 走到身份解析、未登录退出 2（E_NOT_LOGGED_IN）——全程不联网（默认官方地址也不会
+ * 真被请求）。
  */
 
-describe('hub 地址：PRACTI_HUB_URL 与 remote 存根', () => {
+describe('hub 地址：PRACTI_HUB_URL（`practi ls me` 当观测面）', () => {
   let savedHub: string | undefined;
 
   beforeEach(() => {
@@ -21,60 +21,51 @@ describe('hub 地址：PRACTI_HUB_URL 与 remote 存根', () => {
     else process.env.PRACTI_HUB_URL = savedHub;
   });
 
-  it('不设 → 官方地址 https://practihub.com', async () => {
+  it('不设 → 官方地址可用（未登录走到身份解析：退出 2，不联网）', async () => {
     const dir = tempDataDir();
     await init(dir);
-    const r = await pop(dir, ['remote'], { env: { PRACTI_HUB_URL: undefined } });
-    expect(r.code).toBe(0);
-    const body = json(r.stdout);
-    expect(body).toEqual({ deprecated: true, command: 'remote', hub: 'https://practihub.com', use: 'PRACTI_HUB_URL' });
-    expect(r.stderr).toContain('PRACTI_HUB_URL');
+    const r = await pop(dir, ['ls', 'me'], { env: { PRACTI_HUB_URL: undefined } });
+    expect(r.code).toBe(2);
+    expect(json(r.stdout).error.code).toBe('E_NOT_LOGGED_IN');
   });
 
-  it('http 回环（127.0.0.1 / localhost）接受，尾斜杠去掉', async () => {
+  it('http 回环（127.0.0.1 / localhost，尾斜杠也是 origin）接受：未登录退出 2，零请求', async () => {
     const dir = tempDataDir();
     await init(dir);
-    const a = await pop(dir, ['remote'], { env: { PRACTI_HUB_URL: 'http://127.0.0.1:54321/' } });
-    expect(a.code).toBe(0);
-    expect(json(a.stdout).hub).toBe('http://127.0.0.1:54321');
-    const b = await pop(dir, ['remote'], { env: { PRACTI_HUB_URL: 'http://localhost:54321' } });
-    expect(b.code).toBe(0);
-    expect(json(b.stdout).hub).toBe('http://localhost:54321');
+    const a = await pop(dir, ['ls', 'me'], { env: { PRACTI_HUB_URL: 'http://127.0.0.1:54321/' } });
+    expect(a.code).toBe(2);
+    expect(json(a.stdout).error.code).toBe('E_NOT_LOGGED_IN');
+    const b = await pop(dir, ['ls', 'me'], { env: { PRACTI_HUB_URL: 'http://localhost:54321' } });
+    expect(b.code).toBe(2);
   });
 
   it('非回环 http、带路径、带查询串、非 http(s) → 退出 64（E_USAGE）', async () => {
     const dir = tempDataDir();
     await init(dir);
     for (const bad of ['http://example.com', 'https://practihub.com/x', 'https://practihub.com?x=1', 'ftp://practihub.com']) {
-      const r = await pop(dir, ['remote'], { env: { PRACTI_HUB_URL: bad } });
+      const r = await pop(dir, ['ls', 'me'], { env: { PRACTI_HUB_URL: bad } });
       expect(r.code, bad).toBe(64);
       expect(json(r.stdout).error.code, bad).toBe('E_USAGE');
+      expect(json(r.stdout).error.message, bad).toContain('PRACTI_HUB_URL');
     }
   });
 
   it('垃圾串 → 退出 64（E_USAGE）', async () => {
     const dir = tempDataDir();
     await init(dir);
-    const r = await pop(dir, ['remote'], { env: { PRACTI_HUB_URL: 'not a url' } });
+    const r = await pop(dir, ['ls', 'me'], { env: { PRACTI_HUB_URL: 'not a url' } });
     expect(r.code).toBe(64);
     expect(json(r.stdout).error.code).toBe('E_USAGE');
   });
 
-  it('`practi remote set <url>`：退出 0、打印存根 JSON，不改变连哪里；practi.json 的 remote 键不读', async () => {
+  it('`practi remote`（指路）提 PRACTI_HUB_URL，不再配置任何东西', async () => {
     const dir = tempDataDir();
     await init(dir);
-    // 数据目录里先放一份带 remote 键的 practi.json（旧布局的残留）
-    fs.writeFileSync(path.join(dir, 'practi.json'), JSON.stringify({ schema: 1, remote: { url: 'http://127.0.0.1:9' } }, null, 2));
-
     const r = await pop(dir, ['remote', 'set', 'http://127.0.0.1:1'], { env: { PRACTI_HUB_URL: undefined } });
-    expect(r.code).toBe(0);
-    expect(json(r.stdout)).toEqual({ deprecated: true, command: 'remote', hub: 'https://practihub.com', use: 'PRACTI_HUB_URL' });
-
-    // 随后再问连哪里：仍是官方地址——remote set 没改任何东西，practi.json 也没被读
-    const again = await pop(dir, ['remote'], { env: { PRACTI_HUB_URL: undefined } });
-    expect(json(again.stdout).hub).toBe('https://practihub.com');
-    // PRACTI_HUB_URL 仍在它该在的地方起作用
-    const envd = await pop(dir, ['remote'], { env: { PRACTI_HUB_URL: 'http://127.0.0.1:54321' } });
-    expect(json(envd.stdout).hub).toBe('http://127.0.0.1:54321');
+    expect(r.code).toBe(64);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_RETIRED');
+    expect(body.message).toContain('PRACTI_HUB_URL');
+    expect(body.message).toContain('practihub.com');
   });
 });

@@ -1,4 +1,6 @@
-import { authedFetch, grantedScopes } from '../client.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { authedFetch, authedRequest, grantedScopes } from '../client.js';
 import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
 import { CliError, EXIT, UsageError, hubFailure } from '../cli/errors.js';
@@ -7,6 +9,8 @@ import { parsePublishPermissions, publishKindsOf } from '../cli/permissions.js';
 import { hint, printJson } from '../cli/output.js';
 // 组织名／账号名的本地预检用 SDK 的名字规则（与 alias 命令同源：@arshdelight/pop-sdk/names）
 import { ACCOUNT_NAME_MAX, validateNameInput } from '@arshdelight/pop-sdk/names';
+// 头像上传与账号/别名头像同一条流水线（上限、MIME 表、multipart 拼法共用 account.ts 这一份，别复制）
+import { AVATAR_MIME, AVATAR_MAX_BYTES, buildMultipart } from './account.js';
 
 /**
  * practi org：组织（2026-12-16 组织席位）的命令行面——成员名册、邀请与组织的实践。
@@ -23,7 +27,7 @@ import { ACCOUNT_NAME_MAX, validateNameInput } from '@arshdelight/pop-sdk/names'
 export type OrgAction =
   | 'ls' | 'show' | 'create' | 'instances' | 'members' | 'invite' | 'withdraw'
   | 'role' | 'remove' | 'leave' | 'invitations' | 'accept' | 'reject'
-  | 'transfer' | 'dissolve' | 'rename' | 'set';
+  | 'transfer' | 'dissolve' | 'rename' | 'set' | 'avatar';
 
 export interface OrgOpts {
   dataDir?: string;
@@ -37,6 +41,8 @@ export interface OrgOpts {
   role?: string;
   /** withdraw/remove/leave：--yes */
   yes?: boolean;
+  /** avatar：--remove（删组织头像，幂等；与文件两形态互斥） */
+  avatarRemove?: boolean;
 }
 
 const USAGES: Record<OrgAction, string> = {
@@ -57,6 +63,7 @@ const USAGES: Record<OrgAction, string> = {
   dissolve: 'org dissolve <org>',
   rename: 'org rename <org> <new-name>',
   set: 'org set <org> [--bio <text>] [--permissions public,anonymous|none]',
+  avatar: 'org avatar <org> <file> | org avatar <org> --remove',
 };
 
 /** 治理两个子命令（只在网页做）的一句话；transfer 的所有权变动同一页 */
@@ -330,6 +337,73 @@ export async function runOrg(opts: OrgOpts): Promise<number> {
             : 'this organization now publishes nothing — its content stays private',
         );
       }
+      return 0;
+    }
+    case 'avatar': {
+      // 组织头像（规格 4.4）：照 alias avatar 的做法——本地拦名字/扩展名/读不到/空文件/
+      // 超 5MB，手工拼 multipart POST（字段 file）；--remove 走 DELETE（hub 幂等，本来就
+      // 没有也回 ok）。两个形态互斥，都不给 → UsageError。输出与另两个头像命令同形：
+      // { avatar_url }（hub 的组织端点回的是 avatarUrl／{ ok: true }，这里归一），失败一律
+      // 统一错误出口（查无 404、非管理员 403 等，membershipHint 配专项 hint）
+      const org = checkName(opts.positional[0] ?? '', 'organization', usage);
+      const file = opts.positional[1];
+      if (opts.avatarRemove === true && file !== undefined) {
+        throw new UsageError('give a file or --remove, not both', usage);
+      }
+      if (opts.avatarRemove !== true && file === undefined) {
+        throw new UsageError('give an image file, or --remove to drop the organization avatar', usage);
+      }
+      if (opts.avatarRemove === true) {
+        await orgRequest(dataDir, 'DELETE', `/api/v1/orgs/${encodeURIComponent(org)}/avatar`);
+        printJson({ avatar_url: null });
+        return 0;
+      }
+      const mime = AVATAR_MIME[path.extname(file!).toLowerCase()];
+      if (mime === undefined) {
+        throw new UsageError(`unsupported file type — use png, jpeg, webp or gif, got "${path.basename(file!)}"`, usage);
+      }
+      let bytes: Buffer;
+      try {
+        bytes = fs.readFileSync(file!);
+      } catch (e) {
+        throw new UsageError(`file cannot be read: ${(e as Error).message}`, usage);
+      }
+      if (bytes.length === 0) {
+        throw new UsageError('the file is empty', usage);
+      }
+      if (bytes.length > AVATAR_MAX_BYTES) {
+        throw new UsageError(`file is ${bytes.length} bytes — the hub allows up to ${AVATAR_MAX_BYTES} (5 MB)`, usage);
+      }
+      const { boundary, body } = buildMultipart(path.basename(file!), mime, bytes);
+      const res = await authedRequest(dataDir, `/api/v1/orgs/${encodeURIComponent(org)}/avatar`, {
+        method: 'POST',
+        headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+        body,
+      });
+      const text = res.bytes.toString('utf8');
+      if (!res.ok) {
+        // 非 2xx 统一错误出口：hub 的 code、status、message（审核拒绝、额度用尽、非管理员
+        // 要看原话）；组织类错误码的专项 hint 照 orgRequest 既有口径
+        let errorBody: Record<string, unknown> = {};
+        try {
+          errorBody = JSON.parse(text) as Record<string, unknown>;
+        } catch {
+          errorBody = {};
+        }
+        const code = typeof errorBody.code === 'string' ? errorBody.code : '';
+        throw await hubFailure({ status: res.status, json: async () => errorBody }, membershipHint(code), grantedScopes(dataDir));
+      }
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        parsed = {};
+      }
+      const avatarUrl = typeof parsed.avatarUrl === 'string' ? parsed.avatarUrl : '';
+      if (avatarUrl === '') {
+        throw new CliError('E_HUB_ERROR', 'hub reply carries no avatarUrl', EXIT.FAILED);
+      }
+      printJson({ avatar_url: avatarUrl });
       return 0;
     }
     default: {

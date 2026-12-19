@@ -34,10 +34,10 @@ export class UsageError extends CliError {
   }
 }
 
-/** 退役命令：message 里带着“去哪了” */
+/** 退役命令：message 里带着“去哪了”；hint 是能直接执行的替代命令（有明确替代时才给） */
 export class RetiredError extends CliError {
-  constructor(message: string) {
-    super('E_RETIRED', message, EXIT.USAGE);
+  constructor(message: string, hint?: string) {
+    super('E_RETIRED', message, EXIT.USAGE, undefined, undefined, hint);
   }
 }
 

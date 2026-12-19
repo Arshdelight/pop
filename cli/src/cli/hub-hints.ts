@@ -3,13 +3,13 @@ import { docHasOrigin } from '../origin.js';
 /**
  * 接受 POP 3.0 文档（origin 字段、谱系接口）的最低 hub 版本（2026-12-18 定案档 §8：hub 随
  * SDK 3.0.0 一起升，建议 v0.7.0）。暂定值，发版时可能调整——集中在这一个常量，别处不许
- * 抄写数字：`outdated` 的 E_HUB_UNSUPPORTED hint 与 push/直推 commit 的 origin 拒收 hint 共用。
+ * 抄写数字：`outdated` 的 E_HUB_UNSUPPORTED hint 与 push 的 origin 拒收 hint 共用。
  */
 export const MIN_HUB_POP3_VERSION = '0.7.0';
 
 /**
- * push／直推 commit 的文档被 hub 以 E_SCHEMA 拒收且消息指向 origin 时（老 hub 不认识 POP 3.0
- * 的 origin 字段）的专项 hint：两条路——等 hub 升级，或回退后 `--no-origin` 重做。
+ * push 的文档被 hub 以 E_SCHEMA 拒收且消息指向 origin 时（老 hub 不认识 POP 3.0 的 origin
+ * 字段）的专项 hint：两条路——等 hub 升级，或带 `--no-origin` 重推（工作稿还在，版本没落）。
  * 前提核验：推的文档里真有 origin 才给（别的 E_SCHEMA 不冒充这条）。doc 可以是单篇文档或
  * force 全链的文档数组。其余 E_SCHEMA 返回 undefined，走调用处既有口径。
  */
@@ -18,7 +18,7 @@ export function originRejectedHint(body: Record<string, unknown>, doc?: unknown)
   const message = typeof body.message === 'string' ? body.message : '';
   if (!message.includes('origin')) return undefined;
   if (doc !== undefined && !docHasOrigin(doc)) return undefined;
-  return `this hub is older than v${MIN_HUB_POP3_VERSION} and does not accept POP 3.0 documents (it rejects the origin field): wait for the hub to upgrade, or roll back with \`practi history\` and redo this revision with \`commit --no-origin\``;
+  return `this hub is older than v${MIN_HUB_POP3_VERSION} and does not accept POP 3.0 documents (it rejects the origin field): wait for the hub to upgrade, or push the draft again with \`--no-origin\``;
 }
 
 /**
@@ -100,7 +100,7 @@ const MEMBERSHIP_HINTS: Record<string, string> = {
   E_ORG_GOVERNANCE_COOKIE_ONLY:
     'this is done in a web session on the hub only — an API token cannot do it; open the organization\'s page (/o/<org>?tab=settings) in a browser',
   E_INSTANCE_NOT_FOUND:
-    'no instance at that address — check <owner>/<name> (`practi ls --remote` lists what you have)',
+    'no instance at that address — check <owner>/<name> (`practi ls me` lists what you have)',
   E_FORBIDDEN:
     'you do not have the rights for this — owners and admins of the organization (or the instance owner) manage it; check your role with `practi org ls`',
   E_DUPLICATE:
