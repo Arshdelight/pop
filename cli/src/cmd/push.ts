@@ -63,10 +63,14 @@ export interface PushOpts {
   noOrigin?: boolean;
   /** -m <msg>：版本说明（缺省见规格 2.6 第 10 条） */
   message?: string;
+  /** --public：推完确保公开——实例此刻是 PRIVATE 就 PATCH 成 PUBLIC（公开/匿名不动，
+   *  --public 不把匿名实例拉回实名）。默认不带＝照 hub 口径落私有（hub 本就拒绝创建即公开） */
+  public?: boolean;
   dataDir?: string;
 }
 
-const PUSH_USAGE = 'push <draft> [--to <owner>/<name>[@branch]] [--base <hash|vN>] [--amend] [--force] [--no-origin] [-m <msg>]';
+const PUSH_USAGE =
+  'push <draft> [--to <owner>/<name>[@branch]] [--base <hash|vN>] [--amend] [--force] [--public] [--no-origin] [-m <msg>]';
 
 /** hub E_BLOB_MISSING 应答里的缺失 hash 列表（body.missing；非该错误/无数组 → null）。
  *  push 与直写 commit（cmd/commit.ts，第 2 步退役）共用 */
@@ -506,15 +510,15 @@ export async function runPush(opts: PushOpts): Promise<number> {
       throw await hubFailure(res, originRejectedHint(body, staged.document), grantedScopes(dataDir));
     };
 
-    /* ── 成功后（第 8、9 步）：写回工作稿、更新 meta、stdout ── */
-    const finish = (args: {
+    /* ── 成功后（第 8、9 步）：写回工作稿、更新 meta、--public 收口、stdout ── */
+    const finish = async (args: {
       root: string;
       action: 'create' | 'commit' | 'amend' | 'force' | 'none';
       seq: number;
       message: string;
       uploaded: { names: string[]; hashes: Set<string> };
       extra?: Record<string, unknown>;
-    }): number => {
+    }): Promise<number> => {
       // 把实际上传的那份（带了 origin 的 document）写回工作稿——与磁盘上的内容不同才写
       const text = `${JSON.stringify(staged.document, null, 2)}\n`;
       let differs = true;
@@ -537,7 +541,30 @@ export async function runPush(opts: PushOpts): Promise<number> {
         const finalNodes = root === staged.root ? staged.ws.nodes : (tryParseDoc(staged.document)?.nodeHashes ?? staged.ws.nodes);
         printQualityHints(finalNodes, args.root);
       }
-      if (created) hint(`invisible to others — request publication with: practi visibility ${owner}/${instName} public`);
+      // --public（发布收口，2026-12-19）：实例此刻是私有才 PATCH 成公开——公开/匿名不动
+      // （匿名不该被 --public 悄悄拉回实名）。失败不吞：内容已上 hub 却没发布，正是
+      // “以为发了其实没发”的静默失败；hint 给出推完后的补救命令
+      let published: { from: string; to: string } | null = null;
+      if (opts.public === true && view.visibility === 'PRIVATE') {
+        const res = await authedFetch(dataDir, `/api/v1/instances/${hubRefPath(owner, instName)}`, {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ visibility: 'PUBLIC' }),
+        });
+        if (!res.ok) {
+          throw await hubFailure(
+            res,
+            `the push itself landed — ${owner}/${instName} stays private; after fixing the cause run: practi visibility ${owner}/${instName} public`,
+            grantedScopes(dataDir),
+          );
+        }
+        published = { from: 'PRIVATE', to: 'PUBLIC' };
+      }
+      if (published !== null) {
+        hint('review of the head version is queued — others see its content once it passes');
+      } else if (created) {
+        hint(`invisible to others — request publication with: practi visibility ${owner}/${instName} public`);
+      }
       // 10.2 第 6 条：镜像实例的第一次内容写入＝退出镜像（旧的 commit --file 有这句）
       if (args.action !== 'none' && view.fork?.mirror_on === true) {
         hint('this practice stopped mirroring its upstream — it now has a version of its own');
@@ -562,6 +589,7 @@ export async function runPush(opts: PushOpts): Promise<number> {
         ...(args.action !== 'none' ? { seq: args.seq } : {}),
         root_hash: args.root,
         message: args.message,
+        ...(published !== null ? { visibility: published } : {}),
         ...(args.uploaded.names.length > 0 ? { uploaded_blobs: args.uploaded.names } : {}),
         ...(args.extra ?? {}),
       });
@@ -591,7 +619,7 @@ export async function runPush(opts: PushOpts): Promise<number> {
       // 成功后重取目标支视图：seq 取新头那条的实际编号（hub 重排过）
       const after = await fetchDirectInstance(dataDir, remote, owner, instName, landing.seq, branch);
       const newSeq = after.revisions.find((r) => r.root_hash === plan.head)?.seq ?? headRev.seq;
-      return finish({ root, action: 'amend', seq: newSeq, message: newMessage, uploaded });
+      return await finish({ root, action: 'amend', seq: newSeq, message: newMessage, uploaded });
     }
 
     /* ── --force：这一份文档替换整条目标支链；别的支够得着的版本一律留下（10.2）。
@@ -609,7 +637,7 @@ export async function runPush(opts: PushOpts): Promise<number> {
       // 成功后重取目标支视图取实际编号：hub 按链序重排实例内的 seq，别的支的版本排在前面时新头不是 1
       const after = await fetchDirectInstance(dataDir, remote, owner, instName, landing.seq, branch);
       const newSeq = after.revisions.find((r) => r.root_hash === plan.head)?.seq ?? 1;
-      return finish({ root: staged.root, action: 'force', seq: newSeq, message, uploaded, extra: dropped });
+      return await finish({ root: staged.root, action: 'force', seq: newSeq, message, uploaded, extra: dropped });
     }
 
     /* ── 追加／新建首版（第 4 步起） ── */
@@ -643,7 +671,7 @@ export async function runPush(opts: PushOpts): Promise<number> {
       }
       // 文档根 == 支头 → none，零写请求（meta 照常记同步点）
       if (staged.root === head) {
-        return finish({
+        return await finish({
           root: head,
           action: 'none',
           seq: headRev?.seq ?? 0,
@@ -657,7 +685,7 @@ export async function runPush(opts: PushOpts): Promise<number> {
     if (applied !== null) root = applied;
     if (head !== null && root === head) {
       // 应用 origin 后与支头相同 → 工作稿缺的只是 origin，none，零写请求
-      return finish({
+      return await finish({
         root: head,
         action: 'none',
         seq: headRev?.seq ?? 0,
@@ -676,7 +704,7 @@ export async function runPush(opts: PushOpts): Promise<number> {
     const resBody = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (!res.ok) await failWrite(res, resBody);
     const seq = typeof resBody.seq === 'number' ? resBody.seq : (headRev?.seq ?? 0) + 1;
-    return finish({ root, action: created ? 'create' : 'commit', seq, message, uploaded });
+    return await finish({ root, action: created ? 'create' : 'commit', seq, message, uploaded });
   } finally {
     staged.dispose();
   }

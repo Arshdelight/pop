@@ -43,7 +43,7 @@ practi blob add <draft> <file-or-url> [--name <n>] [--at "<step name>"]   # stag
 ## Publishing: push
 
 ```bash
-practi push <draft> [--to <owner>/<name>[@branch]] [--base <hash|vN>] [--amend] [--force] [--no-origin] [-m <msg>]
+practi push <draft> [--to <owner>/<name>[@branch]] [--base <hash|vN>] [--amend] [--force] [--public] [--no-origin] [-m <msg>]
 ```
 
 - **Where it lands.** With `--to`, exactly there. Without it: a draft pulled from a practice lands on that practice (as a new version); any other draft becomes a **new practice** named after the draft, under the signature in force — `PRACTI_ALIAS` or the `practi alias use` record, the account itself when neither is set. A draft pulled by hash has no practice to return to: it needs `--to`.
@@ -52,8 +52,9 @@ practi push <draft> [--to <owner>/<name>[@branch]] [--base <hash|vN>] [--amend] 
 - **Branches.** `--to <owner>/<name>@<branch>` creates the branch when it does not exist, growing from the draft's base when that is one of the practice's versions.
 - **`--amend`** replaces the head version with this document (earlier versions and other branches stay); it takes the owner or an organization admin — a collaborator cannot. **`--force`** replaces this branch's history with this one document; versions another branch still reaches stay. The two are mutually exclusive and neither takes `--base`.
 - **`origin`** is written automatically on the nodes you changed — on a new version, and on a first version built from something you pulled (POP 3.0.0); `--no-origin` skips it. A `{ "hash": … }` reference stays a reference in your draft and on the wire — the hub expands it against what it already stores.
+- **`--public`** publishes as part of the push: once the version lands, a private practice is made public in the same command (already-public and anonymous practices are left alone). Without it a new practice lands private and stderr says how to request publication. The hub still reviews the head version before others can read its content — `--public` only removes the second command, not the review.
 - The document that is actually pushed — with its `origin` — is written back into the draft, so a second push without edits answers `action: "none"` rather than undoing the lineage.
-- Output: `{ practice, branch, action: "create" | "commit" | "amend" | "force" | "none", seq?, root_hash, message, uploaded_blobs? }`. A new practice lands private; stderr says how to request publication.
+- Output: `{ practice, branch, action: "create" | "commit" | "amend" | "force" | "none", seq?, root_hash, message, visibility?, uploaded_blobs? }`. `visibility` appears when `--public` actually flipped the practice (`{"from":"PRIVATE","to":"PUBLIC"}`); a refused publish fails the command with the push itself already landed — the hint says so.
 - A draft whose bytes are staged but missing locally is refused (`E_BLOB_MISSING`) with the `blob add` to redo.
 
 ## Reading

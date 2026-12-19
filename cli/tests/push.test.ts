@@ -106,6 +106,11 @@ let viewRename: { account?: string; name: string } | null;
 /** 第 N 次取实例视图时往该支塞一条并发修订（amend 复查用） */
 let swapHeadOnViewNo: number;
 let viewFetches: number;
+/** 实例视图的可见性覆写（`owner/name` → PRIVATE/PUBLIC/ANONYMOUS；缺省 PRIVATE）——--public 用例用 */
+let viewVisibility: Map<string, string>;
+/** PATCH visibility 的记录（--public 收口）与「下一次 PATCH 强制 403」开关 */
+let visibilityPatches: { owner: string; name: string; body: Record<string, unknown> }[];
+let failNextVisibilityPatch: boolean;
 
 const rev = (seq: number, root: string, parent: string | null, message: string): Revision => ({
   seq, root_hash: root, parent_hash: parent, message, created_at: '2026-12-19T00:00:00.000Z', status: 'PRIVATE',
@@ -164,6 +169,9 @@ function resetHub(opts: { aliases?: string[] } = {}): void {
   viewRename = null;
   swapHeadOnViewNo = 0;
   viewFetches = 0;
+  viewVisibility = new Map();
+  visibilityPatches = [];
+  failNextVisibilityPatch = false;
 }
 
 /** {hash} 子引用就地展开（hub 落库前自己展开——mock 同款） */
@@ -382,7 +390,7 @@ beforeAll(async () => {
       const [, owner, name, branchSeg, , branchName] = instMatch;
       const key = `${decodeURIComponent(owner)}/${decodeURIComponent(name)}`;
       const branches = instances.get(key);
-      if (!branchSeg) {
+      if (!branchSeg && req.method === 'GET') {
         if (!branches) {
           respond(res, 404, { error: 'Instance not found', code: 'E_INSTANCE_NOT_FOUND' });
           return;
@@ -406,7 +414,7 @@ beforeAll(async () => {
         respond(res, 200, {
           name: viewRename?.name ?? decodeURIComponent(name),
           description: 'Served by the push mock hub',
-          visibility: 'PRIVATE',
+          visibility: viewVisibility.get(viewKey) ?? 'PRIVATE',
           owner: { account: viewRename?.account ?? decodeURIComponent(owner) },
           branches: [...branches.entries()].map(([b, ch]) => ({ name: b, head_hash: ch[0]?.root_hash ?? null, is_default: b === 'main' })),
           branch: wanted,
@@ -420,6 +428,28 @@ beforeAll(async () => {
           manageable: access.manageable,
           privileged: access.privileged,
         });
+        return;
+      }
+      // PATCH visibility（practi visibility 命令与 push --public 的收口）：记下并真改视图态
+      if (req.method === 'PATCH' && !branchSeg) {
+        const body = JSON.parse(await readBody(req)) as Record<string, unknown>;
+        const patchKey = `${decodeURIComponent(owner)}/${decodeURIComponent(name)}`;
+        if (!instances.has(patchKey)) {
+          respond(res, 404, { error: 'Instance not found', code: 'E_INSTANCE_NOT_FOUND' });
+          return;
+        }
+        if (failNextVisibilityPatch) {
+          failNextVisibilityPatch = false;
+          respond(res, 403, {
+            code: 'E_PUBLISH_NOT_ALLOWED',
+            message: `Alias "${decodeURIComponent(owner)}" cannot publish public content`,
+          });
+          return;
+        }
+        visibilityPatches.push({ owner: decodeURIComponent(owner), name: decodeURIComponent(name), body });
+        viewVisibility.set(patchKey, typeof body.visibility === 'string' ? body.visibility : 'PRIVATE');
+        requestLog.push('visibility');
+        respond(res, 200, { ok: true, changes: { fields: ['visibility'] } });
         return;
       }
       if (branchSeg === '/branches' && req.method === 'POST') {
@@ -713,6 +743,81 @@ describe('push：新建实例', () => {
     expect(err.hint).toContain('--to');
     expect(requestLog).toEqual(['instances']);
     expect(revisionPosts).toHaveLength(0);
+  });
+});
+
+describe('push：--public（推完确保公开；2026-12-19）', () => {
+  it('新建 + --public：hub 只肯建私有（POST 仍 PRIVATE），落完首版 PATCH 成公开；stdout 带 visibility；stderr 是审核提示、不再指 visibility 命令', async () => {
+    resetHub();
+    const home = await hubHome();
+    await pop(home, ['new', 'tea', '--from', '-'], { input: JSON.stringify(DOC3) });
+    const out = await pop(home, ['push', 'tea', '--public']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(instancePosts).toEqual([{ name: 'tea', visibility: 'PRIVATE', alias: '' }]); // 创建期一律私有（hub 口径）
+    expect(visibilityPatches).toEqual([{ owner: OWNER, name: 'tea', body: { visibility: 'PUBLIC' } }]);
+    expect(requestLog).toEqual(['instances', 'revision', 'visibility']);
+    expect(json(out.stdout)).toEqual({
+      practice: 'tester/tea',
+      branch: 'main',
+      action: 'create',
+      seq: 1,
+      root_hash: r3,
+      message: 'Brew tea',
+      visibility: { from: 'PRIVATE', to: 'PUBLIC' },
+    });
+    expect(out.stderr).toMatch(/review of the head version is queued/);
+    expect(out.stderr).not.toMatch(/request publication with/);
+  });
+
+  it('已有私有实例追加 + --public：推完 PATCH 公开（等价于推完顺手 visibility public）', async () => {
+    resetHub();
+    const home = await hubHome();
+    await pop(home, ['new', 'tea', '--from', '-'], { input: JSON.stringify(DOC1) });
+    await pop(home, ['push', 'tea']);
+    expect(visibilityPatches).toHaveLength(0); // 不带 --public 照旧私有
+    editDraft(home, 'tea', DOC3);
+    const out = await pop(home, ['push', 'tea', '--public']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(visibilityPatches).toEqual([{ owner: OWNER, name: 'tea', body: { visibility: 'PUBLIC' } }]);
+    expect(json(out.stdout).action).toBe('commit');
+    expect(json(out.stdout).visibility).toEqual({ from: 'PRIVATE', to: 'PUBLIC' });
+    // PATCH 真改了视图态：再推一次 --public 就是空转（已是公开，不再 PATCH）
+    editDraft(home, 'tea', { ...DOC3, content: 'The fourth revision body with enough prose to pass the quality bar easily.' });
+    const again = await pop(home, ['push', 'tea', '--public']);
+    expect(again.code, `stdout=${again.stdout} stderr=${again.stderr}`).toBe(0);
+    expect(visibilityPatches).toHaveLength(1);
+    expect(json(again.stdout).visibility).toBeUndefined();
+  });
+
+  it('已公开／匿名实例 + --public：原样不动（匿名不该被悄悄拉回实名），零 PATCH', async () => {
+    resetHub();
+    const home = await hubHome();
+    await pop(home, ['new', 'tea', '--from', '-'], { input: JSON.stringify(DOC1) });
+    viewVisibility.set(`${OWNER}/tea`, 'PUBLIC');
+    await pop(home, ['new', 'anon', '--from', '-'], { input: JSON.stringify(DOC2) });
+    viewVisibility.set(`${OWNER}/anon`, 'ANONYMOUS');
+    const pub = await pop(home, ['push', 'tea', '--public']);
+    expect(pub.code, `stdout=${pub.stdout} stderr=${pub.stderr}`).toBe(0);
+    const anon = await pop(home, ['push', 'anon', '--public']);
+    expect(anon.code, `stdout=${anon.stdout} stderr=${anon.stderr}`).toBe(0);
+    expect(visibilityPatches).toEqual([]);
+    expect(requestLog).toEqual(['instances', 'revision', 'instances', 'revision']);
+    expect(json(pub.stdout).visibility).toBeUndefined();
+    expect(json(anon.stdout).visibility).toBeUndefined();
+  });
+
+  it('PATCH 被拒（403 E_PUBLISH_NOT_ALLOWED）→ 非 0 退出、内容已上 hub 的状态说清 + 补救命令', async () => {
+    resetHub();
+    const home = await hubHome();
+    await pop(home, ['new', 'tea', '--from', '-'], { input: JSON.stringify(DOC3) });
+    failNextVisibilityPatch = true;
+    const out = await pop(home, ['push', 'tea', '--public']);
+    expect(out.code).not.toBe(0);
+    const err = json(out.stdout).error;
+    expect(err.code).toBe('E_PUBLISH_NOT_ALLOWED');
+    expect(err.hint).toMatch(/the push itself landed/);
+    expect(err.hint).toMatch(/practi visibility tester\/tea public/);
+    expect(revisionPosts).toHaveLength(1); // 内容已落
   });
 });
 
