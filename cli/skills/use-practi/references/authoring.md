@@ -82,6 +82,8 @@ A step's inputs and outputs are the practice's dataflow. They are what the SDK t
 
 Remove values specific to the author that a reproducer won't reuse: own repos, accounts, usernames, addresses, phones, credentials, personal hostnames/IPs — even embedded in commands, and even inside attachment bytes (screenshots, logs). Replace with descriptive placeholders (`<your-github-username>/repo`). Keep third-party package names, public endpoints, standard tools, and command structure.
 
+Write from the reader's seat, not the author's. On the hub the document is followed by strangers, so no one from the author's side of the desk appears in it: 老板、甲方、领导、需求方, “the client”, “my team”, “the person who asked for this” — a reader has none of these, and a step cannot hand its work to someone only the author knows (“人耳听感交给老板” → “人耳自行试听验收”). The voice may stay subjective (“你”); what must not leak is how the task came to the author (“老板要求支持离线播放” → “要求：支持离线播放”). Words for *their* users or *their* stakeholders in the practice's own domain (an app's 用户, a workflow's 审批人) are content, not leakage — keep them.
+
 ### Bounded
 
 One document is one thing a reader pulls up and follows end-to-end for a single trigger. Sessions are time units; practices are structural ones — "record a session" means extracting the *practices* the session produced (zero, one, or several documents). Split when the parts would be invoked by different triggers or share few or no steps; if what remains has 1–2 steps and no judgment content, it was an action — don't manufacture a document around it.
