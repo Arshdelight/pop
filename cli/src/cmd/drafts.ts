@@ -5,7 +5,6 @@ import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
 import { hasIdentity } from '../cli/identity.js';
 import {
-  authedFetch,
   fetchDirectInstance,
   fetchDirectRevision,
   fetchMyUsername,
@@ -13,6 +12,7 @@ import {
   hubRefPath,
   HubApiError,
   normalizeHashRef,
+  readFetch,
   type DirectInstanceView,
 } from '../client.js';
 import { runLsRemote, runLsRemoteAccount, runLsShared } from './discover.js';
@@ -287,10 +287,10 @@ async function pullInstance(
   return settlePull(dataDir, draftName, fetched.document, source, base, ref);
 }
 
-/** 哈希源：GET /api/v1/pop/<哈希>（authedFetch）；稿名缺省取哈希前 8 位 hex */
+/** 哈希源：GET /api/v1/pop/<哈希>（readFetch：没登录读公开节点）；稿名缺省取哈希前 8 位 hex */
 async function pullHash(dataDir: string, hash: string, explicitName: string | undefined): Promise<PullOutcome> {
   const draftName = resolveDraftName(hash.slice('sha256:'.length, 'sha256:'.length + 8), explicitName);
-  const res = await authedFetch(dataDir, `/api/v1/pop/${encodeURIComponent(hash)}`);
+  const res = await readFetch(dataDir, hubUrl(), `/api/v1/pop/${encodeURIComponent(hash)}`);
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
     throw new HubApiError(

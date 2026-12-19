@@ -34,7 +34,7 @@ practi 1.0（2026-12-19）起实践只住在 hub 上、本地只有工作稿—�
 |---|---|---|
 | `E_USAGE` | 64 | 用法错；带 `usage`（这条命令的正确写法，`practi ` 开头）。已退役的选项（`--dir`、`--remote`、`new --base`、`fork --clone`、`delete --local`）没有指路机制，照常报它 |
 | `E_RETIRED` | 64 | 退役命令：`clone`、`commit`、`switch`、`merge`、`export`、`note`、`similar`、`web`、`gc`、`remote`、`skill import`／`skill export`（子命令级）、`list`／`remove`／`publish`、更早的 `claim`／`unclaim`／`fetch`／`repair`／`migrate`／`instance`／`practice`／`init`／`config`、`sub-account` 六子命令。`message` 是 `` `practi <命令>` was retired — <指路话> ``，本地实例命令的指路话末尾带 `(local practice folders are no longer read — their content is on the hub)`；有明确替代命令的带 `hint`（那条能直接执行的命令，如 `practi pull <owner>/<name>`） |
-| `E_NOT_LOGGED_IN` | 2 | 没有身份；`PRACTI_TOKEN` 被 hub 回 401；OAuth 续签被拒；用了已退役的 AK |
+| `E_NOT_LOGGED_IN` | 2 | 写命令没有身份（读命令在从没登录过的配置家上以匿名发，见“五、预检与兜底”）；`PRACTI_TOKEN` 被 hub 回 401；OAuth 续签被拒；用了已退役的 AK |
 | `E_SCOPE` | 3 | hub 回 403 且 code 是 `E_SCOPE`；或本地预检发现凭据缺 `practice:delete` |
 | `E_FORBIDDEN` | 3 | **本地权限预检**（零请求）：追加时实例视图 `writable` 为 false（别人的实践、协作者 viewer）；`--amend`／`--force`／`history` 时 `manageable` 为 false（协作者）；`branch` 建支／删支时 `writable` 为 false。`message` 说清是谁的实践，`hint` 给 `practi fork` 与请主人加 editor 两条路。hub 回 403 的其它情形 code 照 hub |
 | hub 的 code | 401→2，403→3，其余 1 | hub 回非 2xx 且应答带 `code`（`E_DUPLICATE`、`E_INSTANCE_NOT_FOUND`、`E_DEFAULT_BRANCH`、`E_ANONYMOUS_ADDRESS_TAKEN` …）；`status` 是 HTTP 状态 |
@@ -168,6 +168,7 @@ this credential has no practice:delete — sign in again with:
 - **权限预检**：`push`（追加）看实例视图的 `writable`，改历史的五种看 `manageable`，`branch` 建支／删支看 `writable`；不够就本地 `E_FORBIDDEN`（3，零请求）。来由：hub 对可读但不可写／不可管理的写请求一律回 404（与不存在同口径），不先判的话 agent 看到的是“实例不存在”。旧 hub 的视图不带这两个键时不预检，请求照发。
 - 参数本身非法（格式、类型、互斥、缺必填）→ `UsageError`（64）；参数合法但对象不存在或状态不允许 → `E_LOCAL`／SDK 已有的码（1）。
 - **身份**：凭据按账号存 `accounts/<账号名>.json`，`accounts/current.json` 是当前身份；一次命令用哪个身份按 `PRACTI_TOKEN` > `--as <账号>` > 当前身份 > 唯一身份。`--as` 写在命令前后都认。盘上有好几个身份却没有当前身份 → `E_NOT_LOGGED_IN`（2），`message` 列出已有的账号，`hint` 是 `practi --as <account> <command>`。
+- **读命令没登录时走匿名**（1.0.1 起）：`show`、`log`、`pull`、`source`、`outdated`、`branch <ref>`（清单）、`collection ls <owner>`／`show <owner>/<名>` 在这台配置家从没登录过时（没有身份文件、没用 `--as`）以匿名请求发——读得到公开面；匿名读不到的 hub 回 404，`code` 照 hub，`hint` 叫人先 `practi login`。裸 `<名>`（＝我自己的实例）要登录，它得先知道我是谁。盘上有身份却解析不出可用的（要 `--as`、凭据已死）不降级，照报 `E_NOT_LOGGED_IN`（2）。写命令（`push`、`branch` 建支／删支、`history`、`collection` 的写动作）不降级：没有身份在请求前就拦（零请求、退出 2）。
 - **网络**：一律走 `cli/src/net.ts`（读环境变量与 Windows 系统代理）；回环地址一律直连、不经代理——本机常驻的代理转发 plain-HTTP 时会丢掉 DELETE 的请求体。
 - **hub 地址**：practi 只连 practihub.com；`PRACTI_HUB_URL` 只给本地测试用（必须 https origin，本机回环可 http）。
 - **字节与文本离机只有两个口**：`push`（文档＋它引用到的附件字节）与 `practi api --input`。
