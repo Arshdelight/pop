@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { canonicalOrigin, parseDocument } from '@arshdelight/pop-sdk';
+import { canonicalOrigin, computeContentHash, parseDocument } from '@arshdelight/pop-sdk';
 import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl, writeDoc } from './helpers.js';
 
 /**
@@ -12,7 +12,8 @@ import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl, write
  * 去掉叶子自身，未公开改写叶子靠父路报出）、来路闭包排除（自己来路里的哈希不报）、
  * 按 latest_hash 去重、interface_compatible 三态、E_HUB_UNSUPPORTED（旧 hub 404）、
  * 无更新、哈希形/地址形/稿名形（1.0：稿名走 lint 同款预检算根哈希；进文件夹的用法已退役）、
- * --choose 的前缀展开与坏选择。
+ * --choose 的前缀展开与坏选择、content_hash 排除（2026-12-19：行与叶子的步骤本体哈希相同＝
+ * 只差接线或来路，不报）。
  */
 
 const ME = { username: 'tester' };
@@ -32,7 +33,7 @@ async function readBody(req: http.IncomingMessage): Promise<string> {
 }
 
 /** check 的一次应答配置：body.hashes → 逐输入的 children/siblings 行（upstream 显式给） */
-type CheckRow = { hash: string; name: string; upstream: boolean; source?: Record<string, unknown> };
+type CheckRow = { hash: string; name: string; upstream: boolean; content_hash?: string; source?: Record<string, unknown> };
 interface CheckResult {
   children?: CheckRow[];
   siblings?: CheckRow[];
@@ -572,6 +573,52 @@ describe('practi outdated：来路闭包排除（自己的来路不是上游更�
     expect(out.updates[1]).toMatchObject({ leaf_hash: L2, direction: 'siblings', latest_hash: NY, interface_compatible: false });
     // Steep 自己作为叶子：R 也在它的闭包里（它声明 origin=[R]），同样从它的 children 里跳过
     expect(out.updates[2]).toMatchObject({ leaf_hash: Q, direction: 'children', latest_hash: NY, interface_compatible: true });
+    mock.plan = new Map();
+    mock.docs.clear();
+  });
+});
+
+describe('practi outdated：content_hash 排除（2026-12-19，同一步骤只差接线或来路的不算更新）', () => {
+  it('行带与叶子相同的 content_hash → 不进 updates 且不占去重位；没有或不同 → 照旧进', async () => {
+    const home = await hubHome();
+    const { leaves, parents } = await seedDraft(home);
+    const [L1, L2] = leaves;
+    const P = parents[0]!;
+    // 叶子的步骤本体哈希（CLI 同款口径：对解析产物算 computeContentHash）
+    const l1Key = computeContentHash(
+      parseDocument({ name: 'Boil water', content: 'Fill the kettle and switch it on.', inputs: [{ name: 'kettle' }], outputs: [{ name: 'boiling water', spec: '100C' }] }).root,
+    );
+    // NX＝hub 上「同一步骤重新接线」的版本（§9 自含：from 指向同文档内的节点）。hub 行报的
+    // content_hash 是权威——第一行报它与叶子的步骤本体哈希相同（只差接线）
+    const source = { name: 'Fill kettle', content: 'Fill the kettle with cold water from the tap.', outputs: [{ name: 'filled kettle' }] };
+    const rewired = { name: 'Boil water', content: 'Fill the kettle and switch it on.', inputs: [{ name: 'filled kettle', from: parseDocument(source).rootHash }], outputs: [{ name: 'boiling water', spec: '100C' }] };
+    const docNX = { name: 'Boil water (rewired)', description: 'the same step, rewired', op: 'seq', children: [source, rewired] };
+    const docNY = { name: 'Pour', content: 'Pour down the side into a warm cup.', inputs: [{ name: 'boiling water' }], outputs: [{ name: 'cup of tea' }] };
+    const NX = parseDocument(docNX).rootHash;
+    const NY = parseDocument(docNY).rootHash;
+    expect(NX).not.toBe(L1!.hash);
+    mock.docs.set(NX, docNX);
+    mock.docs.set(NY, docNY);
+    mock.plan = new Map([
+      // 同一个 NX 两行：先带与叶子相同的 content_hash（排除，且不占去重位——否则第二行会被去重掉），
+      // 后一行不带 content_hash（照旧进 updates）
+      [L1!.hash, { children: [
+        { hash: NX, name: 'Boil water', upstream: true, content_hash: l1Key, source: SRC },
+        { hash: NX, name: 'Boil water', upstream: true, source: SRC },
+      ] }],
+      // content_hash 不同（别的步骤的新版）→ 照旧进
+      [L2!.hash, { siblings: [{ hash: NY, name: 'Pour', upstream: true, content_hash: `sha256:${'cc'.repeat(32)}`, source: SRC }] }],
+      [P, {}],
+    ]);
+    mock.checkBodies = [];
+
+    const r = await pop(home, ['outdated', 'tea-local']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    const out = json(r.stdout) as { checked: number; updates: Array<Record<string, unknown>> };
+    expect(out.checked).toBe(3);
+    expect(out.updates).toHaveLength(2); // 排除的行不报、也不占位
+    expect(out.updates[0]).toMatchObject({ leaf_hash: L1!.hash, direction: 'children', latest_hash: NX });
+    expect(out.updates[1]).toMatchObject({ leaf_hash: L2!.hash, direction: 'siblings', latest_hash: NY, interface_compatible: true });
     mock.plan = new Map();
     mock.docs.clear();
   });

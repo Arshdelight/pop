@@ -80,6 +80,16 @@ export function missingBlobsOf(body: Record<string, unknown>): string[] | null {
   return hashes.length > 0 ? hashes : null;
 }
 
+/** hub 写应答里的 blocked_by（2026-12-19；对象、seq 是数字、root_hash 是字符串才认，
+ *  否则 null）：这一版排在被拒版本后面、不会被送审——finish() 把它说清楚 */
+function blockedByOf(body: Record<string, unknown>): { seq: number; root_hash: string } | null {
+  const raw = body.blocked_by;
+  if (typeof raw !== 'object' || raw === null) return null;
+  const rec = raw as Record<string, unknown>;
+  if (typeof rec.seq !== 'number' || typeof rec.root_hash !== 'string') return null;
+  return { seq: rec.seq, root_hash: rec.root_hash };
+}
+
 /** parseDocument 的宽容包装：解析不了（E_DANGLING 等）→ null——自动 origin 宁可少写，不因此挡推送 */
 function tryParseDoc(doc: unknown): ParsedDocument | null {
   try {
@@ -511,6 +521,9 @@ export async function runPush(opts: PushOpts): Promise<number> {
     };
 
     /* ── 成功后（第 8、9 步）：写回工作稿、更新 meta、--public 收口、stdout ── */
+    // 追加应答里的 blocked_by（2026-12-19）：这一版排在被拒版本后面、不会被送审——
+    // finish() 里把它说清楚（stderr 提示 + stdout JSON 的 blocked_by 键）；没有就是 null
+    let blockedBy: { seq: number; root_hash: string } | null = null;
     const finish = async (args: {
       root: string;
       action: 'create' | 'commit' | 'amend' | 'force' | 'none';
@@ -582,6 +595,14 @@ export async function runPush(opts: PushOpts): Promise<number> {
             : `this draft now follows ${owner}/${instName} (it was pulled from ${pulledFrom.owner}/${pulledFrom.name}) — the next practi push ${name} lands there`,
         );
       }
+      // 版本审核闸门（2026-12-19）：挂在被拒版本后面的这版不会被送审——把事实与出路说清楚
+      if (blockedBy !== null) {
+        hint(
+          `this revision sits behind rejected revision v${blockedBy.seq} and will not be reviewed — ` +
+            `remove that version with practi history drop ${ref} ${blockedBy.seq}; ` +
+            'if the same step is rejected again, change it and push --amend',
+        );
+      }
       printJson({
         practice: `${owner}/${instName}`,
         branch,
@@ -591,6 +612,7 @@ export async function runPush(opts: PushOpts): Promise<number> {
         message: args.message,
         ...(published !== null ? { visibility: published } : {}),
         ...(args.uploaded.names.length > 0 ? { uploaded_blobs: args.uploaded.names } : {}),
+        ...(blockedBy !== null ? { blocked_by: blockedBy } : {}),
         ...(args.extra ?? {}),
       });
       return 0;
@@ -703,6 +725,7 @@ export async function runPush(opts: PushOpts): Promise<number> {
     });
     const resBody = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (!res.ok) await failWrite(res, resBody);
+    blockedBy = blockedByOf(resBody); // hub 判这一版排在被拒版本后面（2026-12-19），finish 里说清楚
     const seq = typeof resBody.seq === 'number' ? resBody.seq : (headRev?.seq ?? 0) + 1;
     return await finish({ root, action: created ? 'create' : 'commit', seq, message, uploaded });
   } finally {

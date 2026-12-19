@@ -1,6 +1,7 @@
 import {
   aggregateView,
   compareByCodePoint,
+  computeContentHash,
   parseDocument,
   type ChoiceSelection,
   type PNode,
@@ -74,7 +75,10 @@ function collectLeaves(rootHash: string, nodes: Map<string, PNode>): Array<{ has
  * 三路都先过一条排除再筛 upstream／去重（2026-12-18 实施期裁决 §23）：行的哈希属于该叶子
  * 来路的传递闭包（叶子 origin 沿 target.nodes 递归展开，上限 32 跳、带环防护）时跳过——
  * 来路累积之后，叶子自己早先的版本会出现在它祖先的 children 里（同出处主体 ⇒ upstream=true），
- * 那是自己的来路，不是「上游更新」。
+ * 那是自己的来路，不是「上游更新」。同一步骤、只差接线或来路声明的不算更新（2026-12-19）：
+ * 行带的 content_hash（步骤本体哈希，SDK computeContentHash——去 origin 与 inputs[].from
+ * 重算）与叶子的相同 ⇒ 跳过。只改接线不算改写（CLI 不为它写 origin），改写别的步骤时下游
+ * 只跟着换接线、内容没变，旧接线版与新接线版互为「同来路的另一版」；被排除的行不占去重位。
  *
  * interface_compatible 是提示不是硬闸，三态：客户端比旧叶子与新叶子各自的推导集
  * （externalInputs/finalOutputs 的 (name, spec) 集合）逐字全等 ⇒ true，不等 ⇒ false；
@@ -149,6 +153,10 @@ export async function runOutdated(opts: OutdatedOpts): Promise<number> {
     // 的版本会出现在它祖先的 children 里（同出处主体 → upstream=true）。三路都过这条排除，
     // 先于 upstream 筛选与去重
     const ownLineage = new Set(originClosure(target.nodes.get(leaf.hash)?.origin ?? [], (h) => target.nodes.get(h)));
+    // 叶子的步骤本体哈希（2026-12-19）：与行的 content_hash 相同＝同一个步骤、只差接线或来路。
+    // 叶子节点取不到（池里没有）就算不出键，不排除任何行
+    const leafNode = target.nodes.get(leaf.hash);
+    const leafContentHash = leafNode !== undefined ? computeContentHash(leafNode) : null;
     // 三路按 ①自children ②自siblings ③各声明父children（去掉叶子自身——改写后代里有
     // N 自己不算 N 的更新，在 upstream 筛选之前就去掉）的顺序先到先留；先筛 upstream 与
     // 来路闭包，再按 latest_hash 去重，false 行不占去重位
@@ -170,6 +178,9 @@ export async function runOutdated(opts: OutdatedOpts): Promise<number> {
     for (const { direction, row } of rows) {
       if (ownLineage.has(row.hash)) continue; // 自己的来路（含自己早先的版本）不是上游更新
       if (row.upstream !== true) continue; // 只报正源更新；衍生行留给谱系探索
+      // 同一步骤、只差接线或来路声明的不算更新（2026-12-19）：行与叶子的 content_hash 相同
+      // 即排除；被排除的行不占去重位
+      if (leafContentHash !== null && row.content_hash !== undefined && row.content_hash === leafContentHash) continue;
       if (seenLatest.has(row.hash)) continue; // 同一 latest_hash 只报一次（①②优先于③）
       seenLatest.add(row.hash);
       const entry: Record<string, unknown> = {
