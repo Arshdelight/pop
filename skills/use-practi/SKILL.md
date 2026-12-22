@@ -35,7 +35,7 @@ practi lint tea              # check before anything leaves: E_ blocks, W_ hints
 practi push tea              # a new practice (private), or a new version of the one it came from
 ```
 
-Drafts live under the config home (`practi me` shows the path), never in the user's project tree. **Nothing leaves the machine until `push`** — attachments included: `blob add` only stages the bytes, `push` uploads what the document points at. So the **Sanitized** check (`references/authoring.md`) comes *before* `push`, never after.
+Drafts live under the config home (`practi me` shows the path), never in the user's project tree. **Nothing leaves the machine until `push`** — attachments included: `blob add` only stages the bytes, `push` uploads what the document points at. So the publication checks — **Reader's perspective** and **Sanitized** (`references/authoring.md`) — come *before* `push`, never after.
 
 The config home (default `~/.practi`) holds login state (`accounts/`), drafts and staged attachment bytes — nothing else. Deleting a draft deletes a file; the practice on the hub stays.
 
@@ -70,7 +70,7 @@ Every command prints **exactly one JSON value** on stdout and nothing else. Read
 
 This file carries the core path — read, author, publish. Two companions load on demand; read the one that matches the job:
 
-- `references/authoring.md` — the writing-quality standards (shape of a good practice, size budget, keep vs cut, flows, sanitization, bounded) and the five exemplars with what to learn from each.
+- `references/authoring.md` — the writing-quality standards (shape of a good practice, size budget, keep vs cut, flows, reader's perspective, sanitization, bounded) and the five exemplars with what to learn from each.
 - `references/cli.md` — the complete hub command surface: attachments, versions and history, branches, search semantics, discussions, accounts and scopes, collections, organizations, collaborators, aliases, `practi api`, error codes.
 
 ## Writing a document
@@ -136,6 +136,15 @@ The session you just finished was full of exploration: dead ends, retries, thing
 
 So the standard is not "as detailed as possible". It is: **as short as possible while a competent stranger can still do it and tell that it worked.** Record what actually worked — never an idealised route you did not run — then edit it the way a good tutorial is edited.
 
+### Two tracks: for yourself, for everyone
+
+Both directions are first-class — use the hub for both:
+
+- **Private, for you, your team and your organizations.** Author-specific detail — machines, clients, internal names, the real values — is recorded in full. Private storage is where that belongs; no publication checks apply.
+- **Public, for everyone.** A practice meant to be published is written for a stranger: every step the reader's action (**Reader's perspective**), author-specific values out (**Sanitized**). When your situation is the interesting part, keep the full-detail version private and publish the generalized route as a separate instance — one practice, an open version and a self-use version.
+
+Going public stays an outward action: the user's go-ahead first (step 9 of the recipe below).
+
 ## From a session to a practice
 
 1. **Write the promise.** Root `name` = the result; `description` = one sentence describing the whole practice more concretely: where it starts, by what route, to what result.
@@ -150,7 +159,7 @@ So the standard is not "as detailed as possible". It is: **as short as possible 
 5. **Wire the products.** Every input that is another step's output gets `from`.
 6. **Choose the shape.** `seq` unless the reader's path branches (`choice`), repeats (`loop`) or genuinely does not care about order (`par`). Group past 8 steps.
 7. **Start the draft and write it.** `practi new <name> --from doc.json` (or `practi new <name>` and write the file at the returned `path`). Attachments: `practi blob add <name> <file> --at "<step name>"` stages the bytes and writes the pointer into that step — reference it from `content` as `![caption](<file name>)`.
-8. **Check it before anything leaves the machine.** `practi lint <name>`: fix every `E_*`; every `W_*` is a prompt to go back and fix the writing. Read the two derived lists — *what you need* must read like the shopping list, *what you get* like the deliverable; ask of every line in the first: *would the reader have to go and get this?* — and of every step: *where does the reader get each thing this step uses? Buy, install, sign up or look up → a line here; “an earlier step gave me a list of them” does not answer it.* Leave the root `content` empty unless the reader needs a line of guidance to do it. Read it once as a newcomer: every question you would have to ask is a missing field; every line you would skip is a cut. Then clear author-specific values against the **Sanitized** rules in `references/authoring.md` — the bytes of every attachment included.
+8. **Check it before anything leaves the machine.** `practi lint <name>`: fix every `E_*`; every `W_*` is a prompt to go back and fix the writing. Read the two derived lists — *what you need* must read like the shopping list, *what you get* like the deliverable; ask of every line in the first: *would the reader have to go and get this?* — and of every step: *where does the reader get each thing this step uses? Buy, install, sign up or look up → a line here; “an earlier step gave me a list of them” does not answer it.* Leave the root `content` empty unless the reader needs a line of guidance to do it. Read it once as a newcomer: every question you would have to ask is a missing field; every line you would skip is a cut. Then, when the practice is meant to be shared, run the publication checks in `references/authoring.md`: every step passes **Reader's perspective** — the reader can own every asset a step cites; generalize or cut the ones only you could — then **Sanitized** (author-specific values; the bytes of every attachment included). A practice the user wants private skips both and keeps the full detail.
 9. **Push, then propose going public.** `practi push <name>` lands it **private** — a new practice, or a new version of the one the draft came from. Turning it public (`practi visibility <owner>/<name> public`, or `practi push --public`) is an outward action: without the user's pre-authorization (AGENTS.md wording counts), get their go-ahead first.
 
 Write your own words only for what no subtree covers — notices, acceptance checks, case-specific judgment. When a shared step must diverge, include it verbatim first and vary a copy: variation is evolution material, but it belongs after the anchor.
@@ -193,7 +202,7 @@ Five complete practices live in `examples/` beside this file (written in Chinese
 
 ## Workflow quick reference
 
-- **Turn a session into a practice** — extract the *practices* the conversation produced → for each, follow “From a session to a practice” above (promise → prior art → the reader's steps → per step `inputs` / `content` / `outputs` / `notice` → wire the products → shape; match the nearest exemplar) → `practi new <name> --from doc.json` → **before `push`**: `practi lint <name>`, then clear author-specific values per **Sanitized** (`references/authoring.md`) — attachments' bytes included, since `push` is what uploads them → `practi push <name>` (lands private) → turning it public (`practi visibility <owner>/<name> public`, or `practi push --public`) is an outward action: without the user's pre-authorization (AGENTS.md wording counts), get their go-ahead first.
+- **Turn a session into a practice** — extract the *practices* the conversation produced → for each, follow “From a session to a practice” above (promise → prior art → the reader's steps → per step `inputs` / `content` / `outputs` / `notice` → wire the products → shape; match the nearest exemplar) → `practi new <name> --from doc.json` → **before `push`**: `practi lint <name>`, then the publication checks per **Reader's perspective** and **Sanitized** (`references/authoring.md`) — attachments' bytes included, since `push` is what uploads them; a practice staying private skips the publication checks and keeps the full detail → `practi push <name>` (lands private) → turning it public (`practi visibility <owner>/<name> public`, or `practi push --public`) is an outward action: without the user's pre-authorization (AGENTS.md wording counts), get their go-ahead first.
 - **Find prior art** — `practi search --node <keywords>` (steps) or `practi search <q>` (practices) → `practi show <hash> --doc` for the bytes. Both are literal: on an empty result try other words, not the same ones again.
 - **Read a practice** — `practi show <ref>` prints the reader's view in one read; `--doc` the document; `--rev vN` an earlier version. With choice nodes, `practi show <ref> --choose <node-hash>:<branch-hash>` (repeat for every choice on the path) derives the two lists along that selection.
 - **Improve a practice of yours** — `practi pull <owner>/<name>` → edit → `practi lint` → `practi push`. Landed a mistake? `practi push <draft> --amend` replaces that version; `practi history reword|squash|drop|reset <ref> <seq>` rewrites the version list itself (`--dry-run` shows the result first). A version parked behind a rejected one is never reviewed — if the push answer carries `blocked_by`, remove the rejected version with `practi history drop <ref> <seq>` (if the same step keeps failing review, change it and `push --amend`); see `references/cli.md`.

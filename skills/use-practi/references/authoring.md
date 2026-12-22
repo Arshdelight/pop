@@ -79,11 +79,19 @@ A step's inputs and outputs are the practice's dataflow. They are what the SDK t
 - Branches: when `choice` branches produce the same thing, give both outputs one name and wire the next step to each producer (one input entry per `from`).
 - Loops: wire the loop's first step to what precedes the loop. Never wire backwards inside a loop — it closes a dataflow loop (`E_SCHEMA`).
 
+### Reader's perspective
+
+Every step is written for a stranger redoing the practice — the subject of every step is the reader. A step whose `content` references assets the reader cannot have — your other sites, your own repos, your team or employer, your company's template library, sibling projects of yours — is a violation, **whether the values are real or invented, and whether or not lint passes** (lint sees values, not perspective; this check has no tool, only you). Generalize the step into the action the reader would run — “把修好的模式沉淀进你自己的模板仓库” — or cut it. This binds on every practice meant to be shared, public now or later.
+
+Everyone the document speaks of is someone the reader can be or reasonably has: the reader does the steps, runs the checks, holds the roles. When the practice came from a request, state the requirement itself, not who assigned it (“要求：支持离线播放”；“人耳听感交给老板” fails this — the by-ear check is the reader's own done-when test). The voice may stay subjective (“你”).
+
+A practice kept private is exempt — private storage is where author-specific detail belongs, recorded in full. When the practice *is* your own setup (a fleet of client repos, an internal pipeline), the split is the supported shape, not a compromise: keep the full-detail version private and publish the generalized route as a separate instance — one practice, an open version and a self-use version.
+
 ### Sanitized
 
-Remove values specific to the author that a reproducer won't reuse: own repos, accounts, usernames, addresses, phones, credentials, personal hostnames/IPs — even embedded in commands, and even inside attachment bytes (screenshots, logs). Replace with descriptive placeholders (`<your-github-username>/repo`). Keep third-party package names, public endpoints, standard tools, and command structure.
+Remove values specific to the author that a reproducer won't reuse: own repos, accounts, usernames, addresses, phones, credentials, personal hostnames/IPs — even embedded in commands, and even inside attachment bytes (screenshots, logs). Replace with descriptive placeholders (`<your-github-username>/repo`). Keep third-party package names, public endpoints, standard tools, and command structure. Like **Reader's perspective**, this binds on a practice meant to be shared; a private one may keep its own values.
 
-Write for a stranger redoing this practice. Everyone the document speaks of is someone the reader can be or reasonably has: the reader does the steps, runs the checks, holds the roles. When the practice came from a request, state the requirement itself, not who assigned it (“要求：支持离线播放”；“人耳听感交给老板” fails this — the by-ear check is the reader's own done-when test). The voice may stay subjective (“你”).
+The version message is public surface too: the version list of a public practice is readable by anyone, so a `push -m` message follows the same rules as the document body. Clearing one afterwards means `history reword` (`--dry-run` shows the result first).
 
 ### Bounded
 
