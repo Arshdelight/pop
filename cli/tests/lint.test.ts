@@ -44,8 +44,9 @@ const DOC_FLOW = {
 };
 
 /** 路径上有未决 choice 的文档（POP 3.0.0 §7）：How 未决时两张表扣下、choices_needed 列出
- *  待选；Verify 的 'core at target version' 用 from 标签接住所选分支的产出（名字配对不建
- *  flow 边——SDK 只认 from 接线），a browser 是真正对外的需求 */
+ *  待选；两条分支产出同名的 'core at target version'，Verify 按分支各接一条 from（下游逐个
+ *  生产步骤接线——authoring.md 的 Branches 条；SDK 只认 from 接线，同名声明不自动配对），
+ *  a browser 是真正对外的需求 */
 const CHOICE_DOC = {
   name: 'Upgrade WordPress core', description: 'Upgrade core to a target version.',
   children: [
@@ -53,7 +54,7 @@ const CHOICE_DOC = {
       { name: 'Via wp-cli', description: 'Use wp-cli.', content: 'Run the wp-cli core update command on the server, then compare the reported version with the target release.', outputs: [{ name: 'core at target version', spec: 'version matches' }] },
       { name: 'Manual overwrite', description: 'Overwrite core files.', content: 'Download the release archive, replace the core files on the server by hand and keep wp-content and the config file untouched.', outputs: [{ name: 'core at target version', spec: 'version matches' }] },
     ] },
-    { name: 'Verify', description: 'Confirm.', content: 'Load the admin dashboard and the site front page, then check the reported core version against the target release.', inputs: [{ name: 'core at target version', from: '@Via wp-cli' }, { name: 'a browser' }], outputs: [{ name: 'done', spec: 'no errors' }] },
+    { name: 'Verify', description: 'Confirm.', content: 'Load the admin dashboard and the site front page, then check the reported core version against the target release.', inputs: [{ name: 'core at target version', from: '@Via wp-cli' }, { name: 'core at target version', from: '@Manual overwrite' }, { name: 'a browser' }], outputs: [{ name: 'done', spec: 'no errors' }] },
   ],
 };
 /** 两个 choice 叠在一条路径上：外层 Route 的 Manual build 分支里再嵌一层 Where */
@@ -343,21 +344,20 @@ describe('lint：未决 choice 与 --choose', () => {
     expect(out.stderr).toContain('--choose');
   });
 
-  it('--choose 全哈希：choices_needed 清空，两张表沿所选分支算出', async () => {
+  it('--choose 全哈希：choices_needed 清空，两张表沿所选分支算出（选哪条分支都一样——下游逐个生产步骤接线）', async () => {
     const file = writeDoc(tempDataDir(), 'choice.json', CHOICE_DOC);
     const verify = hashByName(CHOICE_DOC, 'Verify');
-    const out = await pop(tempDataDir(), [
-      'lint',
-      file,
-      '--choose',
-      `${hashByName(CHOICE_DOC, 'How')}:${hashByName(CHOICE_DOC, 'Via wp-cli')}`,
-    ]);
-    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
-    const body = json(out.stdout) as LintBody;
-    expect(body.choices_needed).toEqual([]);
-    expect(body.needs).toEqual([{ name: 'a browser', refHash: verify }]);
-    expect(body.gets).toEqual([{ name: 'done', spec: 'no errors', refHash: verify }]);
-    expect(out.stderr).not.toContain('still undecided');
+    const how = hashByName(CHOICE_DOC, 'How');
+    for (const branch of ['Via wp-cli', 'Manual overwrite']) {
+      const out = await pop(tempDataDir(), ['lint', file, '--choose', `${how}:${hashByName(CHOICE_DOC, branch)}`]);
+      expect(out.code, `${branch}: stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+      const body = json(out.stdout) as LintBody;
+      expect(body.choices_needed, branch).toEqual([]);
+      // 接到没被选的那条分支上的那条 input 不算对外的需求：同名声明按供给方哈希整组消掉
+      expect(body.needs, branch).toEqual([{ name: 'a browser', refHash: verify }]);
+      expect(body.gets, branch).toEqual([{ name: 'done', spec: 'no errors', refHash: verify }]);
+      expect(out.stderr, branch).not.toContain('still undecided');
+    }
   });
 
   it('--choose 前缀写法（两侧各 ≥4 位 hex，带不带 sha256: 各一种）与全哈希等效', async () => {
