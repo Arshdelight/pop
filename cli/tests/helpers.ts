@@ -7,6 +7,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { fileURLToPath } from 'node:url';
+import { afterAll } from 'vitest';
 
 /**
  * Test helpers: every test spawns the real CLI as a subprocess, exercising the
@@ -74,8 +75,25 @@ export async function pop(dataDir: string | null, args: string[], opts: PopOptio
   });
 }
 
+/** tempDataDir() 建过的配置家，由下面的 afterAll 统一删掉。原先从不清理：每跑一遍全量，
+ *  os.tmpdir() 里就多出两千来个 practi-test-*（2026-12-24 清过一次，积了 3.8 万个）。 */
+const tempDirs: string[] = [];
+
+// 本模块在测试文件收集阶段被 import，钩子挂在那个文件的根套件上——每个测试文件跑完删自己建的
+afterAll(() => {
+  for (const dir of tempDirs.splice(0)) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // 删不掉（Windows 上偶发的 EBUSY／EPERM）就留着：只是临时目录，不值得让测试变红
+    }
+  }
+});
+
 export function tempDataDir(): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'practi-test-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'practi-test-'));
+  tempDirs.push(dir);
+  return dir;
 }
 
 /* ── hub 指向（2026-12-06）：连哪由 PRACTI_HUB_URL 决定。

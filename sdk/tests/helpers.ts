@@ -5,13 +5,30 @@ import { aggregateView, type StandardView } from '../src/aggregate.js';
 import { createFromDoc } from '../src/doc.js';
 import { initWorkspace, loadWorkspace, resolveNodeRef } from '../src/store.js';
 import { validateWorkspace } from '../src/validate.js';
+import { afterAll } from 'vitest';
 
 /**
  * Test helpers: thin wrappers over the protocol functions; file I/O lives at this layer.
  */
 
+/** tempDir() 建过的目录，由下面的 afterAll 统一删掉（原先从不清理，os.tmpdir() 里会一直积） */
+const tempDirs: string[] = [];
+
+// 本模块在测试文件收集阶段被 import，钩子挂在那个文件的根套件上——每个测试文件跑完删自己建的
+afterAll(() => {
+  for (const dir of tempDirs.splice(0)) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // 删不掉（Windows 上偶发的 EBUSY／EPERM）就留着：只是临时目录，不值得让测试变红
+    }
+  }
+});
+
 export function tempDir(): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'practice-test-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'practice-test-'));
+  tempDirs.push(dir);
+  return dir;
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
