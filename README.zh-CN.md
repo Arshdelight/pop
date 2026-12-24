@@ -78,7 +78,7 @@ practi lint tea              # 上传前自检：E_ 挡、W_ 提示、两张派�
 practi push tea              # 新实践（私有），或给拉来改的那篇追一版
 ```
 
-每条命令在 stdout 上恰好输出**一个 JSON 值**——失败也是，形如 `{ "error": { "code", "status"?, "message", "hint"?, … } }`，`hint` 是下一条该执行的命令。退出码是 0 / 1 / 2 / 3 / 64。逐命令的输出形状、退出码与错误码以 [`docs/output-contract.md`](docs/output-contract.md) 为准。
+每条命令在 stdout 上恰好输出**一个 JSON 值**——失败也是，形如 `{ "error": { "code", "status"?, "message", "hint"?, … } }`，`hint` 是下一条该执行的命令（hub 自己给了提示的原样带出）。退出码是 0 / 1 / 2 / 3 / 64。逐命令的输出形状、退出码与错误码以 [`docs/output-contract.md`](docs/output-contract.md) 为准。
 
 从源码运行：
 

@@ -78,7 +78,7 @@ practi lint tea              # check before anything leaves: E_ blocks, W_ hints
 practi push tea              # a new practice (private), or a new version of the one it came from
 ```
 
-Every command prints **exactly one JSON value** on stdout — errors included, as `{ "error": { "code", "status"?, "message", "hint"?, … } }` where `hint` is the next command to run. Exit codes are 0 / 1 / 2 / 3 / 64. The per-command output shapes, exit codes and error codes are contracted in [`docs/output-contract.md`](docs/output-contract.md).
+Every command prints **exactly one JSON value** on stdout — errors included, as `{ "error": { "code", "status"?, "message", "hint"?, … } }` where `hint` is the next command to run (the hub's own hint, when it sent one, is passed through). Exit codes are 0 / 1 / 2 / 3 / 64. The per-command output shapes, exit codes and error codes are contracted in [`docs/output-contract.md`](docs/output-contract.md).
 
 From source:
 

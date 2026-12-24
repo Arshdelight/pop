@@ -50,7 +50,7 @@ Hashes are always full (`sha256:` + 64 hex); optional keys are simply absent whe
 }
 ```
 
-`hint` is the next command to run; `usage` repeats the correct command line on usage errors; `details` lists per-item causes. Exit codes:
+`hint` is the next command to run — when the hub's answer carries one (a 422 on an invalid document has, since practihub v0.7.10) and the CLI has nothing more specific, it is passed through as is; `usage` repeats the correct command line on usage errors; `details` lists per-item causes. Exit codes:
 
 | Code | When |
 |---|---|
@@ -162,7 +162,7 @@ practi api POST /api/v1/feedback -f detail="…"
 practi api POST /api/v1/… --input payload.json   # raw body from a file or stdin ("-")
 ```
 
-`<path>` starts with `/` — full URLs are rejected, the credential only ever goes to the hub. `-f key=value` builds the query string (GET/HEAD) or a JSON body (other methods); quote a value to force a string. `-H name:value` adds request headers; `authorization` and `host` cannot be overridden. **Bytes sent through `--input` leave the machine** — sanitize them like a `push`.
+`<path>` starts with `/` — full URLs are rejected, the credential only ever goes to the hub. `-f key=value` builds the query string (GET/HEAD) or a JSON body (other methods); quote a value to force a string. `-H name:value` adds request headers; `authorization` and `host` cannot be overridden. **Bytes sent through `--input` leave the machine** — sanitize them like a `push`. A non-2xx answer is the usual error object, carrying the hub's `hint` when it sent one.
 
 ### Tools
 

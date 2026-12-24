@@ -194,11 +194,11 @@ practi api POST /api/v1/feedback -f detail="…"
 practi api POST /api/v1/… --input payload.json   # raw body from a file or stdin ("-")
 ```
 
-`<path>` starts with `/` — full URLs are rejected. `-f key=value` builds the query string (GET/HEAD) or a JSON body (other methods); quote a value to force a string. `-H name:value` adds headers. A 2xx body comes back byte-for-byte. What has no dedicated command and is worth knowing: `GET /api/v1/pop/<hash>/lineage` (the family tree of a node), `GET /api/v1/users/<name>/contributions`, feedback and reports. **Bytes sent through `api --input` leave the machine too — the Sanitized rules apply to them as much as to `push`.**
+`<path>` starts with `/` — full URLs are rejected. `-f key=value` builds the query string (GET/HEAD) or a JSON body (other methods); quote a value to force a string. `-H name:value` adds headers. A 2xx body comes back byte-for-byte. What has no dedicated command and is worth knowing: `GET /api/v1/pop/<hash>/lineage` (the family tree of a node), `GET /api/v1/users/<name>/contributions`, feedback and reports. **Bytes sent through `api --input` leave the machine too — the Sanitized rules apply to them as much as to `push`.** A non-2xx answer is the usual error object, carrying the hub's `hint` when it sent one.
 
 ## Error codes
 
-A failure is one JSON value: `{ error: { code, message, hint?, usage?, details? } }`. Exit codes: 0 success, 1 refused or failed, 2 not signed in, 3 not allowed (a missing scope, or a practice you may not write), 64 usage.
+A failure is one JSON value: `{ error: { code, message, hint?, usage?, details? } }`. Exit codes: 0 success, 1 refused or failed, 2 not signed in, 3 not allowed (a missing scope, or a practice you may not write), 64 usage. A `hint` the hub wrote in its answer (a 422 on an invalid document — practihub v0.7.10 and later) is passed through whenever the CLI has nothing more specific.
 
 | Code | Trigger |
 |---|---|

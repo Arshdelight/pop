@@ -89,6 +89,20 @@ beforeAll(async () => {
         respond(res, 403, { code: 'E_SCOPE', message: 'Requires scope: practice:delete' });
         return;
       }
+      if (p === '/api/v1/invalid') {
+        // hub v0.7.10 起协议校验的 422 带 hint（SDK 的一句“怎么改”）
+        respond(res, 422, {
+          error: '$.children[1]: from-label "@hot water" names no node in this document',
+          code: 'E_SCHEMA',
+          path: '$.children[1]',
+          hint: 'a label is the name of the step that produces this input, never the name of its output',
+        });
+        return;
+      }
+      if (p === '/api/v1/forbidden-with-hint') {
+        respond(res, 403, { code: 'E_SCOPE', message: 'Requires scope: practice:delete', hint: 'hub says: ask an admin' });
+        return;
+      }
       respond(res, 200, { ok: true });
     })().catch(() => respond(res, 500, { error: 'mock failure' }));
   });
@@ -213,6 +227,24 @@ describe('practi api', () => {
     expect(noAuth.code).toBe(2);
     expect(json(noAuth.stdout).error.code).toBe('E_NOT_LOGGED_IN');
     expect(requests).toEqual([]);
+  });
+
+  it('hub 应答带 hint（422 协议校验）→ 原样进 error.hint；没带就没有这个键；E_SCOPE 仍是重登命令', async () => {
+    const home = await hubHome();
+    const invalid = await pop(home, ['api', '/api/v1/invalid']);
+    expect(invalid.code).toBe(1);
+    expect(json(invalid.stdout).error).toEqual({
+      code: 'E_SCHEMA',
+      status: 422,
+      message: 'hub returned HTTP 422 (E_SCHEMA) — $.children[1]: from-label "@hot water" names no node in this document',
+      hint: 'a label is the name of the step that produces this input, never the name of its output',
+    });
+    const bare = await pop(home, ['api', '/api/v1/missing']);
+    expect(json(bare.stdout).error).not.toHaveProperty('hint');
+    const scoped = await pop(home, ['api', '/api/v1/forbidden-with-hint']);
+    expect(scoped.code).toBe(3);
+    expect(json(scoped.stdout).error.hint).toContain('practi login --scopes "');
+    expect(json(scoped.stdout).error.hint).not.toContain('hub says');
   });
 
   it('用法错 → 64：完整网址、-f 与 --input 同用、未知方法、路径不以 / 开头', async () => {

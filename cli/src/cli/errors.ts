@@ -91,7 +91,9 @@ export function scopeHint(currentScope: string | null, missing: string[]): strin
  *  message 的 "Requires scope: X" 或 "Requires scope: X or Y" 里取）。调用处拿得到当前身份
  *  范围的（client.ts 的 grantedScopes(dataDir)）要传 currentScope——hint 里的重登命令才不会
  *  把人已有的范围弄丢。发布闸（E_PUBLISH_NOT_ALLOWED，2026-12-16 发布权限）的动态 hint
- *  也在这里统一带出（visibility / org / alias / collection / transfer 的失败都经此出口）。 */
+ *  也在这里统一带出（visibility / org / alias / collection / transfer 的失败都经此出口）。
+ *  hub 写在应答体里的 `hint`（2026-12-24 起，如 422 协议校验的“怎么改”）排最后兜底：
+ *  上面这些都没有时原样带出。 */
 export async function hubFailure(
   reply: { status: number; json(): Promise<Record<string, unknown>> },
   hint?: string,
@@ -101,12 +103,14 @@ export async function hubFailure(
   const code = textOrNull(body.code) ?? 'E_HUB_ERROR';
   const message = hubErrorMessage(reply.status, body);
   const exit = reply.status === 401 ? EXIT.NOT_LOGGED_IN : reply.status === 403 ? EXIT.FORBIDDEN : EXIT.FAILED;
+  // 调用处的提示、CLI 按已知情况生成的提示都比 hub 的话具体——都轮不到才用 hub 的
+  const hubHint = textOrNull(body.hint) ?? undefined;
   const finalHint =
     hint ??
     publishPermissionHint(body) ??
     (reply.status === 403 && code === 'E_SCOPE'
       ? scopeHint(currentScope ?? null, missingScopesOf(message))
-      : undefined);
+      : hubHint);
   return new CliError(code, message, exit, undefined, reply.status, finalHint);
 }
 

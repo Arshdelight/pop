@@ -12,7 +12,7 @@ practi 1.0（2026-12-19）起实践只住在 hub 上、本地只有工作稿—�
 4. **哈希一律全形**：结果对象里的哈希都是 `sha256:` 加 64 位十六进制。命令行上的哈希可以省 `sha256:` 前缀，不足 64 位一律不是哈希（本地没有节点池，没有东西能解析前缀）。
 5. **后果提示进对象**：后果提示进结果对象的 `warnings` 数组（字符串）；没有就不带这个键。给人看的提示（质量提示、版本检测、“已打开浏览器”、`next:` 指引、改写后版本编号变了）走 stderr。
 6. **失败不在命令里打印**：命令遇到失败一律 `throw`，由最外层 `reportFatal` 统一在 stdout 印错误对象、设退出码。
-7. **错误对象自带提示**：`{ error: { code, status?, message, hint?, usage?, details? } }`。`hint` 是“下一步执行什么”（带能直接拼的标识），给 agent 读，所以放在对象里而不是 stderr。失败时 stderr 不打印错误的文本。
+7. **错误对象自带提示**：`{ error: { code, status?, message, hint?, usage?, details? } }`。`hint` 是“下一步执行什么”（带能直接拼的标识），给 agent 读，所以放在对象里而不是 stderr。失败时 stderr 不打印错误的文本。hub 的应答体里写了 `hint` 的（2026-12-24 起，如 422 协议校验的“怎么改”），CLI 没有更具体的提示时原样带出。
 8. **两个例外**（stdout 不是 JSON）：`--help`／`help`、`spec`。
 9. **一种原因一个码**（2026-12-12 用户定：“只要建不出来，给到agent的报错码一定要把理由写具体，不然agent不知道是具体为什么”）：同一类操作的不同失败原因不能共用一个笼统的码；hub 的原话太短时，CLI 在 `message` 里写清是哪条规则挡的、这次命令有没有留下东西，`hint` 给能照着做的下一步。别名与组织的失败表在 `cli/src/cli/hub-hints.ts`。
 10. **文档问题走报告，不走错误出口**：`lint` 把文档本身的一切问题（坏 JSON、引用取不到、导入被拒、校验问题）放进结果的 `errors` 清单，退出 1；只有用法错、未登录、缺范围照旧走错误对象。`push` 遇到同样的文档问题回 `E_LOCAL`，`details` 带同一份清单。这样 `lint` 的输出形状只有一种。
@@ -37,7 +37,7 @@ practi 1.0（2026-12-19）起实践只住在 hub 上、本地只有工作稿—�
 | `E_NOT_LOGGED_IN` | 2 | 写命令没有身份（读命令在从没登录过的配置家上以匿名发，见“五、预检与兜底”）；`PRACTI_TOKEN` 被 hub 回 401；OAuth 续签被拒；用了已退役的 AK |
 | `E_SCOPE` | 3 | hub 回 403 且 code 是 `E_SCOPE`；或本地预检发现凭据缺 `practice:delete` |
 | `E_FORBIDDEN` | 3 | **本地权限预检**（零请求）：追加时实例视图 `writable` 为 false（别人的实践、协作者 viewer）；`--amend`／`--force`／`history` 时 `manageable` 为 false（协作者）；`branch` 建支／删支时 `writable` 为 false。`message` 说清是谁的实践，`hint` 给 `practi fork` 与请主人加 editor 两条路。hub 回 403 的其它情形 code 照 hub |
-| hub 的 code | 401→2，403→3，其余 1 | hub 回非 2xx 且应答带 `code`（`E_DUPLICATE`、`E_INSTANCE_NOT_FOUND`、`E_DEFAULT_BRANCH`、`E_ANONYMOUS_ADDRESS_TAKEN` …）；`status` 是 HTTP 状态 |
+| hub 的 code | 401→2，403→3，其余 1 | hub 回非 2xx 且应答带 `code`（`E_DUPLICATE`、`E_INSTANCE_NOT_FOUND`、`E_DEFAULT_BRANCH`、`E_ANONYMOUS_ADDRESS_TAKEN` …）；`status` 是 HTTP 状态；应答体带 `hint` 的，CLI 没有更具体的提示时原样进 `error.hint` |
 | `E_HEAD_MOVED` | 1 | 追加时基准不是目标支现在的头——**本地预检就拒**（无 `status`，零写请求）；漏网时 hub 的 409 同码（带 `status`）。`hint` 给三条路：换名重拉、当新实践推、另起一支 |
 | `E_DRAFT_EXISTS` | 1 | `new` 撞了已有的工作稿名；`pull` 的目标工作稿改过，或未改过但来自另一个来源（不被覆盖）。`hint` 给出路 |
 | `E_DRAFT_NOT_FOUND` | 1 | `edit`／`lint`（按稿名）／`push`／`blob add <稿名>`／`outdated <稿名>` 找不到工作稿；`hint` 是 `list drafts with practi ls` |
