@@ -3,6 +3,7 @@
 The `practi` command: **the [practihub](https://practihub.com) client and the editor for POP (Protocol of Practice) documents**, built on [@arshdelight/pop-sdk](https://www.npmjs.com/package/@arshdelight/pop-sdk). A practice lives on the hub at `<owner>/<name>` — versions, branches and attachments all stay there. The only thing practi keeps on your machine is a **draft**: a plain JSON document you start or pull down, edit with anything, check, and push back.
 
 ```bash
+practi lint tea.json          # hand-wrote the document? check the file first — read-only
 practi new tea               # start a draft — nothing leaves the machine
 practi pull liz/tea          # or bring one POP down into a draft: a practice's head,
                              #   one commit (--rev v3), or any node by its hash
@@ -91,12 +92,16 @@ The long form of each command — options, outputs, the error each failure produ
 practi new <name> [--from <file|->]          # a draft: a skeleton, or prefilled from a JSON document
 practi pull <ref> [draft] [--rev <hash|vN>]   # one POP into a draft (a head, one commit, any node by hash)
 practi edit <draft> [--open] [--editor <cmd>] # the draft's path, provenance, base, whether it changed
-practi lint <draft|file>                      # before anything leaves: E_ exit 1, W_ exit 0, needs / gets
+practi lint <draft|file> [--choose <node-hash>:<branch-hash>…]
+                                              # before anything leaves: E_ exit 1, W_ exit 0, needs / gets;
+                                              # a bare file is the read-only check before `new --from`
 practi blob add [<draft>] <file-or-url> [--name <n>] [--at "<step name>"]
                                               # stage attachment bytes; with a draft (+ --at) attach them
 practi push <draft> [--to <owner>/<name>[@branch]] [--base <hash|vN>] [--amend] [--force] [--no-origin] [-m <msg>]
 practi ls                                     # your drafts — the resume surface for an agent
 ```
+
+**Check before it is a draft.** `practi lint <file.json>` runs the same checks on a document file, read-only — nothing is created; `new --from` writes the file as it is, so a hand-written document is checked there first (a JSON syntax error reports its line and column, an unknown field the node path and the allowed fields). With a `choice` on the path the two lists stay empty until every branch is decided: `choices_needed` names what is missing, and `--choose <node-hash>:<branch-hash>` (repeatable) decides it.
 
 A **ref** is `<owner>/<name>[@branch]`, the anonymous address `anonymous/<name>/<seq>`, a full hash (`sha256:` prefix optional), or a bare `<name>` for one of your own — every command that takes a practice address accepts all of these (`fork` excepted: forking your own practice is refused, so it wants the full address).
 
@@ -119,7 +124,7 @@ practi source <hash>                                              # which practi
 practi ls [me | <owner>] [--shared]                               # the hub's practices: yours / theirs / collaborations
 ```
 
-Reading and searching public practices works without a login; everything private and every write needs one. Both searches are **literal** — on an empty result try other words.
+Reading and searching public practices works without a login; everything private and every write needs one. Both searches are **literal** — on an empty result try other words. A multi-word query is ANDed word by word; when nothing matches all of them, `term_hits` gives each word's own hit count — drop or reword the words with 0 first.
 
 ### Practices, branches, people
 

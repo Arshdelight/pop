@@ -22,13 +22,14 @@ export const coreCommands: CommandSpec[] = [
       'the draft lives in the config home as drafts/<name>.json — a plain pop',
       "document plus a sidecar <name>.meta.json recording where it came from;",
       '--from seeds it from an existing JSON document ("-" reads stdin); the',
-      'content is not validated — lint and push check it',
+      'content is written as-is, not validated — check the file first with',
+      'practi lint <file> (read-only), or the draft with lint and push',
     ],
     options: {
       from: { type: 'string' as const },
     },
     optionNotes: {
-      from: 'seed the draft from a JSON document file ("-" reads stdin); written as-is, not validated',
+      from: 'seed the draft from a JSON document file ("-" reads stdin); written as-is, not validated — practi lint <file> checks it first, read-only',
     },
     run: (args) =>
       runDraftNew({
