@@ -103,7 +103,7 @@ practi ls                                     # your drafts — the resume surfa
 
 Pulled drafts are written in authoring form — an input produced inside the document is wired `"from": "@<step name>"`, so editing that step keeps the wire.
 
-**Check before it is a draft.** `practi lint <file.json>` runs the same checks on a document file, read-only — nothing is created; `new --from` writes the file as it is, so a hand-written document is checked there first (a JSON syntax error reports its line and column, an unknown field the node path and the allowed fields). With a `choice` on the path the two lists stay empty until every branch is decided: `choices_needed` names what is missing, and `--choose <node-hash>:<branch-hash>` (repeatable) decides it.
+**Check before it is a draft.** `practi lint <file.json>` runs the same checks on a document file, read-only — nothing is created; `new --from` does not validate what it writes, so a hand-written document is checked there first (a JSON syntax error reports its line and column, an unknown field the node path and the allowed fields). With a `choice` on the path the two lists stay empty until every branch is decided: `choices_needed` names what is missing, and `--choose <node-hash>:<branch-hash>` (repeatable) decides it.
 
 A **ref** is `<owner>/<name>[@branch]`, the anonymous address `anonymous/<name>/<seq>`, a full hash (`sha256:` prefix optional), or a bare `<name>` for one of your own — every command that takes a practice address accepts all of these (`fork` excepted: forking your own practice is refused, so it wants the full address).
 
