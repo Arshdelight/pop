@@ -517,3 +517,48 @@ export interface ParsedDocument {
   /** hash → node for every node of the document (roots and inline children) */
   nodeHashes: Map<string, PNode>;
 }
+
+/**
+ * 书写形式（导入的反向）：把文档内 inputs[].from 的哈希接线改写成 "@<节点名>" 作者糖
+ * （§1 规则 4）。先 parseDocument（解析不了原样抛错），再在 structuredClone 的克隆上按
+ * 文档结构改写——入参对象不被改动，键的顺序保持不变（落盘后文件 diff 只有 from 的值），
+ * 身份也不变：parseDocument(toLabelForm(doc)).rootHash === parseDocument(doc).rootHash。
+ * 留着哈希不动的只有一种：目标节点的名字被多个不同节点共用（标签会歧义）。孪生节点
+ * （同名、同内容、同哈希）照改——恰好一个不同节点顶着这个名字，与 resolveLabels 解析
+ * 标签的判据相同。parseDocument 要求 from 都在本文档内（§9 自包含），指向文档外的哈希
+ * 到不了这里——带 ChildRef 或外部接线的文档在第一步就抛错，调用方自己决定原样落盘。
+ */
+export function toLabelForm(doc: unknown): unknown {
+  const parsed = parseDocument(doc);
+  // 名字 → 这名字下不同哈希的集合（孪生同内容同哈希，只算一个）
+  const byName = new Map<string, Set<string>>();
+  for (const [hash, node] of parsed.nodeHashes) {
+    const hashes = byName.get(node.name) ?? new Set<string>();
+    hashes.add(hash);
+    byName.set(node.name, hashes);
+  }
+  const clone = structuredClone(doc);
+  const rewrite = (node: Record<string, unknown>): void => {
+    const children = node['children'];
+    if (Array.isArray(children)) {
+      for (const c of children) {
+        // ChildRef（{ hash } 引用）不是本文档的内联子树，不递归
+        if (isRecord(c) && !('hash' in c)) rewrite(c);
+      }
+    }
+    const inputs = node['inputs'];
+    if (!Array.isArray(inputs)) return;
+    for (const inp of inputs) {
+      if (!isRecord(inp)) continue;
+      const from = inp['from'];
+      if (typeof from !== 'string' || from.startsWith('@')) continue; // 已是标签——不动
+      const target = parsed.nodeHashes.get(from);
+      if (target === undefined) continue; // 防御分支：parseDocument 已保证 from 都在本文档内
+      const hashes = byName.get(target.name);
+      if (hashes === undefined || hashes.size !== 1) continue; // 同名歧义——留着哈希
+      inp['from'] = `@${target.name}`;
+    }
+  };
+  if (isRecord(clone)) rewrite(clone);
+  return clone;
+}
