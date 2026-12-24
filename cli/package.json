@@ -1,6 +1,6 @@
 {
   "name": "@arshdelight/practi",
-  "version": "1.2.6",
+  "version": "1.2.7",
   "description": "the practihub client and POP editor (Protocol of Practice): drafts on this machine, practices on the hub. Built for agents: JSON output and the use-practi skill included.",
   "type": "module",
   "bin": {

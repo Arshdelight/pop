@@ -20,6 +20,17 @@ const API_USAGE = 'api [GET|POST|PUT|PATCH|DELETE|HEAD] <path> [-f key=value] [-
 /** 六个允许的方法（不分大小写）——第一个位置参数是其中之一就当方法，否则当路径 */
 const METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head']);
 
+/**
+ * Git Bash／Cygwin 会把以 / 开头的参数改写成“安装根 + 原路径”：实测 `/api/v1/x` 到了 practi 手里是
+ * `C:/Program Files/Git/api/v1/x`（带 ? 的查询串不改）。形状很明确——盘符开头，中间是安装根（Git 装在
+ * 盘符根目录时没有这一段），后面是 hub 的接口前缀——认出来就还原成调用方敲的路径。不叫人设
+ * MSYS_NO_PATHCONV：那个会把 `--input /tmp/…` 这种本来被改对的文件参数一并弄坏。不是这个形状返回 null。
+ */
+function gitBashRewrittenPath(p: string): string | null {
+  const m = /^[A-Za-z]:\/(?:.*?\/)?(api\/v\d+\/.+)$/.exec(p);
+  return m === null ? null : `/${m[1]}`;
+}
+
 /** -f 的值解析：true/false/null 字面量、数字 → 对应类型（超出安全整数的不转，免得丢精度）；
  *  {…} […] "…" 开头按 JSON（解析失败报用法错）——想发一个长得像数字的字符串就写 -f phone="13800000000"；
  *  其余一律当字符串 */
@@ -113,7 +124,11 @@ export async function runApi(opts: ApiOpts): Promise<number> {
     );
   }
   if (!requestPath.startsWith('/')) {
-    throw new UsageError(`${requestPath} must start with "/"`, API_USAGE);
+    const restored = gitBashRewrittenPath(requestPath);
+    if (restored === null) {
+      throw new UsageError(`${requestPath} must start with "/"`, API_USAGE);
+    }
+    requestPath = restored;
   }
 
   // -f：GET/HEAD 进查询串，其余方法进 JSON 请求体

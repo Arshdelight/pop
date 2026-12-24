@@ -265,4 +265,22 @@ describe('practi api', () => {
     expect(json(noSlash.stdout).error.code).toBe('E_USAGE');
     expect(requests).toEqual([]);
   });
+
+  it('Git Bash 把路径改写成 C:/Program Files/Git/api/v1/… → 还原成 /api/v1/… 再发；别的盘符路径仍是用法错', async () => {
+    const home = await hubHome();
+    requests = [];
+    // 这个参数是 Git Bash 传给 node 时改写出来的形状（测试直接起子进程，不经 shell，所以照原样写）
+    const mangled = await pop(home, ['api', 'POST', 'C:/Program Files/Git/api/v1/feedback', '-f', 'detail=hi']);
+    expect(mangled.code).toBe(0);
+    expect(requests.map((r) => `${r.method} ${r.path}`)).toEqual(['POST /api/v1/feedback']);
+    expect(JSON.parse(requests[0].body.toString('utf8'))).toEqual({ detail: 'hi' });
+    // Git 装在盘符根目录时安装根那一段不存在
+    const atDriveRoot = await pop(home, ['api', 'GET', 'C:/api/v1/echo']);
+    expect(atDriveRoot.code).toBe(0);
+    expect(requests.map((r) => `${r.method} ${r.path}`)).toEqual(['POST /api/v1/feedback', 'GET /api/v1/echo']);
+    const localFile = await pop(home, ['api', 'GET', 'C:/work/notes.json']);
+    expect(localFile.code).toBe(64);
+    expect(json(localFile.stdout).error.code).toBe('E_USAGE');
+    expect(requests).toHaveLength(2);
+  });
 });
