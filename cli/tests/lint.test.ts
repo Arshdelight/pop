@@ -13,7 +13,9 @@ import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl, write
  * errors 清单退出 1——这时 root_hash 为 null、needs/gets 为空；只有用法错（64）与
  * 未登录／缺范围（2／3）走统一错误出口。W_* 退出 0 且照 printQualityHints 打 stderr。
  * stdout 一律 { target, draft?, path, root_hash, errors, warnings, needs, gets,
- * pending_blobs }；needs/gets 是 SDK aggregateView 的 externalInputs / finalOutputs。
+ * choices_needed, pending_blobs }；needs/gets 是 SDK aggregateView 的
+ * externalInputs / finalOutputs；choices_needed 是路径上未决的 choice（POP 3.0.0）——
+ * 未决时两张表保持空、stderr 提醒重跑加 --choose（退出码不变），选完沿所选分支计算。
  * mock hub 打桩 pop/<哈希>（404 话术照真 hub），配置家用临时目录，不碰真实 ~/.practi。
  */
 
@@ -39,6 +41,42 @@ const DOC_FLOW = {
   content: 'An opening paragraph that explains the point of this practice.',
   inputs: [{ name: 'raw material' }],
   outputs: [{ name: 'finished thing', spec: 'exists' }],
+};
+
+/** 路径上有未决 choice 的文档（POP 3.0.0 §7）：How 未决时两张表扣下、choices_needed 列出
+ *  待选；Verify 的 'core at target version' 用 from 标签接住所选分支的产出（名字配对不建
+ *  flow 边——SDK 只认 from 接线），a browser 是真正对外的需求 */
+const CHOICE_DOC = {
+  name: 'Upgrade WordPress core', description: 'Upgrade core to a target version.',
+  children: [
+    { name: 'How', description: 'pick one route', op: 'choice', children: [
+      { name: 'Via wp-cli', description: 'Use wp-cli.', content: 'Run the wp-cli core update command on the server, then compare the reported version with the target release.', outputs: [{ name: 'core at target version', spec: 'version matches' }] },
+      { name: 'Manual overwrite', description: 'Overwrite core files.', content: 'Download the release archive, replace the core files on the server by hand and keep wp-content and the config file untouched.', outputs: [{ name: 'core at target version', spec: 'version matches' }] },
+    ] },
+    { name: 'Verify', description: 'Confirm.', content: 'Load the admin dashboard and the site front page, then check the reported core version against the target release.', inputs: [{ name: 'core at target version', from: '@Via wp-cli' }, { name: 'a browser' }], outputs: [{ name: 'done', spec: 'no errors' }] },
+  ],
+};
+/** 两个 choice 叠在一条路径上：外层 Route 的 Manual build 分支里再嵌一层 Where */
+const TWO_CHOICE_DOC = {
+  name: 'Ship the release', description: 'Ship a built release through a chosen host.',
+  children: [
+    { name: 'Route', description: 'pick one route', op: 'choice', children: [
+      { name: 'Manual build', description: 'build and ship by hand', children: [
+        { name: 'Where', description: 'pick one host', op: 'choice', children: [
+          { name: 'Host A', description: 'ship to host A', content: 'Upload the archive to host A and load the site front page to confirm it serves.', inputs: [{ name: 'host A account' }], outputs: [{ name: 'site live', spec: 'reachable' }] },
+          { name: 'Host B', description: 'ship to host B', content: 'Upload the archive to host B and load the site front page to confirm it serves.', inputs: [{ name: 'host B account' }], outputs: [{ name: 'site live', spec: 'reachable' }] },
+        ] },
+      ] },
+      { name: 'Automated build', description: 'let the pipeline build', content: 'Trigger the release pipeline and check its summary marks the build green.', outputs: [{ name: 'release built', spec: 'pipeline green' }] },
+    ] },
+  ],
+};
+
+/** 夹具文档里按节点名取内容哈希（parseDocument 的 nodeHashes 是 哈希→节点） */
+const hashByName = (doc: unknown, name: string): string => {
+  const hit = [...parseDocument(doc).nodeHashes.entries()].find(([, n]) => n.name === name);
+  if (hit === undefined) throw new Error(`fixture has no node named "${name}"`);
+  return hit[0];
 };
 
 const DOC_LEAF = {
@@ -78,6 +116,7 @@ interface LintBody {
   warnings: { code: string; message: string; hash?: string; name?: string; hint?: string }[];
   needs: { name: string; spec?: string; refHash: string }[];
   gets: { name: string; spec?: string; refHash: string }[];
+  choices_needed: { nodeHash: string; name: string; branches: { branchHash: string; name?: string }[] }[];
   pending_blobs: { name: string; hash: string; mime: string; size: number }[];
 }
 
@@ -185,7 +224,7 @@ describe('lint：目标解析（稿名 vs 文件路径）', () => {
     const out = await pop(home, ['lint', 'lintme']);
     expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
     const body = json(out.stdout) as LintBody;
-    expect(Object.keys(body).sort()).toEqual(['draft', 'errors', 'gets', 'needs', 'path', 'pending_blobs', 'root_hash', 'target', 'warnings']);
+    expect(Object.keys(body).sort()).toEqual(['choices_needed', 'draft', 'errors', 'gets', 'needs', 'path', 'pending_blobs', 'root_hash', 'target', 'warnings']);
     expect(body.target).toBe('lintme');
     expect(body.draft).toBe('lintme');
     expect(body.path).toBe(draftFile(home, 'lintme'));
@@ -204,7 +243,7 @@ describe('lint：目标解析（稿名 vs 文件路径）', () => {
     const out = await pop(home, ['lint', file]);
     expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
     const body = json(out.stdout) as LintBody;
-    expect(Object.keys(body).sort()).toEqual(['errors', 'gets', 'needs', 'path', 'pending_blobs', 'root_hash', 'target', 'warnings']);
+    expect(Object.keys(body).sort()).toEqual(['choices_needed', 'errors', 'gets', 'needs', 'path', 'pending_blobs', 'root_hash', 'target', 'warnings']);
     expect(body.target).toBe(file);
     expect(body.path).toBe(file);
     expect(body.root_hash).toBe(parseDocument(DOC_GOOD).rootHash);
@@ -283,6 +322,125 @@ describe('lint：判定与两张对外清单', () => {
     const root = parseDocument(DOC_FLOW).rootHash;
     expect(body.needs).toEqual([{ name: 'raw material', refHash: root }]);
     expect(body.gets).toEqual([{ name: 'finished thing', spec: 'exists', refHash: root }]);
+  });
+});
+
+describe('lint：未决 choice 与 --choose', () => {
+  it('不选：exit 0，两张表空，choices_needed 列出 choice 节点与各分支，stderr 提醒 --choose', async () => {
+    const file = writeDoc(tempDataDir(), 'choice.json', CHOICE_DOC);
+    const out = await pop(tempDataDir(), ['lint', file]); // 无 {hash} 引用，不用登录
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    const body = json(out.stdout) as LintBody;
+    expect(body.needs).toEqual([]);
+    expect(body.gets).toEqual([]);
+    expect(body.choices_needed).toHaveLength(1);
+    expect(body.choices_needed[0]!.name).toBe('How');
+    expect(body.choices_needed[0]!.nodeHash).toBe(hashByName(CHOICE_DOC, 'How'));
+    expect(body.choices_needed[0]!.branches.map((b) => b.branchHash).sort()).toEqual(
+      [hashByName(CHOICE_DOC, 'Via wp-cli'), hashByName(CHOICE_DOC, 'Manual overwrite')].sort(),
+    );
+    expect(out.stderr).toContain('1 choice(s) still undecided');
+    expect(out.stderr).toContain('--choose');
+  });
+
+  it('--choose 全哈希：choices_needed 清空，两张表沿所选分支算出', async () => {
+    const file = writeDoc(tempDataDir(), 'choice.json', CHOICE_DOC);
+    const verify = hashByName(CHOICE_DOC, 'Verify');
+    const out = await pop(tempDataDir(), [
+      'lint',
+      file,
+      '--choose',
+      `${hashByName(CHOICE_DOC, 'How')}:${hashByName(CHOICE_DOC, 'Via wp-cli')}`,
+    ]);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    const body = json(out.stdout) as LintBody;
+    expect(body.choices_needed).toEqual([]);
+    expect(body.needs).toEqual([{ name: 'a browser', refHash: verify }]);
+    expect(body.gets).toEqual([{ name: 'done', spec: 'no errors', refHash: verify }]);
+    expect(out.stderr).not.toContain('still undecided');
+  });
+
+  it('--choose 前缀写法（两侧各 ≥4 位 hex，带不带 sha256: 各一种）与全哈希等效', async () => {
+    const file = writeDoc(tempDataDir(), 'choice.json', CHOICE_DOC);
+    const how = hashByName(CHOICE_DOC, 'How');
+    const wpcli = hashByName(CHOICE_DOC, 'Via wp-cli');
+    const verify = hashByName(CHOICE_DOC, 'Verify');
+    const wantNeeds = [{ name: 'a browser', refHash: verify }];
+    const wantGets = [{ name: 'done', spec: 'no errors', refHash: verify }];
+
+    // 两侧都取 12 位裸前缀
+    const bare = await pop(tempDataDir(), ['lint', file, '--choose', `${how.slice(7, 19)}:${wpcli.slice(7, 19)}`]);
+    expect(bare.code, `stdout=${bare.stdout} stderr=${bare.stderr}`).toBe(0);
+    const bareBody = json(bare.stdout) as LintBody;
+    expect(bareBody.choices_needed).toEqual([]);
+    expect(bareBody.needs).toEqual(wantNeeds);
+    expect(bareBody.gets).toEqual(wantGets);
+
+    // 节点侧带 sha256: 前缀、分支侧不带
+    const mixed = await pop(tempDataDir(), ['lint', file, '--choose', `${how.slice(0, 19)}:${wpcli.slice(7, 19)}`]);
+    expect(mixed.code, `stdout=${mixed.stdout} stderr=${mixed.stderr}`).toBe(0);
+    const mixedBody = json(mixed.stdout) as LintBody;
+    expect(mixedBody.choices_needed).toEqual([]);
+    expect(mixedBody.needs).toEqual(wantNeeds);
+    expect(mixedBody.gets).toEqual(wantGets);
+  });
+
+  it('文档没有 choice：choices_needed 恒为 []，stderr 无提醒', async () => {
+    const out = await pop(tempDataDir(), ['lint', writeDoc(tempDataDir(), 'good.json', DOC_GOOD)]);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect((json(out.stdout) as LintBody).choices_needed).toEqual([]);
+    expect(out.stderr).not.toContain('still undecided');
+  });
+
+  it('--choose 文法不对 → 64 E_USAGE；分支不是该 choice 的直接子节点 → 1 E_NO_SUCH_BRANCH；前缀认不出 → 1 E_NOT_FOUND', async () => {
+    const file = writeDoc(tempDataDir(), 'choice.json', CHOICE_DOC);
+    const how = hashByName(CHOICE_DOC, 'How');
+
+    const grammar = await pop(tempDataDir(), ['lint', file, '--choose', 'no-colon']);
+    expect(grammar.code).toBe(64);
+    expect(json(grammar.stdout).error.code).toBe('E_USAGE');
+
+    const wrongBranch = await pop(tempDataDir(), ['lint', file, '--choose', `${how}:${hashByName(CHOICE_DOC, 'Verify')}`]);
+    expect(wrongBranch.code).toBe(1);
+    expect(json(wrongBranch.stdout).error.code).toBe('E_NO_SUCH_BRANCH');
+
+    const ghost = await pop(tempDataDir(), ['lint', file, '--choose', `${how}:${'beef'.repeat(8)}`]);
+    expect(ghost.code).toBe(1);
+    expect(json(ghost.stdout).error.code).toBe('E_NOT_FOUND');
+  });
+
+  it('两个 choice 叠在路径上：两个 --choose 都给才算完（钉死可重复），只给一个剩另一个', async () => {
+    const file = writeDoc(tempDataDir(), 'two-choice.json', TWO_CHOICE_DOC);
+    const manual = hashByName(TWO_CHOICE_DOC, 'Manual build');
+    const hostA = hashByName(TWO_CHOICE_DOC, 'Host A');
+    const wantNeeds = [{ name: 'host A account', refHash: hostA }];
+    const wantGets = [{ name: 'site live', spec: 'reachable', refHash: hostA }];
+
+    // 两个都选：两张表算得出来——若 --choose 只留最后一个，这里会剩 Route 未决而非空
+    const both = await pop(tempDataDir(), [
+      'lint',
+      file,
+      '--choose',
+      `${hashByName(TWO_CHOICE_DOC, 'Route')}:${manual}`,
+      '--choose',
+      `${hashByName(TWO_CHOICE_DOC, 'Where')}:${hostA}`,
+    ]);
+    expect(both.code, `stdout=${both.stdout} stderr=${both.stderr}`).toBe(0);
+    const bothBody = json(both.stdout) as LintBody;
+    expect(bothBody.choices_needed).toEqual([]);
+    expect(bothBody.needs).toEqual(wantNeeds);
+    expect(bothBody.gets).toEqual(wantGets);
+    expect(both.stderr).not.toContain('still undecided');
+
+    // 只选外层：只剩内层待选，两张表保持空
+    const one = await pop(tempDataDir(), ['lint', file, '--choose', `${hashByName(TWO_CHOICE_DOC, 'Route')}:${manual}`]);
+    expect(one.code, `stdout=${one.stdout} stderr=${one.stderr}`).toBe(0);
+    const oneBody = json(one.stdout) as LintBody;
+    expect(oneBody.choices_needed).toHaveLength(1);
+    expect(oneBody.choices_needed[0]!.name).toBe('Where');
+    expect(oneBody.needs).toEqual([]);
+    expect(oneBody.gets).toEqual([]);
+    expect(one.stderr).toContain('1 choice(s) still undecided');
   });
 });
 

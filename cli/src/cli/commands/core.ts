@@ -110,7 +110,7 @@ export const coreCommands: CommandSpec[] = [
   },
   {
     name: 'lint',
-    usage: ['lint <draft|file>'],
+    usage: ['lint <draft|file> [--choose <node-hash>:<branch-hash>…]'],
     summary: 'check a draft or document file before pushing it',
     notes: [
       'a name of an existing draft, or the path of a JSON document;',
@@ -119,13 +119,27 @@ export const coreCommands: CommandSpec[] = [
       'prints the derived needs/gets lists; errors (E_*) exit 1, warnings',
       '(W_*) never block and are echoed to stderr; a draft also reports',
       'its stored-but-unattached blobs (W_BLOB_UNATTACHED)',
+      '',
+      'with a choice on the path the two lists stay empty until every choice',
+      'is decided: choices_needed names what is missing, and --choose resolves',
+      'a choice (POP 3.0.0, repeatable) so the lists are computed along the',
+      'selected branches',
     ],
     options: {
       json: { type: 'boolean' as const },
+      choose: { type: 'string' as const, multiple: true as const },
+    },
+    optionNotes: {
+      choose: '<node-hash>:<branch-hash> — take this branch at that choice node (repeat for every undecided choice on the path)',
     },
     positionals: { min: 1, max: 1 },
     // --json 开关留着（兼容，不报错）；输出统一 JSON 后不再往下传
-    run: (args) => runLint({ positional: args.positionals, dataDir: str(args.values['data-dir']) }),
+    run: (args) =>
+      runLint({
+        positional: args.positionals,
+        choose: args.values.choose as string[] | undefined,
+        dataDir: str(args.values['data-dir']),
+      }),
   },
   {
     name: 'blob',
@@ -267,7 +281,7 @@ export const coreCommands: CommandSpec[] = [
       json: { type: 'boolean' as const },
       doc: { type: 'boolean' as const },
       rev: { type: 'string' as const },
-      choose: { type: 'string' as const },
+      choose: { type: 'string' as const, multiple: true as const },
     },
     optionNotes: {
       choose: '<node-hash>:<branch-hash> — take this branch at that choice node (repeat for every undecided choice on the path)',

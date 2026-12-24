@@ -30,6 +30,27 @@ const CHOICE_ROOT = {
   ],
 };
 
+/** 两个 choice 叠在一条路径上（外层 choice 的分支里再嵌一层）——重复 --choose 的回归：
+ *  修前的选项表没声明 multiple，parseArgs 传两次只留最后一个，永远选不全 */
+const TWO_CHOICE_ROOT = {
+  type: 'practice', name: 'Ship release', description: 'route then host, both chosen by the reader', op: 'choice',
+  children: [
+    {
+      type: 'practice', name: 'Manual route', description: 'build and ship by hand', op: 'seq',
+      children: [
+        {
+          type: 'practice', name: 'Which host', description: 'one of two hosts', op: 'choice',
+          children: [
+            { type: 'action', name: 'Ship to A', content: 'Upload the archive to host A and load the site front page to confirm it serves.', inputs: [{ name: 'host A account' }], outputs: [{ name: 'site live' }] },
+            { type: 'action', name: 'Ship to B', content: 'Upload the archive to host B and load the site front page to confirm it serves.', inputs: [{ name: 'host B account' }], outputs: [{ name: 'site live' }] },
+          ],
+        },
+      ],
+    },
+    { type: 'action', name: 'Pipeline route', content: 'Trigger the release pipeline and check its summary marks the build green.', outputs: [{ name: 'release built' }] },
+  ],
+};
+
 interface Revision {
   seq: number;
   root_hash: string;
@@ -78,6 +99,7 @@ beforeAll(async () => {
     [parseDocument(CHOICE_ROOT).rootHash, CHOICE_ROOT],
     [parseDocument(CHOICE_ROOT.children[0]!).rootHash, CHOICE_ROOT.children[0]],
     [parseDocument(CHOICE_ROOT.children[1]!).rootHash, CHOICE_ROOT.children[1]],
+    [parseDocument(TWO_CHOICE_ROOT).rootHash, TWO_CHOICE_ROOT],
   ]);
   chain = [
     { seq: 2, root_hash: r2, parent_hash: r1, message: 'second revision', created_at: '2026-11-26T10:00:00.000Z', status: 'PRIVATE' },
@@ -324,6 +346,35 @@ describe('show 直读 hub', () => {
     expect(esp.code).toBe(0);
     const espView = json(esp.stdout) as { externalInputs: { name: string }[] };
     expect(espView.externalInputs.map((d) => d.name)).toEqual(['espresso beans']);
+  });
+
+  it('--choose 传两次（回归：选项表声明 multiple 前 parseArgs 只留最后一个）：两个 choice 都选完', async () => {
+    const home = await hubHome();
+    const tRoot = parseDocument(TWO_CHOICE_ROOT).rootHash;
+    const hashes = parseDocument(TWO_CHOICE_ROOT).nodeHashes;
+    const byName = (name: string): string => {
+      const hit = [...hashes.entries()].find(([, n]) => n.name === name);
+      if (hit === undefined) throw new Error(`fixture has no node named "${name}"`);
+      return hit[0];
+    };
+
+    const both = await pop(home, [
+      'show',
+      `${OWNER}/${NAME}`,
+      '--rev',
+      tRoot,
+      '--choose',
+      `${byName('Ship release')}:${byName('Manual route')}`,
+      '--choose',
+      `${byName('Which host')}:${byName('Ship to A')}`,
+    ]);
+    expect(both.code, `stdout=${both.stdout} stderr=${both.stderr}`).toBe(0);
+    const view = json(both.stdout) as { choicesNeeded?: unknown; externalInputs: { name: string }[] };
+    expect(view.choicesNeeded).toBeUndefined();
+    // 修前的行为：只剩第二个选择生效，choicesNeeded 里留着外层 choice、externalInputs 不出现
+    expect('externalInputs' in view).toBe(true);
+    expect(view.externalInputs.map((d) => d.name)).toEqual(['host A account']);
+    expect(both.stderr).not.toContain('still undecided');
   });
 });
 

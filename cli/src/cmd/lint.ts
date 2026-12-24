@@ -7,13 +7,16 @@ import { printQualityHints } from '../quality.js';
 import { collectAttachmentHashes } from '../client.js';
 import { draftExists, draftFile, loadDraftMeta, validateDraftName } from '../drafts.js';
 import { errorToFinding, isAuthOrUsageError, issueToFinding, stageDoc, type PreflightFinding, type StageCore } from '../preflight.js';
+import { parseChooseArgs, resolveInMap } from './show.js';
 
 export interface LintOpts {
   positional: string[];
+  /** --choose <选择节点哈希>:<分支哈希>（可重复，POP 3.0.0 §7）：两张表沿所选分支推导 */
+  choose?: string[];
   dataDir?: string;
 }
 
-const LINT_USAGE = 'lint <draft|file>';
+const LINT_USAGE = 'lint <draft|file> [--choose <node-hash>:<branch-hash>…]';
 
 /**
  * practi lint <稿名|文件>（practi 1.0，规格 2.4）：上传前自检。参数是已存在的工作稿名就按
@@ -25,7 +28,9 @@ const LINT_USAGE = 'lint <draft|file>';
  * 错误出口。输出形状只有一种，agent 不必分两处读。W_* 提示进 warnings 且照
  * printQualityHints 打 stderr，退出码不变。needs/gets 是 SDK aggregateView 的
  * externalInputs / finalOutputs 两张对外清单（按稿名时顺带回 pending_blobs，并给没被文档
- * 引用的附件发 W_BLOB_UNATTACHED）。
+ * 引用的附件发 W_BLOB_UNATTACHED）。--choose（POP 3.0.0 §7）：路径上有未决的选择时两张
+ * 表本就不得产出——没选就报 choices_needed（照 SDK 行形状透传）并在 stderr 提醒，选完
+ * 才沿所选分支计算；未决选择不是错，退出码不变。
  */
 export async function runLint(opts: LintOpts): Promise<number> {
   const arg = opts.positional[0];
@@ -52,6 +57,7 @@ export async function runLint(opts: LintOpts): Promise<number> {
       warnings: [],
       needs: [],
       gets: [],
+      choices_needed: [],
       pending_blobs: pending,
     });
     return EXIT.FAILED;
@@ -78,8 +84,19 @@ export async function runLint(opts: LintOpts): Promise<number> {
     }
 
     // 两张对外清单（§7）：没有被树内供给的 declared input ＝需要准备的；没被消费的 output ＝最终交出的。
-    // 路径上有未决的选择时 aggregateView 不产出这两张表——按空表报告
-    const view = aggregateView(root, ws.nodes);
+    // --choose 先拆文法（错 → UsageError/64）、前缀在本工作台展开（认不出 → E_NOT_FOUND，
+    // 撞多个 → E_AMBIGUOUS），分支不合法由 SDK 抛 E_NO_SUCH_BRANCH——都是统一错误出口，
+    // 不转进 errors 清单。路径上有未决的选择时两张表扣下不产出：choices_needed 列出待选，
+    // stderr 提醒；两张表保持空表（键恒在），退出码不变（未决选择不是错）
+    const choices = parseChooseArgs(opts.choose, (ref) => resolveInMap(staged.ws.nodes, ref));
+    const view = aggregateView(root, ws.nodes, choices === undefined ? undefined : { choices });
+
+    if (view.choicesNeeded !== undefined) {
+      hint(
+        `${view.choicesNeeded.length} choice(s) still undecided — needs/gets stay empty until each is decided; ` +
+          'rerun with --choose <node-hash>:<branch-hash> (repeatable; see choices_needed)',
+      );
+    }
 
     printQualityHints(ws.nodes, root);
     printJson({
@@ -91,6 +108,7 @@ export async function runLint(opts: LintOpts): Promise<number> {
       warnings,
       needs: view.externalInputs ?? [],
       gets: view.finalOutputs ?? [],
+      choices_needed: view.choicesNeeded ?? [],
       pending_blobs: pending,
     });
     return errors.length > 0 ? EXIT.FAILED : EXIT.OK;
