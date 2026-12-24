@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import { parseDocument } from '@arshdelight/pop-sdk';
+import { parseDocument, toLabelForm } from '@arshdelight/pop-sdk';
 import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
 import { hasIdentity } from '../cli/identity.js';
@@ -89,7 +89,7 @@ export async function runDraftNew(opts: DraftNewOpts): Promise<number> {
       if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
         throw new CliError('E_JSON', '--from must contain a JSON object (the pop document)', EXIT.FAILED);
       }
-      doc = parsed as Record<string, unknown>;
+      doc = authoringForm(parsed) as Record<string, unknown>;
     } catch (e) {
       if (e instanceof CliError) throw e;
       throw new CliError('E_JSON', (e as Error).message, EXIT.FAILED);
@@ -171,7 +171,8 @@ function emitPull(outcome: PullOutcome): number {
  * practi pull <ref> [draft] [--rev <hash|vN>]：把一份 POP（不是实例）拉成工作稿。
  * ref＝实例地址（<owner>/<name>[@branch]、匿名三段）、完整哈希（sha256: 前缀可省）、
  * 或裸 <name>＝我自己的实例（owner 补当前账号名）。只取一版的文档，记下来历（source）
- * 与基准（base：支上的 seq＋根哈希；哈希源 seq 为 null）。还没有任何版本的实践（空支）
+ * 与基准（base：支上的 seq＋根哈希；哈希源 seq 为 null）。草稿按书写形式落盘：文档内的
+ * 接线是 "@<步骤名>"（SDK toLabelForm，根哈希不变）。还没有任何版本的实践（空支）
  * 答一份骨架工作稿（文档同 new，base 为 null）——下一次 push 落回那条支。同名工作稿已存在时三态：
  * 未改过且根相同 → unchanged 不写；未改过、同源、根不同（头往前走了）→ updated；
  * 改过或来源不同 → E_DRAFT_EXISTS（不覆盖、不自动起名）。
@@ -284,7 +285,7 @@ async function pullInstance(
     seq: parsed.seq ?? null,
   };
   const base: DraftBase = { seq, root_hash: verified };
-  return settlePull(dataDir, draftName, fetched.document, source, base, ref);
+  return settlePull(dataDir, draftName, authoringForm(fetched.document), source, base, ref);
 }
 
 /** 哈希源：GET /api/v1/pop/<哈希>（readFetch：没登录读公开节点）；稿名缺省取哈希前 8 位 hex */
@@ -307,7 +308,18 @@ async function pullHash(dataDir: string, hash: string, explicitName: string | un
   const verified = verifyRoot(hash, textOrNull(body.root_hash), body.document);
   const source: DraftSource = { kind: 'hash', hash };
   const base: DraftBase = { seq: null, root_hash: verified };
-  return settlePull(dataDir, draftName, body.document, source, base, hash);
+  return settlePull(dataDir, draftName, authoringForm(body.document), source, base, hash);
+}
+
+/** 落盘前的书写形式：文档内的哈希接线改写成 "@<步骤名>"（SDK toLabelForm，根哈希不变）——
+ *  改了产出步骤，下游接线不会再断。解析不了的原样落盘（new --from 不校验内容；pull 这边
+ *  verifyRoot 已经先解析过） */
+function authoringForm(doc: unknown): unknown {
+  try {
+    return toLabelForm(doc);
+  } catch {
+    return doc;
+  }
 }
 
 /**

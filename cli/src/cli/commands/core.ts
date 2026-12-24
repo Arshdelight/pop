@@ -22,14 +22,15 @@ export const coreCommands: CommandSpec[] = [
       'the draft lives in the config home as drafts/<name>.json — a plain pop',
       "document plus a sidecar <name>.meta.json recording where it came from;",
       '--from seeds it from an existing JSON document ("-" reads stdin); the',
-      'content is written as-is, not validated — check the file first with',
-      'practi lint <file> (read-only), or the draft with lint and push',
+      'content is not validated — check the file first with practi lint <file>',
+      '(read-only), or the draft with lint and push; in-document from wires are',
+      'rewritten to "@<step name>"',
     ],
     options: {
       from: { type: 'string' as const },
     },
     optionNotes: {
-      from: 'seed the draft from a JSON document file ("-" reads stdin); written as-is, not validated — practi lint <file> checks it first, read-only',
+      from: 'seed the draft from a JSON document file ("-" reads stdin); not validated, in-document from wires become "@<step name>" — practi lint <file> checks it first, read-only',
     },
     run: (args) =>
       runDraftNew({
@@ -58,6 +59,10 @@ export const coreCommands: CommandSpec[] = [
       'after the first 8 hex characters); a bare <name> means one of your own',
       'practices; --rev picks v<N> on the branch or a specific hash (default:',
       'the branch head)',
+      '',
+      'the draft is written in authoring form: an input produced inside the',
+      'document is wired "from": "@<step name>", so editing that step keeps the',
+      'wire (a hash stays only where steps share a name)',
       '',
       'when a draft of that name already exists: unchanged content answers',
       '"unchanged", a moved-ahead head on the same source updates it, and a',

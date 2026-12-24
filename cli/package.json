@@ -1,6 +1,6 @@
 {
   "name": "@arshdelight/practi",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "description": "the practihub client and POP editor (Protocol of Practice): drafts on this machine, practices on the hub. Built for agents: JSON output and the use-practi skill included.",
   "type": "module",
   "bin": {
@@ -42,7 +42,7 @@
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
-    "@arshdelight/pop-sdk": "^3.1.2"
+    "@arshdelight/pop-sdk": "^3.1.3"
   },
   "devDependencies": {
     "@types/node": "^24.3.0",
