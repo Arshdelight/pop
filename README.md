@@ -70,6 +70,7 @@ npm test -w @arshdelight/pop-sdk        # vitest (incl. Appendix A vector re-ver
 ```bash
 npm install -g @arshdelight/practi
 
+practi lint tea.json          # hand-wrote the document? check the file first — read-only
 practi new tea               # start a draft — nothing leaves the machine
 practi pull liz/tea          # or bring one POP down into a draft: a head, one commit (--rev v3), any node by hash
 … edit the file …            # any editor; an agent writes the file it was handed

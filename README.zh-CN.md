@@ -70,6 +70,7 @@ npm test -w @arshdelight/pop-sdk        # vitest（含 Appendix A 向量复验�
 ```bash
 npm install -g @arshdelight/practi
 
+practi lint tea.json          # 手写的文档？先单独检这个文件——只读，不建稿
 practi new tea               # 起一份工作稿——不出本机
 practi pull liz/tea          # 或把 hub 上的一份 POP 拉成工作稿：支头、某一版（--rev v3）、任意节点的哈希
 … 改这个文件 …               # 任何编辑器；agent 直接写它拿到的那个文件

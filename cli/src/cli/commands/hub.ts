@@ -161,7 +161,7 @@ export const hubCommands: CommandSpec[] = [
       'the draft, then push',
     ],
     options: {
-      choose: { type: 'string' as const },
+      choose: { type: 'string' as const, multiple: true as const },
     },
     optionNotes: {
       choose: '<node-hash>:<branch-hash> — derive the interface along this selection when comparing (repeatable)',

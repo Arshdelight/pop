@@ -486,7 +486,10 @@ describe('practi search：公开实践浏览/检索 + 我的', () => {
     const miss = await pop(home, ['search', 'nothing-matches-this']);
     expect(miss.code).toBe(0);
     expect((json(miss.stdout) as { results: unknown[] }).results).toHaveLength(0);
+    // 单词空结果没有逐词命中数可言：不带 term_hits 键，stderr 也不给 hits per word
+    expect(json(miss.stdout)).not.toHaveProperty('term_hits');
     expect(miss.stderr).toMatch(/no practices on the hub match "nothing-matches-this"/);
+    expect(miss.stderr).not.toContain('hits per word');
     expect(miss.stderr).toMatch(/log in with `practi login`/);
   });
 
@@ -523,6 +526,22 @@ describe('practi search：公开实践浏览/检索 + 我的', () => {
     const parsed = json(r.stdout) as { results: { ref: string }[] };
     expect(parsed.results.map((x) => x.ref)).toEqual(['bob/ci-checklist']);
     expect(r.stderr).toMatch(/1 matched/);
+  });
+
+  it('多词空结果：term_hits 给逐词命中数，stderr 在换词建议之后、登录提示之前指出哪个词拖了后腿', async () => {
+    const home = await hubHome(true);
+    publicRows = [pub('alice', 'backup-restore', 'Backup and restore guide')];
+    searchQueries = [];
+    const r = await pop(home, ['search', 'backup', 'nothing-matches']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    const parsed = json(r.stdout) as { results: unknown[]; term_hits: { term: string; total: number }[] };
+    expect(parsed.results).toEqual([]);
+    expect(parsed.term_hits).toEqual([{ term: 'backup', total: 1 }, { term: 'nothing-matches', total: 0 }]);
+    expect(r.stderr).toContain('hits per word');
+    expect(r.stderr).toContain('"backup" 1'); // 实践面的 total 是精确数，不封顶
+    expect(r.stderr).toContain('"nothing-matches" 0');
+    expect(r.stderr).toMatch(/try fewer or different words\n  hits per word/);
+    expect(r.stderr).toMatch(/hits per word[\s\S]*log in with `practi login`/);
   });
 
   it('--json：query/mode/results（mine 旗标）/public_total', async () => {
@@ -682,6 +701,7 @@ describe('practi search --node：节点检索', () => {
     const parsed = json(r.stdout) as { node_results: { name: string }[]; total: number };
     expect(parsed.node_results.map((x) => x.name)).toEqual(['Install CPU', 'CPU setup']);
     expect(parsed.total).toBe(2);
+    expect(parsed).not.toHaveProperty('term_hits'); // 有命中：不带逐词命中数
   });
 
   it('--limit 1：三行命中只出第一行，total 仍是命中数', async () => {
@@ -713,8 +733,42 @@ describe('practi search --node：节点检索', () => {
     const parsed = json(r.stdout) as { node_results: unknown[]; total: number };
     expect(parsed.node_results).toEqual([]);
     expect(parsed.total).toBe(0);
+    // 单词空结果没有逐词命中数可言：不带 term_hits 键，stderr 也不给 hits per word
+    expect(parsed).not.toHaveProperty('term_hits');
     expect(r.stderr).toContain('no steps on the hub match');
     expect(r.stderr).toContain('try fewer or different words');
+    expect(r.stderr).not.toContain('hits per word');
+  });
+
+  it('多词空结果：term_hits 给逐词命中数（JSON 里在 total 之后），stderr 指出哪个词自己就零命中', async () => {
+    const home = await hubHome(true);
+    nodeRows = [node('安装 CPU'), node('安装风扇')];
+    const r = await pop(home, ['search', '--node', '安装', 'nothing-matches']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    const parsed = json(r.stdout) as { node_results: unknown[]; total: number; term_hits: { term: string; total: number }[] };
+    expect(parsed.node_results).toEqual([]);
+    expect(parsed.total).toBe(0);
+    expect(Object.keys(parsed)).toEqual(['query', 'mode', 'results', 'public_total', 'node_results', 'total', 'term_hits']);
+    expect(parsed.term_hits).toEqual([{ term: '安装', total: 2 }, { term: 'nothing-matches', total: 0 }]);
+    expect(r.stderr).toContain('no steps on the hub match');
+    expect(r.stderr).toContain('try fewer or different words');
+    expect(r.stderr).toContain('hits per word');
+    expect(r.stderr).toContain('"安装" 2');
+    expect(r.stderr).toContain('"nothing-matches" 0');
+  });
+
+  it('封顶显示：节点面某词 total >= 50 时 stderr 显示 50+，JSON 里仍是 hub 给的原数', async () => {
+    const home = await hubHome(true);
+    // mock 的 total = results.length（不被 hub 封顶），造 51 行全中让该词 total 过 50——
+    // 直接断言显示规则：total >= 50 显示 50+（真 hub 封顶在 50，原数不会超过 50，其余同）
+    nodeRows = Array.from({ length: 51 }, () => node('bulk keyword'));
+    const r = await pop(home, ['search', '--node', 'bulk', 'nothing-matches']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    const parsed = json(r.stdout) as { term_hits: { term: string; total: number }[] };
+    expect(parsed.term_hits[0]).toEqual({ term: 'bulk', total: 51 });
+    expect(r.stderr).toContain('"bulk" 50+');
+    expect(r.stderr).toContain('"nothing-matches" 0');
+    nodeSeq = 0; // node() 工厂按序号编 hash——归零，别污染后续用例的既定序号
   });
 
   it('文档面不受影响：search（不带 --node）照常工作，且不向 /api/v1/pop/search 发请求', async () => {

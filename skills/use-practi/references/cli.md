@@ -17,6 +17,7 @@ A draft is a plain JSON document plus one line of provenance, kept under the con
 practi new <name> [--from <file|->]     # start a draft: a skeleton, or prefilled from a document file; nothing leaves the machine
 practi pull <ref> [draft] [--rev <hash|vN>]   # bring one POP down: a practice's head, one commit, or any node by hash
 practi edit <draft> [--open] [--editor <command>]   # the draft's path, provenance, base, and whether it changed
+practi lint <draft|file> [--choose <node-hash>:<branch-hash>…]   # check before anything leaves: E_ blocks, W_ hints, the derived lists
 practi ls                              # your drafts, sorted by name
 ```
 
@@ -24,6 +25,8 @@ practi ls                              # your drafts, sorted by name
 - A practice that has no versions yet answers `pull` with a skeleton draft bound to it — the next `push` lands there.
 - Default draft names: the instance's name, or the first 8 hex digits of a hash.
 - `edit` reports `changed` (the file differs from what practi last wrote), `valid` (`true` / `false` / `null` when the document carries `{ "hash": … }` references that only `lint` can resolve offline) and `root_hash` when it can be computed. An invalid file is reported, not refused — fix it and run `lint`.
+- `lint` takes a draft name or a document file. A file is the read-only check before it becomes a draft — nothing is created; `new --from` writes the file as it is, so check a hand-written document there first (a JSON syntax error reports its line and column, an unknown field the node path and the allowed fields).
+- With a `choice` on the path the two derived lists stay empty until every branch is decided: `choices_needed` names what is missing, and `--choose <node-hash>:<branch-hash>` (repeatable) decides it — the lists are then computed along that selection.
 - `ls` rows: `name`, `path`, `source`, `base`, `changed`, `last_push` — the resume surface after a lost context. `ls me` and `ls <owner>` list practices on the hub instead (below).
 - Deleting a draft is deleting the two files; the practice on the hub is untouched.
 
@@ -70,7 +73,7 @@ practi ls [<owner>] [--shared]         # no owner = your drafts; me = your pract
 ```
 
 - Reading a public practice needs no login; reading anything private, and every write, does.
-- Both searches are **literal**. On an empty result try other words, not the same ones again. A `search --node` row carries `author_ref_count` (how many independent pushers include the node verbatim) and `origin_count` (how many declared parents it names) — reuse signals, not quality scores.
+- Both searches are **literal**. On an empty result try other words, not the same ones again. A multi-word query is ANDed word by word; when nothing matches all of them, `term_hits` gives each word's own hit count — drop or reword the words with 0 first. A `search --node` row carries `author_ref_count` (how many independent pushers include the node verbatim) and `origin_count` (how many declared parents it names) — reuse signals, not quality scores.
 - With choice nodes, the two derived lists are absent until you decide the branches: `practi show <ref> --choose <node-hash>:<branch-hash>` (repeat for every choice on the path).
 - `outdated` reports updates, not relatives: a version that is the same step as the leaf — differing only in wiring (`inputs[].from`) or its `origin` declaration — is left out (the hub marks such rows with a `content_hash` equal to the leaf's own).
 - A private node you cannot read answers 404 — the same as a node that does not exist. The CLI's hint says so; do not retry a 404 blindly.
@@ -202,10 +205,10 @@ A failure is one JSON value: `{ error: { code, message, hint?, usage?, details? 
 | `E_USAGE` | wrong command line (`usage` repeats the correct one) |
 | `E_RETIRED` | a command that no longer exists — `message` says where it went, `hint` carries the command to run instead |
 | `E_INSTANCE_NOT_FOUND` | no practice at that address, or none you may read — for a draft pulled from your own practice it may have been renamed: the `hint` says how to re-attach the draft |
-| `E_JSON` | the file is not JSON |
-| `E_SCHEMA` | shape violation: unknown field, a non-string `notice`, derived fields on a practice, op/children on an action, attachment on a practice, duplicate attachment names, unresolvable `@label` |
+| `E_JSON` | the file is not JSON — `message` is the JSON engine's own, with the line and column |
+| `E_SCHEMA` | shape violation: unknown field, a non-string `notice`, derived fields on a practice, op/children on an action, attachment on a practice, duplicate attachment names, unresolvable `@label` — a label is a step's `name`, never an output's; the `hint` names the producing step |
 | `E_DANGLING` | a `{ "hash": … }` child the hub has no readable document for — inline it, or push the referenced content first |
-| `E_FLOW_FROM` | `from` names no node in scope — a step pasted in from the hub needs the steps it points at |
+| `E_FLOW_FROM` | `from` names no node in scope — a step pasted in from the hub needs the steps it points at, or the producing step was edited after the hash was written; the `hint` names the producer: write `"from": "@<step name>"` |
 | `E_MEDIA_REF` | an inline media reference with no matching attachment |
 | `E_BLOB_MISSING` | bytes the document points at are not on the hub — attach the real file and push again |
 | `E_DRAFT_EXISTS` / `E_DRAFT_NOT_FOUND` | a draft of that name already exists (and has changes) / no such draft |

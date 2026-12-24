@@ -340,12 +340,24 @@ function indexNames(p: Planned, index: Map<string, Planned[]>): void {
   }
 }
 
+/** 声明了名为 output 的产出的节点名（去重、按树内先后；孪生节点同名只算一个）——接线报错用它指认「谁产出这个东西」 */
+function producerNames(index: Map<string, Planned[]>, output: string): string[] {
+  const names = new Set<string>();
+  for (const nodes of index.values()) {
+    for (const p of nodes) {
+      if (p.outputs.some(o => o.name === output)) names.add(p.name);
+    }
+  }
+  return [...names];
+}
+
 /**
  * Resolve document-form from-labels ("@name", §1 rule 4) into node hashes —
  * bottom-up, before anything is hashed or persisted. Labels are authoring
  * sugar only: the stored form always carries hashes. A label must name exactly
  * one distinct node (twins — same name, same content, same hash — resolve
  * fine); a label chain that closes a loop is a dataflow cycle and is rejected.
+ * 查无此名／同名歧义时，报错按 producerNames 指认「谁产出这条输入」，hint 给出可照着修的写法。
  */
 function resolveLabels(
   p: Planned,
@@ -364,14 +376,27 @@ function resolveLabels(
       const label = inp.from.slice(1);
       const candidates = index.get(label) ?? [];
       if (candidates.length === 0) {
-        failDoc(p.path, `from-label "@${label}" names no node in this document`, 'write a name that exists in this document, or the full node hash');
+        // 查无此名：多半是把产出物的名字当成了标签——按这条 input 的名字找生产者（产出与输入
+        // 通常同名），报错时指认「谁产出它」并给出 "@<步骤名>" 的写法
+        const producers = producerNames(index, inp.name);
+        if (producers.length === 1) {
+          failDoc(p.path, `from-label "@${label}" names no node in this document`,
+            `a label is the name of the step that produces this input, never the name of its output — "${inp.name}" is produced by the step "${producers[0]}": write "from": "@${producers[0]}"`);
+        } else if (producers.length > 1) {
+          failDoc(p.path, `from-label "@${label}" names no node in this document`,
+            `a label is the name of the step that produces this input, never the name of its output — "${inp.name}" is produced by the steps ${producers.map(n => `"${n}"`).join(', ')}: write "from": "@<step name>" for the branch the reader takes`);
+        } else {
+          failDoc(p.path, `from-label "@${label}" names no node in this document`,
+            'a label is a step\'s "name" in this document (e.g. "from": "@Boil water"), never an output\'s name; write a name that exists in this document, or the full node hash');
+        }
       }
       const hashes = [...new Set(candidates.map(c => {
         resolveLabels(c, index, resolving);
         return buildPlannedNode(c).hash;
       }))];
       if (hashes.length > 1) {
-        failDoc(p.path, `from-label "@${label}" is ambiguous: ${hashes.length} distinct nodes carry this name`, 'rename one of them, or reference it by its full hash');
+        failDoc(p.path, `from-label "@${label}" is ambiguous: ${hashes.length} distinct nodes carry this name`,
+          'a label must name exactly one step — rename one of them, or reference the node by its full hash');
       }
       inp.from = hashes[0];
     }
@@ -385,19 +410,27 @@ function resolveLabels(
  * inputs.from addresses a node by hash (§2.2): it must name a node of this
  * document (inline or referenced) or any node already stored in the workspace
  * (the importing library is a legal source, §1 rule 4).
+ * 对不上号的哈希多半是存量形态：生产步骤被编辑过，哈希就过期了——报错时按
+ * producerNames 指认「谁产出这条输入」，hint 给出 "@<步骤名>" 的写法。
  */
-function resolveFroms(p: Planned, docHashes: Set<string>, ws: Workspace): void {
+function resolveFroms(p: Planned, docHashes: Set<string>, ws: Workspace, index: Map<string, Planned[]>): void {
   for (const inp of p.inputs) {
     if (inp.from !== undefined && !docHashes.has(inp.from) && !ws.nodes.has(inp.from)) {
+      const producers = producerNames(index, inp.name);
+      const hint = producers.length === 1
+        ? `this hash names no node of the document — most likely the step producing "${inp.name}" was edited after the hash was written: write "from": "@${producers[0]}" (the producing step's name) instead of the hash`
+        : producers.length > 1
+          ? `this hash names no node of the document — most likely a step producing "${inp.name}" was edited after the hash was written ("${inp.name}" is produced by ${producers.map(n => `"${n}"`).join(', ')}): write "from": "@<step name>" for the branch the reader takes, instead of the hash`
+          : 'from must carry the hash of a node inside the document, or of an existing workspace node — a step pasted in from the hub keeps hashes that need the steps they point at; for a step of this document write "from": "@<its name>"';
       throw new PracticeError(
         'E_FLOW_FROM',
         `${p.path}: input "${inp.name}" references a nonexistent node "${inp.from}" in from`,
-        { hint: 'from must carry the hash of a node inside the document, or of an existing workspace node' },
+        { hint },
       );
     }
   }
   for (const c of p.children) {
-    if (c.kind === 'inline') resolveFroms(c.node, docHashes, ws);
+    if (c.kind === 'inline') resolveFroms(c.node, docHashes, ws, index);
   }
 }
 
@@ -430,7 +463,7 @@ export function createFromDoc(ws: Workspace, doc: unknown): { root: string; crea
 
   const docHashes = new Set<string>();
   collectHashes(root, docHashes);
-  resolveFroms(root, docHashes, ws);
+  resolveFroms(root, docHashes, ws, nameIndex);
 
   const created: string[] = [];
   const rootNode = persistTree(ws.root, root, created);
@@ -461,7 +494,7 @@ export function parseDocument(doc: unknown): ParsedDocument {
 
   const docHashes = new Set<string>();
   collectHashes(root, docHashes);
-  resolveFroms(root, docHashes, empty);
+  resolveFroms(root, docHashes, empty, nameIndex);
 
   const nodeHashes = new Map<string, PNode>();
   const collect = (p: Planned): void => {
