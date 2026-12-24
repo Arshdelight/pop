@@ -528,6 +528,33 @@ describe('practi search：公开实践浏览/检索 + 我的', () => {
     expect(r.stderr).toMatch(/1 matched/);
   });
 
+  it('--limit 截断时 stderr 报总命中数并明说显示了几条（4 matched, 2 shown），JSON 形状不变', async () => {
+    const home = await hubHome(true);
+    publicRows = [
+      pub('alice', 'backup-a', 'Backup guide one'),
+      pub('bob', 'backup-b', 'Backup guide two'),
+      pub('carol', 'backup-c', 'Backup guide three'),
+      pub('dave', 'backup-d', 'Backup guide four'),
+    ];
+    searchQueries = [];
+    const r = await pop(home, ['search', 'backup', '--limit', '2']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(r.stderr).toContain('4 matched, 2 shown — raise --limit to list the rest');
+    const parsed = json(r.stdout) as { results: unknown[]; public_total: number };
+    expect(parsed.results).toHaveLength(2);
+    expect(parsed.public_total).toBe(4);
+  });
+
+  it('命中数不超过 --limit 时措辞不变：仍是「N matched — 」，不含 shown', async () => {
+    const home = await hubHome(true);
+    publicRows = [pub('alice', 'deploy-ssr', 'Deploy SSR guide'), pub('bob', 'deploy-ci', 'Deploy CI guide')];
+    searchQueries = [];
+    const r = await pop(home, ['search', 'deploy', '--limit', '5']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(r.stderr).toMatch(/2 matched — /);
+    expect(r.stderr).not.toContain('shown');
+  });
+
   it('多词空结果：term_hits 给逐词命中数，stderr 在换词建议之后、登录提示之前指出哪个词拖了后腿', async () => {
     const home = await hubHome(true);
     publicRows = [pub('alice', 'backup-restore', 'Backup and restore guide')];
@@ -712,6 +739,28 @@ describe('practi search --node：节点检索', () => {
     const parsed = json(r.stdout) as { node_results: { name: string }[]; total: number };
     expect(parsed.node_results.map((x) => x.name)).toEqual(['CPU one']);
     expect(parsed.total).toBe(3);
+  });
+
+  it('--limit 截断时 stderr 报总命中数并明说显示了几条：3 matched, 2 shown … (steps on the hub)', async () => {
+    const home = await hubHome(true);
+    nodeRows = [node('CPU one'), node('CPU two'), node('CPU three')];
+    const r = await pop(home, ['search', '--node', 'cpu', '--limit', '2']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(r.stderr).toContain('3 matched, 2 shown — raise --limit to list the rest (steps on the hub)');
+    const parsed = json(r.stdout) as { node_results: { name: string }[]; total: number };
+    expect(parsed.node_results.map((x) => x.name)).toEqual(['CPU one', 'CPU two']);
+    expect(parsed.total).toBe(3);
+    nodeSeq = 0; // node() 工厂按序号编 hash——归零，别污染后续用例的既定序号
+  });
+
+  it('未截断时节点面措辞一个字节不变：N matched (steps on the hub) — read one at …', async () => {
+    const home = await hubHome(true);
+    nodeRows = [node('CPU one'), node('CPU two')];
+    const r = await pop(home, ['search', '--node', 'cpu', '--limit', '5']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    expect(r.stderr).toContain('2 matched (steps on the hub) — read one at GET /api/v1/pop/<node_hash>');
+    expect(r.stderr).not.toContain('shown');
+    nodeSeq = 0; // node() 工厂按序号编 hash——归零，别污染后续用例的既定序号
   });
 
   it('旧版 hub（scope=nodes 回 400 E_SCHEMA）→ 1 E_HUB_UNSUPPORTED，message 说明需要的 hub 版本', async () => {

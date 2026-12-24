@@ -251,7 +251,15 @@ export async function runSearchRemote(opts: SearchRemoteOpts): Promise<number> {
     if (termHits.length > 1) hint(termHitsHint(termHits, false));
     if (!signedIn) hint(`  ${LOGIN_NOTE}`);
   } else {
-    hint(`${mineShown.length + pubShown.length} matched — ${PULL_HINT}`);
+    // 命中数数的是总命中（我的 + 公开的），不是显示出来的条数——被 --limit 截断时明说还剩多少没显示
+    const pubTotal = [...hits.values()].filter((r) => !mineKeys.has(key(r))).length;
+    const total = mine.length + pubTotal;
+    const shown = mineShown.length + pubShown.length;
+    const matched =
+      total === shown
+        ? `${shown} matched — ${PULL_HINT}`
+        : `${total} matched, ${shown} shown — raise --limit to list the rest — ${PULL_HINT}`;
+    hint(matched);
     if (!signedIn) hint(LOGIN_NOTE);
   }
   printJson(payload);
@@ -330,8 +338,13 @@ async function runSearchNodes(opts: SearchRemoteOpts, terms: string[]): Promise<
     // 多词时补一行逐词命中数（total >= 50 显示 50+——节点面的 total 是封顶后的行数）
     if (termHits.length > 1) hint(termHitsHint(termHits, true));
   } else {
+    // 命中数数的是总命中，不是显示出来的条数——被 --limit 截断时明说还剩多少没显示
+    const matched =
+      hits.size === shown.length
+        ? `${shown.length} matched (steps on the hub)`
+        : `${hits.size} matched, ${shown.length} shown — raise --limit to list the rest (steps on the hub)`;
     hint(
-      `${shown.length} matched (steps on the hub) — read one at GET /api/v1/pop/<node_hash>` +
+      `${matched} — read one at GET /api/v1/pop/<node_hash>` +
         ' (signed in: `practi api GET /api/v1/pop/<node_hash>`) and paste it in verbatim'
     );
   }
