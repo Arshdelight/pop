@@ -315,6 +315,8 @@ export const coreCommands: CommandSpec[] = [
       '--node searches the hub for steps (nodes) that are publicly readable, each',
       'with its hash, review state, how many independent pushers include it verbatim,',
       'how many declared origins it carries and the practice it comes from;',
+      'a multi-word query is ANDed word by word; when nothing matches all',
+      "of them, term_hits gives each word's own hit count",
       'a query is required',
     ],
     options: {

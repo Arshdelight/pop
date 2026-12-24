@@ -22,6 +22,8 @@ import { hint, printJson } from '../cli/output.js';
  * 输出 = 各自的 JSON 对象；给人看的提示走 stderr。
  * 节点面（2026-12-12）：`search --node` 走 GET /api/v1/pop/search?scope=nodes
  * （匿名）——hub 上公开可读的步骤行，带哈希、机审状态与出处；只搜索不浏览。
+ * 多词 AND 空结果（2026-12-24）：payload 补 `term_hits`（逐词命中数，来自各次请求
+ * 已带回的 total，零额外请求）、stderr 指出哪个词自己就零命中。
  */
 
 const PULL_HINT = 'pull one down with `practi pull <owner>/<name>`';
@@ -155,6 +157,13 @@ export async function runLsShared(opts: LsSharedOpts): Promise<number> {
   return 0;
 }
 
+/** 检索空结果（多词 AND）时的逐词命中数行：每词 `"词 总数"`，逗号加空格分隔。capped 面
+ *  （节点面）的 total 被 hub 封顶（上限 50），total >= 50 显示 `50+`；实践面是精确数，照数显示 */
+function termHitsHint(hits: { term: string; total: number }[], capped: boolean): string {
+  const parts = hits.map((h) => `"${h.term}" ${capped && h.total >= 50 ? '50+' : String(h.total)}`);
+  return `  hits per word: ${parts.join(', ')} — a word with 0 hits matched nothing on its own; drop it or try another word first`;
+}
+
 export interface SearchRemoteOpts {
   dataDir?: string;
   /** 查询词；多词 = AND，全空 = 浏览最近更新的公开实践 */
@@ -164,7 +173,8 @@ export interface SearchRemoteOpts {
   node?: boolean;
 }
 
-/** practi search [query...]：公开实践（hub 排名）+ 我自己的（按名字/描述匹配，排前面） */
+/** practi search [query...]：公开实践（hub 排名）+ 我自己的（按名字/描述匹配，排前面）。
+ *  多词 AND 空结果时 payload 补 term_hits（逐词命中数）、stderr 指出哪个词自己就零命中 */
 export async function runSearchRemote(opts: SearchRemoteOpts): Promise<number> {
   const home = opts.dataDir ?? defaultDataDir();
   const remote = hubUrl();
@@ -178,12 +188,15 @@ export async function runSearchRemote(opts: SearchRemoteOpts): Promise<number> {
   // 超出的部分不进交集（当前库量下够用）。
   const hits = new Map<string, RemoteInstance>();
   let publicTotal = 0;
+  // 逐词命中数（检索面才有；browse 不查词不记）：应答本来就带 total，记下来空结果时用，零额外请求
+  const termHits: { term: string; total: number }[] = [];
   for (const [i, term] of (browse ? [''] : terms).entries()) {
     const page = await reachable(remote, () => fetchPublicInstances(remote, term, browse ? opts.limit : 50));
     if (page === null) {
       // 旧版 hub 没有这个端点
       throw new CliError('E_HUB_UNSUPPORTED', 'this hub cannot list or search its practices yet — it needs practihub v0.2.22 or later', EXIT.FAILED);
     }
+    if (!browse) termHits.push({ term, total: page.total });
     if (i === 0) {
       for (const r of page.results) hits.set(key(r), r);
       publicTotal = page.total;
@@ -218,6 +231,8 @@ export async function runSearchRemote(opts: SearchRemoteOpts): Promise<number> {
     mode: browse ? 'browse' : 'search',
     results: [...mineShown.map((r) => ({ ...jsonRow(r), mine: true })), ...pubShown.map((r) => ({ ...jsonRow(r), mine: false }))],
     public_total: browse ? publicTotal : hits.size,
+    // 多词 AND 空结果才带逐词命中数——非空（含 browse）的输出形状一个字节都不变
+    ...(mineShown.length === 0 && pubShown.length === 0 && termHits.length > 1 ? { term_hits: termHits } : {}),
   };
 
   // 给人看的段头、页脚与无命中措辞建议走 stderr
@@ -232,6 +247,8 @@ export async function runSearchRemote(opts: SearchRemoteOpts): Promise<number> {
   } else if (mineShown.length === 0 && pubShown.length === 0) {
     hint(`no practices on the hub match "${terms.join(' ')}"`);
     hint('  the hub search matches wording — try fewer or different words');
+    // 多词时补一行逐词命中数（实践面的 total 是精确数，不封顶），插在登录提示之前
+    if (termHits.length > 1) hint(termHitsHint(termHits, false));
     if (!signedIn) hint(`  ${LOGIN_NOTE}`);
   } else {
     hint(`${mineShown.length + pubShown.length} matched — ${PULL_HINT}`);
@@ -263,7 +280,8 @@ function nodeRow(r: RemoteNode): Record<string, unknown> {
 
 /** practi search --node <query...>：hub 上公开可读的步骤（节点）行。与另一种模式
  *  同一组键（results 恒为 []、public_total 恒为 0——读 results 的既有消费者不会拿到 undefined），
- *  节点行只进 node_results；不并入「我的」（没有「我的节点」这一面），不读登录态。 */
+ *  节点行只进 node_results；不并入「我的」（没有「我的节点」这一面），不读登录态。
+ *  多词 AND 空结果时 payload 补 term_hits、stderr 指出哪个词自己就零命中。 */
 async function runSearchNodes(opts: SearchRemoteOpts, terms: string[]): Promise<number> {
   if (terms.length === 0) {
     // 节点面只搜索不浏览（hub 对空 q 回 400 E_SCHEMA）——没给词本地直接拦下，零请求
@@ -277,12 +295,15 @@ async function runSearchNodes(opts: SearchRemoteOpts, terms: string[]): Promise<
   // 保留首词的返回顺序。客户端不重排——服务端的排序（相关性 → 已审优先 → 被包含次数 →
   // 登记时间）就是信号，重排会把口径藏进 CLI。
   const hits = new Map<string, RemoteNode>();
+  // 逐词命中数：应答本来就带 total（hub 封顶 50 的行数），记下来空结果时用，零额外请求
+  const termHits: { term: string; total: number }[] = [];
   for (const [i, term] of terms.entries()) {
     const page = await reachable(remote, () => fetchPublicNodes(remote, term, 50));
     if (page === null) {
       // 旧版 hub 不认识 scope=nodes（400 E_SCHEMA）
       throw new CliError('E_HUB_UNSUPPORTED', 'this hub cannot search its steps yet — it needs practihub v0.2.61 or later', EXIT.FAILED);
     }
+    termHits.push({ term, total: page.total });
     if (i === 0) {
       for (const r of page.results) hits.set(r.nodeHash, r);
     } else {
@@ -298,12 +319,16 @@ async function runSearchNodes(opts: SearchRemoteOpts, terms: string[]): Promise<
     public_total: 0,
     node_results: shown.map(nodeRow),
     total: hits.size,
+    // 多词 AND 空结果才带逐词命中数（JSON 里写 hub 给的原数，不封顶）——非空的输出形状一个字节都不变
+    ...(hits.size === 0 && termHits.length > 1 ? { term_hits: termHits } : {}),
   };
   // 给人看的命中数与无命中措辞建议走 stderr。取字节：hub 的按哈希读是匿名接口，登录了走
   // `practi api`，没登录就随便什么 HTTP 客户端直接 GET（`practi api` 走带凭据的通道，未登录不可用）
   if (shown.length === 0) {
     hint(`no steps on the hub match "${terms.join(' ')}"`);
     hint('  the hub search matches wording — try fewer or different words');
+    // 多词时补一行逐词命中数（total >= 50 显示 50+——节点面的 total 是封顶后的行数）
+    if (termHits.length > 1) hint(termHitsHint(termHits, true));
   } else {
     hint(
       `${shown.length} matched (steps on the hub) — read one at GET /api/v1/pop/<node_hash>` +
