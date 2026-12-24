@@ -71,6 +71,8 @@ let patchPaths: string[];
 let tamperDoc: unknown;
 /** 置真时实例视图回 403 E_SCOPE（统一错误出口的 scope hint 路径） */
 let scopeReject = false;
+/** 非空时实例视图回 403 E_FORBIDDEN，并在应答里带上这句 hint（readFailure 的 hub hint 兜底路径） */
+let hubHintReject: string | null = null;
 /** 非空时 PATCH 实例回这份应答（真 hub 带 changes；缺省 { ok: true }） */
 let patchReply: Record<string, unknown> | null;
 
@@ -110,6 +112,7 @@ beforeAll(async () => {
   patchReply = null;
   tamperDoc = null;
   scopeReject = false;
+  hubHintReject = null;
   server = http.createServer(async (req, res) => {
     const auth = req.headers.authorization ?? '';
     if (!auth.startsWith('Bearer mock-')) {
@@ -167,6 +170,11 @@ beforeAll(async () => {
         return;
       }
       if (req.method === 'GET') {
+        if (hubHintReject !== null) {
+          // hub 自己在应答里写了 hint（如 422 协议校验的“怎么改”）：readFailure 兜底带出
+          respond(res, 403, { code: 'E_FORBIDDEN', message: 'this practice is private', hint: hubHintReject });
+          return;
+        }
         if (scopeReject) {
           // 真 hub 的 403 话术：Requires scope: X（scopeHint 从这里取缺的范围）
           respond(res, 403, { code: 'E_SCOPE', message: 'this token cannot read this practice — Requires scope: practice:write' });
@@ -444,6 +452,22 @@ describe('log 直读 hub', () => {
       expect(body.error.hint).not.toContain('sub-account:manage');
     } finally {
       scopeReject = false;
+    }
+  });
+
+  it('hub 的应答带 hint（非 E_SCOPE）→ error.hint 原样是 hub 的那句话', async () => {
+    const home = await hubHome();
+    const said = 'ask the owner to share the practice with you, or sign in as a collaborator';
+    hubHintReject = said;
+    try {
+      const out = await pop(home, ['log', `${OWNER}/${NAME}`]);
+      expect(out.code).toBe(3);
+      const body = json(out.stdout);
+      expect(body.error.code).toBe('E_FORBIDDEN');
+      expect(body.error.status).toBe(403);
+      expect(body.error.hint).toBe(said);
+    } finally {
+      hubHintReject = null;
     }
   });
 

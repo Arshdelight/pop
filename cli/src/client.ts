@@ -275,7 +275,7 @@ export async function readFetch(dataDir: string, remote: string, path: string, i
 }
 
 /** 读路径的非 2xx 统一出错（HubApiError，口径同各处原写法）；匿名读到的 404 带上“先登录”的提示，
- *  调用处自己给了提示的以它为准 */
+ *  调用处自己给了提示的以它为准；hub 的应答体里写了 `hint` 的（2026-12-24 起），前两者都没有时兜底带出 */
 export function readFailure(
   res: ReadReply,
   body: Record<string, unknown>,
@@ -287,7 +287,7 @@ export function readFailure(
     text(body.code),
     hubErrorMessage(res.status, body),
     currentScope,
-    hint ?? (res.anonymous && res.status === 404 ? ANONYMOUS_404_HINT : undefined),
+    hint ?? (res.anonymous && res.status === 404 ? ANONYMOUS_404_HINT : (text(body.hint) ?? undefined)),
   );
 }
 

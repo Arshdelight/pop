@@ -59,7 +59,7 @@ Where a new practice lands follows the signature in force: `PRACTI_ALIAS` or the
 
 ## Reading output
 
-Every command prints **exactly one JSON value** on stdout and nothing else. Read fields, never scrape text — take `path` from a `pull` result, `root_hash` and `seq` from a `push` result, `action` to tell "nothing to push" from a real write.
+Every command prints **exactly one JSON value** on stdout and nothing else. Read fields, never scrape text — take `path` from a `pull` result, `root_hash` and `seq` from a `push` result, `action` to tell "nothing to push" from a real write. On a failure read `error.hint` first — it says what to run next, and when the hub itself explains how to fix a rejected document (a 422), its wording comes through unchanged.
 
 - A failure is still one JSON value — `{ "error": { "code", "status"?, "message", "hint"?, "usage"?, "details"? } }`. **`hint` is the next command to run** (for example the full re-login command when the hub answers `403 E_SCOPE`); `usage` repeats the correct command line on usage errors.
 - Exit codes: `0` success (lint hints included — `W_*` never fail a check), `1` the hub refused or failed / network down / a local check refused (`lint` and `push` with `E_*`), `2` not signed in or the credential is dead, `3` not allowed (a missing scope, or a practice you may not write), `64` usage error.
