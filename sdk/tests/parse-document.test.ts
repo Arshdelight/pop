@@ -61,6 +61,38 @@ describe('parseDocument (pure import, no persistence)', () => {
     );
   });
 
+  it('存量哈希指向被编辑过的步骤 → E_FLOW_FROM，hint 指认生产步骤（纯导入路径也把 index 传给了 resolveFroms）', () => {
+    const producer = {
+      name: 'Backup the site',
+      content: 'Run the database dump and copy the uploads folder aside, then check both archives open without errors.',
+      outputs: [{ name: 'backup archive', spec: 'opens cleanly' }],
+    };
+    const consumer = {
+      name: 'Restore the site',
+      content: 'Upload the archive to the server, unpack it over the web root and drop the database dump back in, then load the home page to confirm.',
+      inputs: [{ name: 'backup archive', from: '@Backup the site' }],
+      outputs: [{ name: 'restored site', spec: 'home page loads' }],
+    };
+    // 「存量哈希」：按原稿取出生产步骤的哈希，再改它的 content（哈希即变）
+    const stale = [...parseDocument({ name: 'Move a site', children: [producer, consumer] }).nodeHashes]
+      .find(([, n]) => n.name === 'Backup the site')![0];
+    let err: PracticeError | undefined;
+    try {
+      parseDocument({
+        name: 'Move a site',
+        children: [
+          { ...producer, content: `${producer.content} Also verify the dump restores on a clean machine.` },
+          { ...consumer, inputs: [{ name: 'backup archive', from: stale }] },
+        ],
+      });
+    } catch (e) {
+      err = e as PracticeError;
+    }
+    expect(err?.code).toBe('E_FLOW_FROM');
+    expect(err?.hint).toContain('producing "backup archive"');
+    expect(err?.hint).toContain('"from": "@Backup the site"');
+  });
+
   it('does not persist anything (pure)', () => {
     const p = parseDocument({ type: 'action', name: 'Solo', content: 'x' });
     expect(p.nodeHashes.size).toBe(1);

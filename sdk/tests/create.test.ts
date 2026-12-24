@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { parseDocument } from '../src/doc.js';
+import { PracticeError } from '../src/errors.js';
 import { computeNodeHash } from '../src/hash.js';
 import { loadWorkspace } from '../src/store.js';
 import { runAddAction, runCreate, runInit, runShow, runValidate, tempDir } from './helpers.js';
@@ -17,6 +19,49 @@ function writeDoc(dir: string, doc: unknown): string {
   const file = path.join(dir, 'doc.json');
   fs.writeFileSync(file, JSON.stringify(doc, null, 2), 'utf8');
   return 'doc.json';
+}
+
+/** 跑一个必败的 create，把 PracticeError 接住供 hint 断言（catch 里转型，照 expectCode 的写法） */
+async function createError(dir: string, doc: unknown): Promise<PracticeError> {
+  try {
+    await runCreate(dir, { file: writeDoc(dir, doc), ...T });
+  } catch (e) {
+    return e as PracticeError;
+  }
+  throw new Error('expected runCreate to reject');
+}
+
+/* ── 接线报错指认生产步骤：存量哈希与「输出名当标签」都要能照着修。
+ *    步骤名和输出名刻意不同，才能测出「按输出名写 @」的错。 ── */
+const PRODUCER = {
+  name: 'Backup the site',
+  description: 'Take a full backup first.',
+  content: 'Run the database dump and copy the uploads folder aside, then check both archives open without errors before going on to the next step.',
+  outputs: [{ name: 'backup archive', spec: 'opens cleanly' }],
+};
+const CONSUMER = {
+  name: 'Restore the site',
+  description: 'Put the backup back.',
+  content: 'Upload the archive to the server, unpack it over the web root and drop the database dump back in, then load the home page to confirm.',
+  inputs: [{ name: 'backup archive', from: '@Backup the site' }],
+  outputs: [{ name: 'restored site', spec: 'home page loads' }],
+};
+const DOC = {
+  name: 'Move a site',
+  description: 'From backup to restored site.',
+  children: [PRODUCER, CONSUMER],
+};
+// 「存量哈希」的取法：先按原稿解析取出生产步骤的哈希；之后把 PRODUCER 的 content 改掉（哈希即变）
+const STALE = [...parseDocument(DOC).nodeHashes].find(([, n]) => n.name === 'Backup the site')![0];
+/** 存量哈希场景的文档：PRODUCER 的 content 改掉，CONSUMER 拿着改前的哈希（浅拷贝夹具，互不污染） */
+function staleDoc(): unknown {
+  return {
+    ...DOC,
+    children: [
+      { ...PRODUCER, content: `${PRODUCER.content} Also verify the dump restores on a clean machine.` },
+      { ...CONSUMER, inputs: [{ name: 'backup archive', from: STALE }] },
+    ],
+  };
 }
 
 describe('create: build a practice tree in one shot', () => {
@@ -404,6 +449,76 @@ describe('create: build a practice tree in one shot', () => {
       ...T,
     });
     expect(ok.count).toBe(4);
+  });
+
+  it('接线报错指认生产步骤：存量哈希指向被编辑的步骤（恰一个生产者）→ hint 给出 "@<步骤名>" 写法', async () => {
+    const dir = await setup();
+    const err = await createError(dir, staleDoc());
+    expect(err.code).toBe('E_FLOW_FROM');
+    expect(err.message).toContain(STALE);
+    expect(err.hint).toContain('producing "backup archive"');
+    expect(err.hint).toContain('"from": "@Backup the site"');
+  });
+
+  it('接线报错指认生产步骤：两个生产者（choice 两分支同名产出）→ hint 列出全部分支步骤名', async () => {
+    const dir = await setup();
+    const doc = {
+      name: 'Upgrade the site',
+      children: [
+        {
+          name: 'Upgrade the core',
+          op: 'choice',
+          children: [
+            { name: 'Via wp-cli', content: 'Run wp core update and confirm the version from the command line.', outputs: [{ name: 'core at target version', spec: 'wp core version matches' }] },
+            { name: 'Manual overwrite', content: 'Download the release, overwrite the files and run the upgrade script.', outputs: [{ name: 'core at target version', spec: 'version page matches' }] },
+          ],
+        },
+        { name: 'Smoke-test the site', content: 'Load the home page and one post page and confirm both render.', inputs: [{ name: 'core at target version', from: `sha256:${'9'.repeat(64)}` }] },
+      ],
+    };
+    const err = await createError(dir, doc);
+    expect(err.code).toBe('E_FLOW_FROM');
+    expect(err.hint).toContain('"Via wp-cli"');
+    expect(err.hint).toContain('"Manual overwrite"');
+    expect(err.hint).toContain('produced by "Via wp-cli", "Manual overwrite"');
+  });
+
+  it('接线报错指认生产步骤：没有任何节点产出该输入名 → hint 保留 workspace 兜底原话', async () => {
+    const dir = await setup();
+    const err = await createError(dir, { name: 'x', children: [{ name: 'y', content: '', inputs: [{ name: 'item', from: `sha256:${'0'.repeat(64)}` }] }] });
+    expect(err.code).toBe('E_FLOW_FROM');
+    expect(err.hint).toContain('existing workspace node');
+  });
+
+  it('接线报错指认生产步骤：把输出名当 @ 标签 → hint 指认生产步骤并给出 "@<步骤名>" 写法', async () => {
+    const dir = await setup();
+    const doc = { ...DOC, children: [PRODUCER, { ...CONSUMER, inputs: [{ name: 'backup archive', from: '@backup archive' }] }] };
+    const err = await createError(dir, doc);
+    expect(err.code).toBe('E_SCHEMA');
+    expect(err.message).toContain('@backup archive');
+    expect(err.hint).toContain('"from": "@Backup the site"');
+  });
+
+  it('接线报错指认生产步骤：@ 标签没有任何节点产出同名输出 → hint 说明标签是步骤名、不是产出名', async () => {
+    const dir = await setup();
+    const err = await createError(dir, { name: 'x', children: [{ name: 'y', content: '', inputs: [{ name: 'i', from: '@Ghost' }] }] });
+    expect(err.code).toBe('E_SCHEMA');
+    expect(err.hint).toContain("never an output's name");
+  });
+
+  it('接线报错指认生产步骤：同名不同内容的两个节点（歧义）→ hint 要求唯一或用全哈希', async () => {
+    const dir = await setup();
+    const err = await createError(dir, {
+      name: 'amb',
+      children: [
+        { name: 'Rinse', content: 'a' },
+        { name: 'Rinse', content: 'b' },
+        { name: 'Use', content: '', inputs: [{ name: 'item', from: '@Rinse' }] },
+      ],
+    });
+    expect(err.code).toBe('E_SCHEMA');
+    expect(err.message).toContain('ambiguous');
+    expect(err.hint).toContain('exactly one step');
   });
 
   it('from-labels: a label pointing at an ancestor (self-containing dataflow) → E_SCHEMA cycle', async () => {
