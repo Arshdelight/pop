@@ -194,7 +194,7 @@ practi api POST /api/v1/feedback -f detail="…"
 practi api POST /api/v1/… --input payload.json   # raw body from a file or stdin ("-")
 ```
 
-`<path>` starts with `/` — full URLs are rejected. `-f key=value` builds the query string (GET/HEAD) or a JSON body (other methods); quote a value to force a string. `-H name:value` adds headers. A 2xx body comes back byte-for-byte. What has no dedicated command and is worth knowing: `GET /api/v1/pop/<hash>/lineage` (the family tree of a node), `GET /api/v1/users/<name>/contributions`, feedback and reports. **Bytes sent through `api --input` leave the machine too — the Sanitized rules apply to them as much as to `push`.** A non-2xx answer is the usual error object, carrying the hub's `hint` when it sent one.
+`<path>` starts with `/` — full URLs are rejected. In Git Bash on Windows the shell rewrites a leading `/api/…` to `<Git install dir>/api/…`; practi recognizes that and calls `/api/…` as typed. `-f key=value` builds the query string (GET/HEAD) or a JSON body (other methods); quote a value to force a string. `-H name:value` adds headers. A 2xx body comes back byte-for-byte. What has no dedicated command and is worth knowing: `GET /api/v1/pop/<hash>/lineage` (the family tree of a node), `GET /api/v1/users/<name>/contributions`, feedback and reports. **Bytes sent through `api --input` leave the machine too — the Sanitized rules apply to them as much as to `push`.** A non-2xx answer is the usual error object, carrying the hub's `hint` when it sent one.
 
 ## Error codes
 
