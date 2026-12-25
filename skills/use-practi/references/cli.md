@@ -101,7 +101,7 @@ practi history reset <ref> <seq>       # force the branch head back to this vers
 
 ```bash
 practi set <ref> [--name <n>] [--description <text>] [--refines <hash>] [--mirror on|off] [--issues on|off] [--alias <n>|""]   # instance metadata
-practi visibility <ref> public|private|anonymous   # the outward step: public needs an approved head; versions not yet approved stay hidden
+practi visibility <ref> public|private|anonymous   # the outward step: public needs a pushed version; versions not yet approved stay hidden
 practi fork <ref> [--name <n>] [--private] [--mirror] [--alias <n>] [--org <org>]   # your copy of a practice you can read
 practi transfer <ref> --to <org> --yes   # move one of your personal practices under an organization (needs practice:delete)
 practi delete <ref> --yes [--dry-run]    # permanently delete the instance and its versions (needs practice:delete)
