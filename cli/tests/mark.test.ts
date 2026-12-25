@@ -204,6 +204,15 @@ describe('practi mark：本地预检与命令面', () => {
       { args: ['mark', 'set', HASH_A, '--state', 'useful', '--ref', 'nohash:source'], message: /--ref expects <hash>:<role>\[:<text>\]/ }, // 引用哈希不是 64 位
       { args: ['mark', 'unset', 'z'.repeat(64)], message: /mark unset takes a full node hash/ }, // unset 的哈希
       { args: ['mark', 'list', HASH_A.slice(0, 40)], message: /mark list takes a full node hash/ }, // list 的哈希
+      { args: ['mark', 'set', HASH_A, '--state', 'useful', '--mine'], message: /--mine does not belong to mark set/ }, // 别的子命令的选项
+      { args: ['mark', 'set', HASH_A, '--state', 'useful', '--page', '2'], message: /--page does not belong to mark set/ },
+      { args: ['mark', 'unset', HASH_A, '--state', 'useful'], message: /--state does not belong to mark unset/ },
+      { args: ['mark', 'list', HASH_A, '--state', 'useful'], message: /--state does not belong to mark list/ },
+      { args: ['mark', 'list', '--mine', '--note', 'x'], message: /--note does not belong to mark list/ },
+      {
+        args: ['mark', 'set', HASH_A, '--state', 'useful', '--ref', `${HASH_B}:blocker:${'y'.repeat(201)}`],
+        message: /--ref description is limited to 200 characters — got 201/,
+      }, // 引用描述超长
     ];
     for (const c of cases) {
       markRequests = [];
@@ -266,6 +275,8 @@ describe('practi mark set / unset：写路由', () => {
       `${HASH_B}:blocker:stuck at: the chmod part`,
       '--ref',
       `sha256:${'c'.repeat(64)}:replacement:used nvm instead`,
+      '--ref',
+      `${'d'.repeat(64)}:context:`, // 冒号后面没写＝没有描述，请求体里不带 note
     ]);
     expect(r.code, `stderr=${r.stderr}`).toBe(0);
     expect(markRequests[0]!.body).toEqual({
@@ -274,6 +285,7 @@ describe('practi mark set / unset：写路由', () => {
       refs: [
         { hash: HASH_B, role: 'blocker', note: 'stuck at: the chmod part' },
         { hash: 'c'.repeat(64), role: 'replacement', note: 'used nvm instead' },
+        { hash: 'd'.repeat(64), role: 'context' },
       ],
     });
   });

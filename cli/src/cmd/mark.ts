@@ -51,7 +51,8 @@ function fullHash(raw: string): string | null {
 }
 
 /** 引用一条（契约第 6 节的切法）：去掉可选的 sha256:，第一个冒号前是哈希（须 64 位），
- *  其后到第二个冒号是 role，其余是描述（可含冒号）。哈希不是 64 位或 role 不在四值都算文法错。 */
+ *  其后到第二个冒号是 role，其余是描述（可含冒号）。哈希不是 64 位或 role 不在四值都算文法错。
+ *  描述的规矩同 --note：冒号后面没写就是没有描述；超 200 码点本地拦下。 */
 function parseRef(raw: string, usage: string): { hash: string; role: string; note?: string } {
   const head = raw.replace(/^sha256:/i, '');
   const first = head.indexOf(':');
@@ -65,7 +66,26 @@ function parseRef(raw: string, usage: string): { hash: string; role: string; not
   if (!/^[0-9a-f]{64}$/.test(hash) || !(MARK_ROLES as readonly string[]).includes(role)) {
     throw new UsageError(`--ref expects <hash>:<role>[:<text>] — got "${raw}"`, usage);
   }
-  return second === -1 ? { hash, role } : { hash, role, note: rest.slice(second + 1) };
+  if (second === -1) return { hash, role };
+  const text = rest.slice(second + 1);
+  const points = [...text].length;
+  if (points > 200) {
+    throw new UsageError(`--ref description is limited to 200 characters — got ${points}`, usage);
+  }
+  return text.trim() === '' ? { hash, role } : { hash, role, note: text };
+}
+
+/** 别的子命令的选项（分发器对整组取并集解析，会原样收下）：落在本子命令里没有意义，本地拦下 */
+function strayOption(opts: MarkOpts): string | null {
+  const given: [string, boolean][] = [
+    ['--state', opts.state !== undefined],
+    ['--note', opts.note !== undefined],
+    ['--ref', (opts.refs?.length ?? 0) > 0],
+    ['--page', opts.page !== undefined],
+    ['--mine', opts.mine === true],
+  ];
+  const own = opts.action === 'set' ? ['--state', '--note', '--ref'] : opts.action === 'list' ? ['--page', '--mine'] : [];
+  return given.find(([name, is]) => is && !own.includes(name))?.[0] ?? null;
 }
 
 /** 旧 hub 识别 + 统一出口（带凭据的 PUT / DELETE / GET marks/mine 共用）：405、或 404 且
@@ -108,6 +128,10 @@ function takePage(raw: string | undefined, usage: string): number | undefined {
 export async function runMark(opts: MarkOpts): Promise<number> {
   const dataDir = opts.dataDir ?? defaultDataDir();
   const usage = USAGES[opts.action];
+  const stray = strayOption(opts);
+  if (stray !== null) {
+    throw new UsageError(`${stray} does not belong to mark ${opts.action}`, usage);
+  }
 
   if (opts.action === 'list') {
     const page = takePage(opts.page, usage);

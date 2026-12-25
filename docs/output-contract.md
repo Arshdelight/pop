@@ -183,7 +183,7 @@ this credential has no practice:delete — sign in again with:
 - **网络**：一律走 `cli/src/net.ts`（读环境变量与 Windows 系统代理）；回环地址一律直连、不经代理——本机常驻的代理转发 plain-HTTP 时会丢掉 DELETE 的请求体。
 - **hub 地址**：practi 只连 practihub.com；`PRACTI_HUB_URL` 只给本地测试用（必须 https origin，本机回环可 http）。
 - **字节与文本离机只有三个口**：`push`（文档＋它引用到的附件字节）、`practi api --input` 与 `mark set`（`--note` 与 `--ref` 的描述是公开文字）。
-- **mark 的本地预检**（零请求，`E_USAGE` 64 带 `usage`）：哈希不是 64 位；`--state` 缺或不在三值；`not_useful` 缺 `--note` 或缺 `--ref`；`--note` 空白或超 200 码点；`--ref` 超 8 条、文法错、role 不在四值；`list` 的 `<hash>` 与 `--mine` 同给；`--page` 不是正整数。未登录（`set`、`unset`、`list --mine`）在请求前拦（退出 2）。旧 hub（404 且应答解析不出 `code`、或 405）→ `E_HUB_UNSUPPORTED`（1，message 不写版本号）；404 带 `code`（节点查无）照 hub 的码。
+- **mark 的本地预检**（零请求，`E_USAGE` 64 带 `usage`）：哈希不是 64 位；`--state` 缺或不在三值；`not_useful` 缺 `--note` 或缺 `--ref`；`--note` 空白或超 200 码点；`--ref` 超 8 条、文法错、role 不在四值、描述超 200 码点（冒号后面没写＝没有描述，请求体里不带 `note`）；`list` 的 `<hash>` 与 `--mine` 同给；`--page` 不是正整数；别的子命令的选项落在本子命令上（`mark set … --mine` 之类——分发器对整组取并集解析，`runMark` 再按子命令拦）。未登录（`set`、`unset`、`list --mine`）在请求前拦（退出 2）。旧 hub（404 且应答解析不出 `code`、或 405）→ `E_HUB_UNSUPPORTED`（1，message 不写版本号）；404 带 `code`（节点查无）照 hub 的码。
 
 ## 六、测试断言的改法
 
