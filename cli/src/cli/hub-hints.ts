@@ -61,17 +61,17 @@ export const ORG_FORBIDDEN_HINT =
   'only members of the organization can create content in it — ask an owner or admin to add you as a member, or drop --org to create under your own account';
 
 /**
- * 组织与协作命令（`practi org`、`practi collaborator`、`practi transfer`，2026-12-16 组织席位）
- * 被 hub 拒绝时的专项 hint（key = hub 的 code）：一种原因一个码、理由写具体（总则第 10 条）。
- * E_SCOPE 不进表——重登命令由 scopeHint 按凭据现有的范围生成（hubFailure 的既有口径）。
- * ⑦a 的 ORG_HINTS（E_ORG_NOT_FOUND 等落点语境的）经 membershipHint 一并取到，不重复。
- */
-/**
  * 名字机审没过的前半句：org/collaborator/transfer 的通用 hint 与 visibility 的专项 hint
  * 共用这半句，别处不许抄写（只在前半句之上接各自的出路）。
  */
 export const NAME_REJECTED_REASON = 'the name did not pass content review';
 
+/**
+ * 组织与协作命令（`practi org`、`practi collaborator`、`practi transfer`，2026-12-16 组织席位）
+ * 被 hub 拒绝时的专项 hint（key = hub 的 code）：一种原因一个码、理由写具体（总则第 10 条）。
+ * E_SCOPE 不进表——重登命令由 scopeHint 按凭据现有的范围生成（hubFailure 的既有口径）。
+ * ⑦a 的 ORG_HINTS（E_ORG_NOT_FOUND 等落点语境的）经 membershipHint 一并取到，不重复。
+ */
 const MEMBERSHIP_HINTS: Record<string, string> = {
   E_ACCOUNT_NOT_FOUND:
     'no account with that name — an alias is not an account and cannot be invited; check the spelling (the account name, not a display name)',

@@ -70,9 +70,8 @@ export async function runVisibility(opts: VisibilityOpts): Promise<number> {
   const changedVisibility = changes?.visibility as Record<string, unknown> | undefined;
   const changedTo = changedVisibility?.to;
   if (changedTo === 'PUBLIC' || changedTo === 'ANONYMOUS') {
-    // 匿名的落点地址变了：应答里的 ref 就是查 log 的坐标
-    const logRef = typeof body.ref === 'string' && body.ref !== '' ? body.ref : `${owner}/${name}`;
-    hint(`review of the head version is queued — others see its content once it passes; check with: practi log ${logRef} (wait for the head version's status to turn PUBLISHED)`);
+    // 转匿名之后实名地址对主人仍然可用（hub 内部用实名坐标管理），所以查法用同一个坐标
+    hint(`review of the head version is queued — others see its content once it passes; check with: practi log ${owner}/${name} (wait for the head version's status to turn PUBLISHED)`);
   }
   return 0;
 }

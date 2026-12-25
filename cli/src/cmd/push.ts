@@ -428,10 +428,10 @@ export async function runPush(opts: PushOpts): Promise<number> {
             res.status === 401 ? EXIT.NOT_LOGGED_IN : res.status === 403 ? EXIT.FORBIDDEN : EXIT.FAILED,
             undefined,
             res.status,
-            // 附件只收图片（hub 只收 png/jpeg/webp/gif，E_BLOB_TYPE）：整份脚本该在步骤的
-            // 围栏代码块里——拒到这里才说，出路必须写全（卡点 4）
+            // 附件只收图片（hub 只收 png/jpeg/webp/gif）。E_BLOB_TYPE 有两种来由：不是图片（blob add
+            // 时只提醒不拦），或是过大的图片——两条出路都写到（卡点 4）
             code === 'E_BLOB_TYPE'
-              ? 'the hub accepts images only (png/jpeg/webp/gif) — paste the file\'s content into the step\'s fenced code block, remove it from `attachments`, and push again'
+              ? 'the hub accepts png/jpeg/webp/gif images only — a file that is not an image goes into the step\'s fenced code block (remove it from `attachments`); an oversized image has to be shrunk; then push again'
               : undefined,
           );
         }
@@ -579,10 +579,11 @@ export async function runPush(opts: PushOpts): Promise<number> {
         published = { from: 'PRIVATE', to: 'PUBLIC' };
       }
       if (published !== null) {
-        hint('review of the head version is queued — others see its content once it passes');
+        hint(`review of the head version is queued — others see its content once it passes; check with: practi log ${owner}/${instName} (wait for the head version's status to turn PUBLISHED)`);
       } else if (created) {
-        // 网页地址直接给全（/u/ 不能少）：让 agent 不用自己拼——少写 /u/ 就是个 404（卡点 10）
-        hint(`invisible to others — request publication with: practi visibility ${owner}/${instName} public — page: https://practihub.com/u/${owner}/${instName}`);
+        // 网页地址直接给全（/u/ 不能少）：让 agent 不用自己拼——少写 /u/ 就是个 404（卡点 10）。
+        // 站点与接口同源，所以跟着配置的 hub 地址走，不写死
+        hint(`invisible to others — request publication with: practi visibility ${owner}/${instName} public — page: ${remote}/u/${owner}/${instName}`);
       }
       // 10.2 第 6 条：镜像实例的第一次内容写入＝退出镜像（旧的 commit --file 有这句）
       if (args.action !== 'none' && view.fork?.mirror_on === true) {
