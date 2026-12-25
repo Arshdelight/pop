@@ -52,7 +52,7 @@ Time and level are optional. Add a time only when it changes the reader's decisi
 ### Code
 
 - Commands and code go in fenced code blocks, runnable as written, with the places to substitute marked (`<your-domain>`, `<你的电脑名>`). Never describe code in prose — a paragraph explaining what a script does cannot be run.
-- Keep the block to the part the reader must see or change. A whole script or file is an attachment (`practi blob add`), referenced from the step.
+- Keep the block to the part the reader must see or change. A whole script belongs in the step's fenced code block; the hub accepts attachments as png/jpeg/webp/gif images only (`practi blob add`).
 
 ### One practice stands alone
 

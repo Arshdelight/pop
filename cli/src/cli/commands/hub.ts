@@ -339,7 +339,7 @@ export const hubCommands: CommandSpec[] = [
     summary: "make the instance public, revert to private, or hide your account behind the instance's anonymous address",
     notes: [
       'the ref is a hub address — a bare <name> is one of your own;',
-      '(needs an approved head version); versions not yet approved stay hidden',
+      '(needs a pushed version); versions not yet approved stay hidden',
       'from others until they pass review',
     ],
     options: { json: { type: 'boolean' as const } },

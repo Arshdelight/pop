@@ -95,6 +95,8 @@ let blobWrites: Map<string, Buffer>;
 /** 写请求顺序（instances / aliases / branch / revision / blob） */
 let requestLog: string[];
 let blobRejectOnce: string | null;
+/** blobRejectOnce 那次拒收的码（缺省 E_BLOB_REJECTED；E_BLOB_TYPE 用例改它） */
+let blobRejectCode: string;
 let failNextRevision: { status: number; body: Record<string, unknown> } | null;
 /** POST revisions（非 force）的 201 应答附加键（blocked_by 用例用；null=不带） */
 let revisionReplyExtra: Record<string, unknown> | null;
@@ -165,6 +167,7 @@ function resetHub(opts: { aliases?: string[] } = {}): void {
   blobWrites = new Map();
   requestLog = [];
   blobRejectOnce = null;
+  blobRejectCode = 'E_BLOB_REJECTED';
   failNextRevision = null;
   revisionReplyExtra = null;
   createReplyOverride = null;
@@ -247,7 +250,7 @@ beforeAll(async () => {
       if (blobRejectOnce !== null) {
         const msg = blobRejectOnce;
         blobRejectOnce = null;
-        respond(res, 422, { code: 'E_BLOB_REJECTED', message: msg });
+        respond(res, 422, { code: blobRejectCode, message: msg });
         return;
       }
       const chunks: Buffer[] = [];
@@ -678,6 +681,8 @@ describe('push：新建实例', () => {
       message: 'Brew tea',
     });
     expect(out.stderr).toMatch(/practi visibility tester\/tea public/);
+    // 新建成功那行带现成的网页地址（/u/ 不能少，卡点 10）；跟着配置的 hub 地址走，不写死
+    expect(out.stderr).toMatch(/page: http:\/\/127\.0\.0\.1:\d+\/u\/tester\/tea/);
     const meta = readMeta(home, 'tea');
     expect(meta.source).toEqual({ kind: 'instance', owner: OWNER, name: 'tea', branch: 'main', seq: null });
     expect(meta.base).toEqual({ seq: 1, root_hash: r3 });
@@ -1094,7 +1099,7 @@ describe('push：附件先传再写', () => {
     expect(readMeta(home, 'tea').pending_blobs).toEqual([]); // 已上传的条目移除
   });
 
-  it('本地缺字节 → E_BLOB_MISSING（hint 指 blob add），零写请求；hub 拒收 → 原码透传', async () => {
+  it('本地缺字节 → E_BLOB_MISSING（hint 指 blob add），零写请求；hub 拒收 → 原码透传；E_BLOB_TYPE 带两条出路', async () => {
     resetHub();
     seedInstance(`${OWNER}/tea`, [{ doc: DOC1, message: 'first revision' }, { doc: DOC2, message: 'second revision' }]);
     const home = await hubHome();
@@ -1120,6 +1125,16 @@ describe('push：附件先传再写', () => {
     expect(rejErr.code).toBe('E_BLOB_REJECTED');
     expect(rejErr.message).toContain('rejected by the moderation gate');
     expect(revisionPosts).toHaveLength(0);
+
+    // hub 只收四种图片（不是图片、或图片过大都回 E_BLOB_TYPE）：hint 把两条出路都写到
+    blobRejectCode = 'E_BLOB_TYPE';
+    blobRejectOnce = 'Only png/jpeg/webp/gif images are accepted';
+    const wrongType = await pop(home, ['push', 'tea', '--no-origin']);
+    expect(wrongType.code).toBe(1);
+    const typeErr = json(wrongType.stdout).error;
+    expect(typeErr.code).toBe('E_BLOB_TYPE');
+    expect(typeErr.hint).toMatch(/fenced code block/);
+    expect(typeErr.hint).toMatch(/oversized image has to be shrunk/);
   });
 });
 

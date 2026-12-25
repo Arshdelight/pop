@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, beforeEach, beforeAll, describe, expect, it } from 'vitest';
 import { init, json, pop, restoreHubUrl, tempDataDir, useHubUrl, type PopResult } from './helpers.js';
+import { createLoopbackSession } from '../src/oauth.js';
 
 /**
  * practi login（2026-12-06 身份分账版）：默认非危险范围（2026-12-16 起含 org:manage）；申请超出登记范围时重新登记；
@@ -515,6 +516,25 @@ describe('practi login（身份分账版）', () => {
     expect(currentOf(home2)).toBe('tester');
   });
 
+  it('自动生成的账号名（u- 加 10 位随机）：stderr 提示改名命令与首次免费；普通名字不出这一行', async () => {
+    const home = freshHome(hub.baseUrl);
+    hub.accounts = ['u-0123456789'];
+    hub.accountCursor = 0;
+    const rs = await driveLogin(home);
+    expect(rs.code).toBe(0);
+    expect(json(rs.stdout).username).toBe('u-0123456789');
+    expect(rs.stderr).toMatch(/generated automatically/);
+    expect(rs.stderr).toMatch(/practi account rename/);
+    expect(rs.stderr).toMatch(/first rename is free/);
+
+    const home2 = freshHome(hub.baseUrl);
+    hub.accounts = ['tester'];
+    hub.accountCursor = 0;
+    const plain = await driveLogin(home2);
+    expect(plain.code).toBe(0);
+    expect(plain.stderr).not.toMatch(/practi account rename/);
+  });
+
   it('--no-open：stdout 只有登录结果一个 JSON；授权网址走 stderr 的一行 JSON', async () => {
     const home = freshHome(hub.baseUrl);
     const rs = await driveLogin(home);
@@ -548,5 +568,36 @@ describe('practi login（身份分账版）', () => {
     expect(me.code).toBe(0);
     expect(json(me.stdout).identity.username).toBe('amy');
     expect(json(me.stdout).account.username).toBe('amy');
+  });
+});
+
+describe('login 失败路径的 code 与 hint（卡点 3：不再是 E_INTERNAL 裸堆栈）', () => {
+  it('人在授权页点了拒绝：E_LOGIN_DENIED（退出 1）带「重跑 practi login」的 hint，stderr 无堆栈', async () => {
+    const home = freshHome(hub.baseUrl);
+    const run = spawnLogin(home);
+    const authorizeUrl = await run.url;
+    const u = new URL(authorizeUrl);
+    const redirect = u.searchParams.get('redirect_uri');
+    const state = u.searchParams.get('state');
+    expect(redirect).not.toBeNull();
+    expect(state).not.toBeNull();
+    const res = await fetch(`${redirect}?error=access_denied&state=${state}`);
+    expect(res.status).toBe(400); // 回调页对 error 的应答
+    const rs = await run.done;
+    expect(rs.code).toBe(1);
+    const err = json(rs.stdout).error;
+    expect(err.code).toBe('E_LOGIN_DENIED');
+    expect(err.message).toContain('authorization denied: access_denied');
+    expect(err.hint).toBe('run `practi login` again');
+    expect(rs.stderr).not.toContain('E_INTERNAL');
+    expect(rs.stderr).not.toMatch(/^\s+at /m); // 不给人看堆栈
+  });
+
+  it('超时：E_LOGIN_TIMEOUT 带「重跑 practi login」的 hint（CliError，测试把等待上限调到 5ms）', async () => {
+    const session = createLoopbackSession(5);
+    const err = await session.waitForCode().catch((e: unknown) => e as { code?: string; hint?: string });
+    expect(err.code).toBe('E_LOGIN_TIMEOUT');
+    expect(err.hint).toBe('run `practi login` again');
+    session.close();
   });
 });

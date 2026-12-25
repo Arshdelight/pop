@@ -61,6 +61,12 @@ export const ORG_FORBIDDEN_HINT =
   'only members of the organization can create content in it — ask an owner or admin to add you as a member, or drop --org to create under your own account';
 
 /**
+ * 名字机审没过的前半句：org/collaborator/transfer 的通用 hint 与 visibility 的专项 hint
+ * 共用这半句，别处不许抄写（只在前半句之上接各自的出路）。
+ */
+export const NAME_REJECTED_REASON = 'the name did not pass content review';
+
+/**
  * 组织与协作命令（`practi org`、`practi collaborator`、`practi transfer`，2026-12-16 组织席位）
  * 被 hub 拒绝时的专项 hint（key = hub 的 code）：一种原因一个码、理由写具体（总则第 10 条）。
  * E_SCOPE 不进表——重登命令由 scopeHint 按凭据现有的范围生成（hubFailure 的既有口径）。
@@ -105,8 +111,7 @@ const MEMBERSHIP_HINTS: Record<string, string> = {
     'you do not have the rights for this — owners and admins of the organization (or the instance owner) manage it; check your role with `practi org ls`',
   E_DUPLICATE:
     'that name is already taken (an organization name, or an instance name inside the organization) — pick a different one',
-  E_NAME_REJECTED:
-    'the name did not pass content review — try another one',
+  E_NAME_REJECTED: `${NAME_REJECTED_REASON} — try another one`,
   E_ORG_PROTECTED:
     'that name is reserved on the hub and cannot be used for an organization — pick a different one',
   E_ORG_NAME_SAME: 'That is already the organization\'s name — nothing to rename.',

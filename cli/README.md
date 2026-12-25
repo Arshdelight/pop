@@ -19,7 +19,7 @@ Drafts live under the config home (default `~/.practi/drafts/`, each with a `.me
 ```bash
 npm install -g @arshdelight/practi
 practi me                    # version, config home, hub and the signed-in identity
-practi login                 # only when `me` shows no identity
+practi login                 # when `me` answers E_NOT_LOGGED_IN (exit 2)
 ```
 
 ## Output: one JSON value on stdout
@@ -133,7 +133,7 @@ Reading and searching public practices works without a login; everything private
 ```bash
 practi set <ref> [--name <n>] [--description <text>] [--refines <hash>] [--mirror on|off] [--issues on|off] [--alias <n>|""]   # rename, describe, re-sign
 practi fork <ref> [--name <n>] [--private] [--mirror] [--alias <n>] [--org <org>]
-practi visibility <ref> public|private|anonymous      # the outward step — public needs an approved head
+practi visibility <ref> public|private|anonymous      # the outward step — public needs a pushed version
 practi delete <ref> --yes [--dry-run] · practi transfer <ref> --to <org> --yes
 practi branch <ref> · practi branch <ref>[@<branch>] <branch> [--from <hash|vN>] · practi branch -d <ref> <branch>
 practi issue list <ref> · issue new <ref> --title "…" [--body "…"] · issue show <ref> <n> · issue comment <ref> <n> -m "…" · issue comment <ref> <n> --delete <id> · issue close|reopen <ref> <n>
