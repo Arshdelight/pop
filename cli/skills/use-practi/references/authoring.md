@@ -42,7 +42,7 @@ Time and level are optional. Add a time only when it changes the reader's decisi
 
 **Cut:**
 
-- **A warning the reader needs goes in `notice`** on the step where it bites — what goes wrong → what to do instead, one or two sentences (“不要用 X——会 Y”). Routes you tried and dropped, tool comparisons, post-mortems: out of the document altogether (`practi note`, pinned to the step, if worth keeping at all).
+- **A warning the reader needs goes in `notice`** on the step where it bites — what goes wrong → what to do instead, one or two sentences (“不要用 X——会 Y”). Routes you tried and dropped, tool comparisons, post-mortems: out of the document altogether; POP has no place for them.
 - **Values that were only true for you**: one-off coordinates, your machine names and paths, timestamps, “本例” numbers nobody can reuse.
 - **Background, tool manuals, option lists, parameter sweeps.** One line where it is used, at most.
 - **History words**: 已弃用 / 备用 / 原方案 / v1 / deprecated / legacy. The document is the current route; history lives in the commit chain.
