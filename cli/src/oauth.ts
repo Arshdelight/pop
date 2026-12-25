@@ -1,6 +1,8 @@
 import http from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
 import { fetchUrl } from './net.js';
+import { CliError } from './cli/errors.js';
+import { EXIT } from './cli/exit.js';
 
 /**
  * OAuth 2.1 client（practi cli ↔ practihub 的 Authorization Server）：
@@ -165,8 +167,9 @@ export interface LoopbackSession {
 /**
  * 起 loopback server（RFC 8252）并绑定端口。
  * 必须在 DCR 注册前创建（redirectUri 含端口，注册与授权必须一致）。
+ * timeoutMs 只是测试把等待上限调短的缝（默认 5 分钟），生产调用不传。
  */
-export function createLoopbackSession(): LoopbackSession {
+export function createLoopbackSession(timeoutMs: number = TIMEOUT_MS): LoopbackSession {
   let settled = false;
   let timer: NodeJS.Timeout | undefined;
   const state = randomBytes(16).toString('hex');
@@ -193,7 +196,9 @@ export function createLoopbackSession(): LoopbackSession {
     if (error) {
       res.writeHead(400, { 'content-type': 'text/html' });
       res.end(simplePage('Authorization failed', `The authorization server returned an error: ${escapeHtml(error)}`));
-      finish(new Error(`authorization denied: ${error}`));
+      // 拒绝与超时是登录路上的常客（人没做完/点错了）：带 code 与能照着做的 hint，
+      // 不落进 E_INTERNAL 的裸堆栈（卡点 3）
+      finish(new CliError('E_LOGIN_DENIED', `authorization denied: ${error}`, EXIT.FAILED, undefined, undefined, 'run `practi login` again'));
       return;
     }
     const code = url.searchParams.get('code');
@@ -212,7 +217,20 @@ export function createLoopbackSession(): LoopbackSession {
   server.listen(0, '127.0.0.1', () => {
     const addr = server.address();
     port = typeof addr === 'object' && addr ? addr.port : 0;
-    timer = setTimeout(() => finish(new Error('authorization timed out — no browser callback received')), TIMEOUT_MS);
+    timer = setTimeout(
+      () =>
+        finish(
+          new CliError(
+            'E_LOGIN_TIMEOUT',
+            'authorization timed out — no browser callback received',
+            EXIT.FAILED,
+            undefined,
+            undefined,
+            'run `practi login` again',
+          ),
+        ),
+      timeoutMs,
+    );
   });
 
   function finish(err: Error | null, code?: string) {

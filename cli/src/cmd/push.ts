@@ -428,6 +428,11 @@ export async function runPush(opts: PushOpts): Promise<number> {
             res.status === 401 ? EXIT.NOT_LOGGED_IN : res.status === 403 ? EXIT.FORBIDDEN : EXIT.FAILED,
             undefined,
             res.status,
+            // 附件只收图片（hub 只收 png/jpeg/webp/gif，E_BLOB_TYPE）：整份脚本该在步骤的
+            // 围栏代码块里——拒到这里才说，出路必须写全（卡点 4）
+            code === 'E_BLOB_TYPE'
+              ? 'the hub accepts images only (png/jpeg/webp/gif) — paste the file\'s content into the step\'s fenced code block, remove it from `attachments`, and push again'
+              : undefined,
           );
         }
         names.push(blob.name);
@@ -576,7 +581,8 @@ export async function runPush(opts: PushOpts): Promise<number> {
       if (published !== null) {
         hint('review of the head version is queued — others see its content once it passes');
       } else if (created) {
-        hint(`invisible to others — request publication with: practi visibility ${owner}/${instName} public`);
+        // 网页地址直接给全（/u/ 不能少）：让 agent 不用自己拼——少写 /u/ 就是个 404（卡点 10）
+        hint(`invisible to others — request publication with: practi visibility ${owner}/${instName} public — page: https://practihub.com/u/${owner}/${instName}`);
       }
       // 10.2 第 6 条：镜像实例的第一次内容写入＝退出镜像（旧的 commit --file 有这句）
       if (args.action !== 'none' && view.fork?.mirror_on === true) {

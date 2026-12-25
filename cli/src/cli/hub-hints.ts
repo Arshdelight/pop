@@ -66,6 +66,12 @@ export const ORG_FORBIDDEN_HINT =
  * E_SCOPE 不进表——重登命令由 scopeHint 按凭据现有的范围生成（hubFailure 的既有口径）。
  * ⑦a 的 ORG_HINTS（E_ORG_NOT_FOUND 等落点语境的）经 membershipHint 一并取到，不重复。
  */
+/**
+ * 名字机审没过的前半句：org/collaborator/transfer 的通用 hint 与 visibility 的专项 hint
+ * 共用这半句，别处不许抄写（只在前半句之上接各自的出路）。
+ */
+export const NAME_REJECTED_REASON = 'the name did not pass content review';
+
 const MEMBERSHIP_HINTS: Record<string, string> = {
   E_ACCOUNT_NOT_FOUND:
     'no account with that name — an alias is not an account and cannot be invited; check the spelling (the account name, not a display name)',
@@ -105,8 +111,7 @@ const MEMBERSHIP_HINTS: Record<string, string> = {
     'you do not have the rights for this — owners and admins of the organization (or the instance owner) manage it; check your role with `practi org ls`',
   E_DUPLICATE:
     'that name is already taken (an organization name, or an instance name inside the organization) — pick a different one',
-  E_NAME_REJECTED:
-    'the name did not pass content review — try another one',
+  E_NAME_REJECTED: `${NAME_REJECTED_REASON} — try another one`,
   E_ORG_PROTECTED:
     'that name is reserved on the hub and cannot be used for an organization — pick a different one',
   E_ORG_NAME_SAME: 'That is already the organization\'s name — nothing to rename.',

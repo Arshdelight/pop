@@ -52,15 +52,22 @@ export function browserOpenCommand(
   return { cmd: platform === 'darwin' ? 'open' : 'xdg-open', args: [url], verbatim: false };
 }
 
-/** 打开系统默认浏览器（oauth 登录流程共用）；失败静默——URL 已打印在终端 */
+/** 打不开浏览器时的兜底（无头环境常见）：说明 + 授权网址的一行 JSON 都走 stderr（与
+ *  --no-open 同款，逐行可读）；stdout 只留最后的结果对象，不能被网址打破（卡点 8） */
+export function browserOpenFallback(url: string): void {
+  hint('could not open the browser');
+  process.stderr.write(JSON.stringify({ authorize_url: url }) + '\n');
+}
+
+/** 打开系统默认浏览器（oauth 登录流程共用）；打不开时兜底把授权网址转交 stderr */
 export function openBrowser(url: string): void {
   const { cmd, args, verbatim } = browserOpenCommand(process.platform, url);
   try {
     const child = spawn(cmd, args, { stdio: 'ignore', detached: true, windowsVerbatimArguments: verbatim });
-    child.on('error', () => console.log(`open this in your browser: ${url}`));
+    child.on('error', () => browserOpenFallback(url));
     child.unref();
   } catch {
-    console.log(`open this in your browser: ${url}`);
+    browserOpenFallback(url);
   }
 }
 
@@ -213,6 +220,12 @@ export async function runLogin(opts: LoginOpts): Promise<number> {
         }
       }
       deleteLegacyCredentials(dataDir);
+    }
+
+    // 自动生成的账号名（2026-12-14 起＝`u-` + 10 位随机）不提示的话，第一次公开的署名与
+    // 地址就是这串随机字符——人不知道它是什么，更不知道能改（卡点 6）
+    if (/^u-[0-9a-z]{10}$/i.test(username)) {
+      hint('this account name was generated automatically — rename it with `practi account rename <new-name>`; the first rename is free (the SMS code goes to your phone)');
     }
 
     printJson({

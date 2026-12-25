@@ -678,6 +678,8 @@ describe('push：新建实例', () => {
       message: 'Brew tea',
     });
     expect(out.stderr).toMatch(/practi visibility tester\/tea public/);
+    // 新建成功那行带现成的网页地址（/u/ 不能少，卡点 10）
+    expect(out.stderr).toMatch(/page: https:\/\/practihub\.com\/u\/tester\/tea/);
     const meta = readMeta(home, 'tea');
     expect(meta.source).toEqual({ kind: 'instance', owner: OWNER, name: 'tea', branch: 'main', seq: null });
     expect(meta.base).toEqual({ seq: 1, root_hash: r3 });

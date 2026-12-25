@@ -97,8 +97,15 @@ beforeAll(async () => {
           respond(res, fail.status, fail.body);
           return;
         }
-        // 转匿名成功：hub 回实例视图（带三段 ref）——CLI 从中取匿名地址
-        respond(res, 200, last?.body?.visibility === 'ANONYMOUS' ? { ok: true, ref: 'anonymous/thing/7' } : { ok: true });
+        // 成功应答带真实 hub 的 changes.visibility 形状（CLI 的等审提示按它的 to 分支）；
+        // 转匿名时 hub 另回实例视图（带三段 ref）——CLI 从中取匿名地址
+        const to = (last?.body?.visibility as string | undefined) ?? 'PUBLIC';
+        const reply: Record<string, unknown> = {
+          ok: true,
+          changes: { fields: ['visibility'], visibility: { from: 'PRIVATE', to } },
+        };
+        if (to === 'ANONYMOUS') reply.ref = 'anonymous/thing/7';
+        respond(res, 200, reply);
         return;
       }
       if (req.method === 'DELETE' && p === '/api/v1/instances/liz/thing') {
@@ -163,14 +170,14 @@ describe('appeal（审核申诉）', () => {
 });
 
 describe('visibility（实例可见性，pop#1）', () => {
-  it('public：PATCH {visibility:"PUBLIC"}，输出 hub 应答原样', async () => {
+  it('public：PATCH {visibility:"PUBLIC"}，输出 hub 应答原样（带 changes.visibility）', async () => {
     const home = await hubHome();
     const rs = await pop(home, ['visibility', 'liz/thing', 'public']);
     expect(rs.code).toBe(0);
     expect(last?.method).toBe('PATCH');
     expect(last?.path).toBe('/api/v1/instances/liz/thing');
     expect(last?.body).toMatchObject({ visibility: 'PUBLIC' });
-    expect(json(rs.stdout)).toEqual({ ok: true });
+    expect(json(rs.stdout)).toEqual({ ok: true, changes: { fields: ['visibility'], visibility: { from: 'PRIVATE', to: 'PUBLIC' } } });
   });
 
   it('private：PATCH {visibility:"PRIVATE"}', async () => {
@@ -178,7 +185,7 @@ describe('visibility（实例可见性，pop#1）', () => {
     const rs = await pop(home, ['visibility', 'liz/thing', 'private']);
     expect(rs.code).toBe(0);
     expect(last?.body).toMatchObject({ visibility: 'PRIVATE' });
-    expect(json(rs.stdout)).toEqual({ ok: true });
+    expect(json(rs.stdout)).toEqual({ ok: true, changes: { fields: ['visibility'], visibility: { from: 'PRIVATE', to: 'PRIVATE' } } });
   });
 
   it('非法模式 → 用法错 64（E_USAGE）', async () => {
@@ -196,7 +203,11 @@ describe('visibility（实例可见性，pop#1）', () => {
     expect(last?.method).toBe('PATCH');
     expect(last?.path).toBe('/api/v1/instances/liz/thing');
     expect(last?.body).toMatchObject({ visibility: 'ANONYMOUS' });
-    expect(json(rs.stdout)).toEqual({ ok: true, ref: 'anonymous/thing/7' });
+    expect(json(rs.stdout)).toEqual({
+      ok: true,
+      ref: 'anonymous/thing/7',
+      changes: { fields: ['visibility'], visibility: { from: 'PRIVATE', to: 'ANONYMOUS' } },
+    });
   });
 
   it('E_ANONYMOUS_ADDRESS_TAKEN：error.hint 是那句重试提示；E_HEAD_NOT_PUBLIC：hint 指先过审', async () => {
@@ -267,6 +278,31 @@ describe('visibility（实例可见性，pop#1）', () => {
     expect(body.hint).toContain("'acme' (an organization)");
     expect(body.hint).toContain('publish the content as private or public instead');
     expect(body.hint).toContain('turn on the anonymous publish permission');
+    nextPatchError = null;
+  });
+
+  it('public 成功：stderr 补一行等审提示（照 push --public 的口径，带 practi log 查法与 PUBLISHED 关键词）；private 不出这一行', async () => {
+    const home = await hubHome();
+    const rs = await pop(home, ['visibility', 'liz/thing', 'public']);
+    expect(rs.code).toBe(0);
+    expect(rs.stderr).toMatch(/review of the head version is queued/);
+    expect(rs.stderr).toMatch(/practi log liz\/thing/);
+    expect(rs.stderr).toMatch(/PUBLISHED/);
+    const pv = await pop(home, ['visibility', 'liz/thing', 'private']);
+    expect(pv.code).toBe(0);
+    expect(pv.stderr).not.toMatch(/review of the head version/);
+  });
+
+  it('E_NAME_REJECTED（转公开撞名字机审）：hint 指先改名再转公开', async () => {
+    const home = await hubHome();
+    nextPatchError = { status: 422, body: { code: 'E_NAME_REJECTED', message: 'Instance name did not pass moderation review' } };
+    const r = await pop(home, ['visibility', 'liz/thing', 'public']);
+    expect(r.code).toBe(1);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_NAME_REJECTED');
+    expect(body.hint).toContain('the name did not pass content review');
+    expect(body.hint).toContain('practi set liz/thing --name <new-name>');
+    expect(body.hint).toContain('make it public again');
     nextPatchError = null;
   });
 });
