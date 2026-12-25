@@ -49,7 +49,9 @@ practi 1.0（2026-12-19）起实践只住在 hub 上、本地只有工作稿—�
 | `E_DANGLING` | 1 | `{ "hash": … }` 子引用在 hub 上不存在或无权读取（`lint` 的 `errors` 里；`hint` 说“不存在与无权同口径，确信存在就先 `practi login`”） |
 | `E_HUB_ERROR` | 1 | hub 回非 2xx 但应答没有 `code`；或 2xx 但应答体不是 JSON；hub 回的文档验根不符；实例的历史链在 hub 上是断的（改写前的闭合检查） |
 | `E_HUB_UNREACHABLE` | 1 | 网络、超时、token 端点不可达 |
-| `E_HUB_UNSUPPORTED` | 1 | 旧 hub 没有这个接口（别名、节点检索要 practihub v0.2.61 起；批量更新检测要 v0.7.0 起——常量 `MIN_HUB_POP3_VERSION`，`cli/src/cli/hub-hints.ts`） |
+| `E_HUB_UNSUPPORTED` | 1 | 旧 hub 没有这个接口（别名、节点检索要 practihub v0.2.61 起；批量更新检测要 v0.7.0 起——常量 `MIN_HUB_POP3_VERSION`，`cli/src/cli/hub-hints.ts`；标记：带节点标记的 hub 起（2026-12-25 第一批），message 不写版本号） |
+| `E_MARK_SELF` | 3 | `mark`：标的节点在“我”是作者一方的实践里——不是缺范围，重登没用 |
+| `E_MARK_REASON_REQUIRED` / `E_MARK_REFS_SELF` / `E_MARK_WRITE_LIMIT` / `E_MARK_NOT_USEFUL_LIMIT` | 1 | `mark` 照 hub 原样透传：缺原因或缺引用／引用指向自己名下对外非主名的实践／当日额度用完（额度与重试时间的数字在 hub 的 message 里） |
 | `E_UPDATE_FAILED` | 1 | `practi update` 自己的各步失败（npm registry 不通、应答不对、安装器起不来、`npm install` 失败） |
 | SDK 的 code | 1 | SDK 抛的 `PracticeError`（`E_NOT_FOUND`、`E_PARSE`、`E_SCHEMA`、`E_MEDIA_REF`、`E_FLOW_FROM`、`E_HASH_FORMAT`、`E_MISSING` …）——在 `lint`／`push` 里进 `errors` 清单；其它命令里 `code` 原样、`hint` 取它的。`E_FLOW_FROM`（`from` 的哈希在文档里对不上节点）与 `E_SCHEMA` 的 @标签查无节点，`hint` 会指认产出该输入的步骤并给出 `"from": "@<步骤名>"` 的写法——上游步骤被编辑后存量哈希失效、或把输出名当标签写，都走这里 |
 | `E_WEB_ONLY` | 1 | 只开网页会话的动作（`org transfer`／`dissolve`）：**不调 hub**，本地直接报——`message`/`hint` 带组织设置页地址，`details` 是 `[{ code, message, web_url }]` |
@@ -106,10 +108,10 @@ this credential has no practice:delete — sign in again with:
 
 | 命令 | 成功时的输出 |
 |---|---|
-| `show <ref> [--rev <哈希\|vN>] [--doc] [--choose <节点哈希>:<分支哈希>…]` | 现状（读者视图；`--doc` 输出文档 JSON）。`ref` 收地址、匿名三段、完整哈希、裸名（＝我的实例）。**`--choose`**（POP 3.0.0，可重复；哈希 ≥4 位 hex 前缀）：两张派生表只沿所选分支聚合；路径上有选择未定时 `externalInputs`／`finalOutputs` 键缺省、`choicesNeeded` 数组照 SDK 输出，stderr 一行 `N choice(s) still undecided`；选择不合法 → SDK 的 `E_NO_SUCH_BRANCH`（1）；文法不对 → `E_USAGE`（64）。`--rev` 与裸哈希同给 → `E_USAGE` |
+| `show <ref> [--rev <哈希\|vN>] [--doc] [--choose <节点哈希>:<分支哈希>…]` | 现状（读者视图；`--doc` 输出文档 JSON）。`ref` 收地址、匿名三段、完整哈希、裸名（＝我的实例）。**`--choose`**（POP 3.0.0，可重复；哈希 ≥4 位 hex 前缀）：两张派生表只沿所选分支聚合；路径上有选择未定时 `externalInputs`／`finalOutputs` 键缺省、`choicesNeeded` 数组照 SDK 输出，stderr 一行 `N choice(s) still undecided`；选择不合法 → SDK 的 `E_NO_SUCH_BRANCH`（1）；文法不对 → `E_USAGE`（64）。`--rev` 与裸哈希同给 → `E_USAGE`。顶层带 hub 应答的 `marks`（`{ referencing, useful, not_useful, mine }`，`mine` 是你自己的标记或 `null`），排在 `source` 之后；旧 hub 没有这个键、或三个数不齐时整个不写（不补零）；`--doc` 不带 |
 | `log <ref> [--limit N]` | `{ practice, branch, revisions: [{ seq, root_hash, parent_hash, message, created_at, status }] }`，新的在先。`--limit N` 只输出最新的 N 条，真被截断时多带 `truncated: true` 与 `total`。`ref` 必给 |
 | `search [query…] [--limit N]` | `{ query, mode, results, public_total }`；行＝`ls me` 的行加 `mine: true`（公开行＝`ls <owner>` 的行加 `mine: false`）。不带词＝最新的公开实践（这部分不用登录）。多词空结果时多带 `term_hits: [{ term, total }]`——多词是 AND（每个词各查一次取交集），`total` 是 hub 给的该词命中总数；stderr 多一行 `hits per word` |
-| `search --node <query…> [--limit N]` | `{ query, mode: "nodes", results: [], public_total: 0, node_results, total }`——`node_results` 按服务端顺序原样透传，每行 `{ node_hash, type, name, description, review_result, ref_count, author_ref_count, origin_count, root_hash, source, created }`；`total` 是命中数（多词＝AND）。匿名请求。不带词 → `E_USAGE`。多词空结果时多带 `term_hits: [{ term, total }]`（节点面的 `total` 是 hub 封顶后的行数，上限 50），stderr 多一行 `hits per word` |
+| `search --node <query…> [--limit N]` | `{ query, mode: "nodes", results: [], public_total: 0, node_results, total }`——`node_results` 按服务端顺序原样透传，每行 `{ node_hash, type, name, description, review_result, ref_count, author_ref_count, origin_count, marks, root_hash, source, created }`（`marks` 是标记三个数，排在 `origin_count` 之后；旧 hub 的行没有这个键就不写，不补零）；`total` 是命中数（多词＝AND）。匿名请求。不带词 → `E_USAGE`。多词空结果时多带 `term_hits: [{ term, total }]`（节点面的 `total` 是 hub 封顶后的行数，上限 50），stderr 多一行 `hits per word` |
 | `source <hash>` | 现状（哪个实践最先登记这份内容；要全哈希） |
 | `outdated [<ref> \| <稿名> \| <hash>] [--choose …]` | `{ practice, action: "outdated", checked, updates: [{ leaf_hash, leaf_name, direction: "children" \| "siblings", latest_hash, latest_name, source: { ref, owner, owner_kind?, name }, interface_compatible, choices_needed? }], has_more }`——自 0.48 不变。稿名先预检算出根哈希再查；像哈希但不足 64 位 → `E_USAGE`。无更新 `updates: []`、退出 0；stderr 一行人读摘要 |
 
@@ -151,6 +153,14 @@ this credential has no practice:delete — sign in again with:
 | `notifications [-n N] [--since <日期>] [--until <日期>]` | 现状 |
 | `notifications read [--id <id>…]` | `POST /api/v1/notifications/read` 的 hub 应答原样。不给 `--id`＝全部标已读 |
 
+### 标记
+
+| 命令 | 成功时的输出 |
+|---|---|
+| `mark set <hash> --state referencing\|useful\|not_useful [--note "<text>"] [--ref <hash>:<role>[:"<text>"]]…` | `PUT /api/v1/pop/<hash>/marks/mine` 的 hub 应答原样（`{ hash, action: "created" \| "updated", mark, counts }`）。`<hash>` 是完整节点哈希（`sha256:` 前缀可省，发出去的一律补上小写 `sha256:` 前缀（hub 端点只认全形））；没给的 `note`、`refs` 不进请求体。本地预检见第五节 |
+| `mark unset <hash>` | `DELETE /api/v1/pop/<hash>/marks/mine` 的 hub 应答原样（`{ hash, action: "deleted" \| "none" }`）——没有可删的行也是 200、退出 0（撤回是幂等的） |
+| `mark list <hash> [--page <n>]` · `mark list --mine [--page <n>]` | 各自 `GET` 的 hub 应答原样（`list <hash>` 匿名可发、走 `readFetch`；`list --mine` 要登录）。`--page` 缺省不发这个参数；`<hash>` 与 `--mine` 同给、或 `--page` 不是正整数 → `E_USAGE`（64，零请求） |
+
 ### 账号、别名、实践集、组织、协作者、通用接口
 
 `account`（`rename`／`set`／`avatar`／`list`／`use`）、`login`／`logout`／`me`、`alias`、`collection`、`org`、`collaborator`、`api` 的输出自 0.48 不变，两处增减：
@@ -172,7 +182,8 @@ this credential has no practice:delete — sign in again with:
 - **读命令没登录时走匿名**（1.0.1 起）：`show`、`log`、`pull`、`source`、`outdated`、`branch <ref>`（清单）、`collection ls <owner>`／`show <owner>/<名>` 在这台配置家从没登录过时（没有身份文件、没用 `--as`）以匿名请求发——读得到公开面；匿名读不到的 hub 回 404，`code` 照 hub，`hint` 叫人先 `practi login`。裸 `<名>`（＝我自己的实例）要登录，它得先知道我是谁。盘上有身份却解析不出可用的（要 `--as`、凭据已死）不降级，照报 `E_NOT_LOGGED_IN`（2）。写命令（`push`、`branch` 建支／删支、`history`、`collection` 的写动作）不降级：没有身份在请求前就拦（零请求、退出 2）。
 - **网络**：一律走 `cli/src/net.ts`（读环境变量与 Windows 系统代理）；回环地址一律直连、不经代理——本机常驻的代理转发 plain-HTTP 时会丢掉 DELETE 的请求体。
 - **hub 地址**：practi 只连 practihub.com；`PRACTI_HUB_URL` 只给本地测试用（必须 https origin，本机回环可 http）。
-- **字节与文本离机只有两个口**：`push`（文档＋它引用到的附件字节）与 `practi api --input`。
+- **字节与文本离机只有三个口**：`push`（文档＋它引用到的附件字节）、`practi api --input` 与 `mark set`（`--note` 与 `--ref` 的描述是公开文字）。
+- **mark 的本地预检**（零请求，`E_USAGE` 64 带 `usage`）：哈希不是 64 位；`--state` 缺或不在三值；`not_useful` 缺 `--note` 或缺 `--ref`；`--note` 空白或超 200 码点；`--ref` 超 8 条、文法错、role 不在四值、描述超 200 码点（冒号后面没写＝没有描述，请求体里不带 `note`）；`list` 的 `<hash>` 与 `--mine` 同给；`--page` 不是正整数；别的子命令的选项落在本子命令上（`mark set … --mine` 之类——分发器对整组取并集解析，`runMark` 再按子命令拦）。未登录（`set`、`unset`、`list --mine`）在请求前拦（退出 2）。旧 hub（404 且应答解析不出 `code`、或 405）→ `E_HUB_UNSUPPORTED`（1，message 不写版本号）；404 带 `code`（节点查无）照 hub 的码。
 
 ## 六、测试断言的改法
 

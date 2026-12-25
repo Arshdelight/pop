@@ -75,6 +75,12 @@ let scopeReject = false;
 let hubHintReject: string | null = null;
 /** 非空时 PATCH 实例回这份应答（真 hub 带 changes；缺省 { ok: true }） */
 let patchReply: Record<string, unknown> | null;
+/** 非空时修订与按哈希读的应答带这份 marks（节点标记第一批；undefined＝旧 hub，不带键） */
+let marksReply: Row | undefined;
+/** 修订端点收到的查询串（按调用顺序）——marks=1 的透传断言用 */
+let revisionQueries: string[];
+
+type Row = Record<string, unknown>;
 
 const OWNER = 'tester';
 const NAME = 'direct-p';
@@ -113,14 +119,30 @@ beforeAll(async () => {
   tamperDoc = null;
   scopeReject = false;
   hubHintReject = null;
+  marksReply = undefined;
+  revisionQueries = [];
   server = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
+    const p = url.pathname;
+
+    // GET /api/v1/pop/<hash>（按哈希读）：真 hub 匿名可读（公开面）——放在 401 拦截之前
+    const popMatch = /^\/api\/v1\/pop\/([^/]+)$/.exec(p);
+    if (popMatch && req.method === 'GET') {
+      const ref = decodeURIComponent(popMatch[1]!);
+      const doc = docs.get(ref);
+      if (doc !== undefined) {
+        respond(res, 200, { root_hash: ref, document: doc, status: 'PRIVATE', ...(marksReply !== undefined ? { marks: marksReply } : {}) });
+      } else {
+        respond(res, 404, { code: 'E_NOT_FOUND', message: 'Document not found or not readable' });
+      }
+      return;
+    }
+
     const auth = req.headers.authorization ?? '';
     if (!auth.startsWith('Bearer mock-')) {
       respond(res, 401, { error: 'unauthorized' });
       return;
     }
-    const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
-    const p = url.pathname;
 
     if (p === '/api/auth/me') {
       respond(res, 200, { username: OWNER });
@@ -133,6 +155,7 @@ beforeAll(async () => {
         respond(res, 404, { error: 'Instance not found', code: 'E_INSTANCE_NOT_FOUND' });
         return;
       }
+      revisionQueries.push(url.search);
       const ref = decodeURIComponent(hash);
       if (tamperDoc !== null) {
         respond(res, 200, { root_hash: ref, document: tamperDoc, status: 'PRIVATE' });
@@ -140,18 +163,10 @@ beforeAll(async () => {
       }
       const doc = docs.get(ref);
       if (doc !== undefined) {
-        respond(res, 200, { root_hash: ref, document: doc, status: 'PRIVATE' });
+        respond(res, 200, { root_hash: ref, document: doc, status: 'PRIVATE', ...(marksReply !== undefined ? { marks: marksReply } : {}) });
       } else {
         respond(res, 404, { error: 'Revision not found', code: 'E_REVISION_NOT_FOUND' });
       }
-      return;
-    }
-    const popMatch = /^\/api\/v1\/pop\/([^/]+)$/.exec(p);
-    if (popMatch && req.method === 'GET') {
-      const ref = decodeURIComponent(popMatch[1]!);
-      const doc = docs.get(ref);
-      if (doc !== undefined) respond(res, 200, { root_hash: ref, document: doc, status: 'PRIVATE' });
-      else respond(res, 404, { code: 'E_NOT_FOUND', message: 'Document not found or not readable' });
       return;
     }
     const instMatch = /^\/api\/v1\/instances\/([^/]+)\/([^/]+)$/.exec(p);
@@ -383,6 +398,93 @@ describe('show 直读 hub', () => {
     expect('externalInputs' in view).toBe(true);
     expect(view.externalInputs.map((d) => d.name)).toEqual(['host A account']);
     expect(both.stderr).not.toContain('still undecided');
+  });
+});
+
+describe('show 的 marks（节点标记第一批）', () => {
+  const MARKS = {
+    referencing: 1,
+    useful: 2,
+    not_useful: 0,
+    mine: { state: 'useful', note: null, refs: [], created_at: '2026-12-25T01:00:00.000Z', state_changed_at: '2026-12-25T01:00:00.000Z' },
+  };
+
+  it('地址源：修订请求带 ?source=1&marks=1，应答的 marks 原样并入顶层、排在 source 之后；--doc 不带', async () => {
+    const home = await hubHome();
+    marksReply = MARKS;
+    revisionQueries = [];
+    try {
+      const out = await pop(home, ['show', `${OWNER}/${NAME}`]);
+      expect(out.code, `stderr=${out.stderr}`).toBe(0);
+      expect(revisionQueries).toEqual(['?source=1&marks=1']);
+      const view = json(out.stdout) as { source: unknown; marks: unknown };
+      const keys = Object.keys(view);
+      expect(keys[keys.length - 2]).toBe('source');
+      expect(keys[keys.length - 1]).toBe('marks');
+      expect(view.source).toBeNull(); // mock 没给 source → null
+      expect(view.marks).toEqual(MARKS); // 形状原样（mine 是完整的 MarkView）
+
+      const doc = await pop(home, ['show', `${OWNER}/${NAME}`, '--doc']);
+      expect(doc.code).toBe(0);
+      expect(JSON.parse(doc.stdout)).toEqual(DOC2); // 文档原样，不带 marks
+    } finally {
+      marksReply = undefined;
+    }
+  });
+
+  it('哈希源：GET /api/v1/pop/<hash> 的应答带 marks → 顶层并入（无 source 键，marks 排最后）', async () => {
+    const home = await hubHome();
+    marksReply = MARKS;
+    try {
+      const out = await pop(home, ['show', r1]);
+      expect(out.code, `stderr=${out.stderr}`).toBe(0);
+      const view = json(out.stdout) as { hash: string; marks: unknown };
+      expect(view.hash).toBe(r1);
+      expect(Object.keys(view).at(-1)).toBe('marks');
+      expect(view).not.toHaveProperty('source'); // 哈希源不带出处键
+      expect(view.marks).toEqual(MARKS);
+    } finally {
+      marksReply = undefined;
+    }
+  });
+
+  it('旧 hub 无 marks、或三个数不齐 → 整个键不写（两条源同）', async () => {
+    const home = await hubHome();
+    // undefined＝旧 hub：应答不带 marks 键
+    const oldAddress = await pop(home, ['show', `${OWNER}/${NAME}`]);
+    expect(oldAddress.code).toBe(0);
+    expect(json(oldAddress.stdout)).not.toHaveProperty('marks');
+    const oldHash = await pop(home, ['show', r1]);
+    expect(oldHash.code).toBe(0);
+    expect(json(oldHash.stdout)).not.toHaveProperty('marks');
+
+    // 三个数不齐（缺 not_useful）→ 也不写
+    marksReply = { referencing: 1, useful: 2 };
+    try {
+      const badAddress = await pop(home, ['show', `${OWNER}/${NAME}`]);
+      expect(badAddress.code).toBe(0);
+      expect(json(badAddress.stdout)).not.toHaveProperty('marks');
+      const badHash = await pop(home, ['show', r1]);
+      expect(badHash.code).toBe(0);
+      expect(json(badHash.stdout)).not.toHaveProperty('marks');
+    } finally {
+      marksReply = undefined;
+    }
+  });
+
+  it('匿名读 show <hash>：marks.mine 照 hub 给的 null', async () => {
+    const dir = tempDataDir();
+    await init(dir);
+    useHubUrl(baseUrl); // 从没登录过的配置家 → readFetch 以匿名发
+    marksReply = { referencing: 0, useful: 0, not_useful: 0, mine: null };
+    try {
+      const out = await pop(dir, ['show', r1]);
+      expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+      const view = json(out.stdout) as { marks: { referencing: number; mine: unknown } };
+      expect(view.marks).toEqual({ referencing: 0, useful: 0, not_useful: 0, mine: null });
+    } finally {
+      marksReply = undefined;
+    }
   });
 });
 
