@@ -146,6 +146,7 @@ export function nodeToMarkdown(node: PNode): string {
     fm.op = node.op;
     fm.children = node.children;
     if (node.loop !== undefined) fm.loop = node.loop;
+    if (node.wip !== undefined) fm.wip = node.wip;
   }
   return matter.stringify(`\n${node.content}`, fm);
 }

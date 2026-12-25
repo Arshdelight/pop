@@ -82,6 +82,7 @@ function exportNode(
   } else {
     doc.op = node.op;
     if (node.loop !== undefined) doc.loop = node.loop;
+    if (node.wip !== undefined) doc.wip = node.wip;
     doc.children = node.children.map((ref) => {
       const child = nodes.get(ref.hash);
       // 读取宽容：引用的节点缺失时按 pin 原样导出（{ hash } 是文档合法形态）——

@@ -86,6 +86,10 @@ export interface PracticeNode {
   /** Containment pins: each child addressed by its own node hash (the pin is the address — content addressing) */
   children: ChildRef[];
   loop?: LoopConfig;
+  /** 未完成（可选，POP 3.1.0）：作者自己声明这篇实践还没写完。只允许字面量 `true`——没有 `false`，
+   *  缺省即完成；参与哈希（写完即新版本）。只在文档根节点合法（§2.3）——存储形态里每个节点
+   *  文件都是根，practice 可带；action 上是 E_SCHEMA */
+  wip?: true;
 }
 
 export type PNode = ActionNode | PracticeNode;
@@ -356,7 +360,7 @@ function parseMetadata(v: unknown, fmText?: string): Record<string, unknown> | u
 
 const NODE_FIELDS = [
   'type', 'name', 'description', 'notice', 'license', 'metadata', 'origin',
-  'attachments', 'inputs', 'outputs', 'op', 'children', 'loop',
+  'attachments', 'inputs', 'outputs', 'op', 'children', 'loop', 'wip',
 ] as const;
 
 /**
@@ -379,6 +383,19 @@ export function parseOriginField(v: unknown, where: string, fmText?: string): st
 }
 
 /**
+ * `wip`（POP 3.1.0，§2.3）：只允许字面量 `true`——没有 `false`，缺省即「就所写内容而言已完成」；
+ * 其余任何值都是 E_SCHEMA（§6），工具不可能把它写掉还分叉哈希。位置校验在调用方：
+ * 文档形态只有根 practice 可带（§2.3）；存储形态每个节点文件都是根，practice 可带、action 拒收。
+ */
+export function parseWipField(v: unknown, where: string, fmText?: string): true | undefined {
+  if (v === undefined) return undefined;
+  if (v !== true) {
+    throw schemaErr(`${where}: wip must be the literal true when present (got ${JSON.stringify(v)}) — there is no false: absent means the practice is complete as written (§2.3)`, fmText, 'wip');
+  }
+  return true;
+}
+
+/**
  * Parse a stored node from frontmatter data + markdown body. The stored form
  * pins children by hash (§2.3); a node file's name is its content hash
  * (reconciled by the store on load). `name` is required — it is the only
@@ -397,6 +414,7 @@ export function parseNodeFromMatter(data: Record<string, unknown>, content: stri
     if (data.children !== undefined) throw schemaErr('action must not carry children', fmText, 'children');
     if (data.op !== undefined) throw schemaErr('action must not carry op', fmText, 'op');
     if (data.loop !== undefined) throw schemaErr('action must not carry loop', fmText, 'loop');
+    if (data.wip !== undefined) throw schemaErr('action must not carry wip (work in progress describes a whole practice, §2.3)', fmText, 'wip');
     const inputs = parseFlowList(data.inputs, 'inputs', fmText);
     const outputs = parseFlowList(data.outputs, 'outputs', fmText);
     const node: ActionNode = {
@@ -447,6 +465,8 @@ export function parseNodeFromMatter(data: Record<string, unknown>, content: stri
     if (license !== undefined) node.license = license;
     if (metadata !== undefined && Object.keys(metadata).length > 0) node.metadata = metadata;
     if (origin !== undefined) node.origin = origin;
+    const wip = parseWipField(data.wip, 'wip', fmText);
+    if (wip !== undefined) node.wip = wip;
     return node;
   }
 

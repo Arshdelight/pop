@@ -52,6 +52,11 @@ const H11 = computeNodeHash(A11);
 const H11swapped = computeNodeHash({ ...A1, origin: [H1, H2] });
 const H11empty = computeNodeHash({ ...A1, origin: [] });
 
+// POP 3.1.0: A12 — wip on the document root: participates in the hash; the same
+// tree without the flag hashes exactly as A3 (absent ≡ finished)
+const A12 = { ...A3, wip: true } as const;
+const H12 = computeNodeHash(A12);
+
 console.log('A1 (minimal action)      =', H1);
 console.log('A2 (full action, from=H1)=', H2);
 console.log('A3 (practice, pins)      =', H3);
@@ -70,3 +75,5 @@ console.log('A11 (origin is a set)    =', H11);
 console.log('A11 [A2,A1] ≡ [A1,A2]?   =', H11swapped, H11 === H11swapped ? '✓ equal' : '✗ MISMATCH');
 console.log('A11 canonical order      =', JSON.stringify(canonicalOrigin([H2, H1, H1])));
 console.log('A11 empty origin ≡ A1?   =', H11empty, H11empty === H1 ? '✓ equal' : '✗ MISMATCH');
+console.log('A12 (wip, 3.1.0)         =', H12);
+console.log('A12 vs A3                =', H12 !== H3 ? '✓ differs (wip participates)' : '✗ MISMATCH');

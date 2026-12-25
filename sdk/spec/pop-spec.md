@@ -1,6 +1,6 @@
 # POP — Protocol of Practice
 
-> This document normatively defines POP, **version 3.0.0**. Versioning, tooling and history: see the [README](README.md). The SDK ships this file (`readSpec()`) so consumers render the exact spec they implement — no network fetch.
+> This document normatively defines POP, **version 3.1.0**. Versioning, tooling and history: see the [README](README.md). The SDK ships this file (`readSpec()`) so consumers render the exact spec they implement — no network fetch.
 
 ## 1. Writing POP
 
@@ -90,6 +90,7 @@ Attachment = { name: string; hash: string; mime?: string; size?: integer ≥0; u
 | `op` | `Op` | yes (defaults to `"seq"` in document form) | Composition operator |
 | `children` | `ChildRef[]` | yes, ≥1 | Containment pins |
 | `loop` | `LoopConfig` | no | Only with op=loop |
+| `wip` | `true` | no | **Work in progress** (3.1.0) — the author's own statement that the practice is **not finished**. Only the literal `true` is legal; there is no `false`: absent means the practice is complete as written, and any other value is `E_SCHEMA` (§6), so a tool can never fork a hash by writing it off. Participates in the hash — finishing the practice is a new version. Legal only on the **root** of a document (else `E_SCHEMA`): it describes the whole practice, and the steps written so far are real steps that were done |
 
 ```ts
 ChildRef = { hash: string }   // the referenced POP's root hash — legal as a children entry in
@@ -151,6 +152,7 @@ payload:
       children: [ childHash, … ]    // ★ Merkle: each child contributes its OWN node hash —
                                      //   inline and ChildRef forms are interchangeable (§1 rule 3)
       loop?                          — if present (only with op=loop)
+      wip?                          — if true (3.1.0): participates, so finishing is a new version
   }
 ```
 
@@ -233,7 +235,7 @@ Then pour along the wall.
 
 | Code | Trigger |
 |---|---|
-| `E_SCHEMA` | Type/constraint violation (a `notice` that is not a string; derived fields on a practice; op/children/loop on an action; malformed license/metadata; invalid attachment hash/size; duplicate attachment names in a node; a ChildRef carrying any field beyond `hash`; a from-label naming no inline node of the document, several distinct nodes, or closing a dataflow loop, §1 rule 4; an **unknown field anywhere** — §8: unrecognized fields are rejected, never dropped; v1 history fields `revisions` / `refines` are unknown since 2.0.0 — strip them before importing, e.g. with `practi fix`) |
+| `E_SCHEMA` | Type/constraint violation (a `notice` that is not a string; derived fields on a practice; op/children/loop on an action; malformed license/metadata; invalid attachment hash/size; duplicate attachment names in a node; a ChildRef carrying any field beyond `hash`; a from-label naming no inline node of the document, several distinct nodes, or closing a dataflow loop, §1 rule 4; `wip` on an action or on a non-root practice, or with any value other than `true` (3.1.0); an **unknown field anywhere** — §8: unrecognized fields are rejected, never dropped; v1 history fields `revisions` / `refines` are unknown since 2.0.0 — strip them before importing, e.g. with `practi fix`) |
 | `E_DANGLING` | a children pin or ChildRef names a hash absent from the node library / not stored on the hub (§9) |
 | `E_FLOW_FROM` | inputs.from carries a hash that names no node in scope (the only flow field validated for dangling) |
 | `E_OP` / `E_LOOP` | `E_OP`: an op value outside {seq, par, choice, loop, set}. `E_LOOP`: a loop config that is malformed, or carried on a non-loop op |
@@ -325,6 +327,7 @@ Content addressing fixes *what* a document is; a hub additionally decides *who o
 - **Lineage indexing.** Beyond the instance-level `refines` edge above, nodes may declare **origin** (§1 rule 5) — the content-level lineage. A hosted hub that wants to serve lineage queries should index each declared edge `(child_hash, parent_hash)` and resolve origin-carrying nodes by **both** the node hash and its stripped hash (§3.2), so lookups match derivatives and originals alike. Whether an origin declaration is *genuine* is a trust-layer question, outside the protocol: a hub may verify declarations against its own public records, but it must publish its verification criteria, and the criteria live in hub policy so they can evolve without touching this spec. Declared edges and inferred edges are different things: if a hub derives lineage edges of its own (e.g. a one-off offline migration over legacy content), it must label them as **inferred** and never present them as the author's declaration — a node without `origin` is original (§1 rule 5), and a hub must not silently overwrite that statement. Lineage traversal may be depth-capped (implementation policy).
 - **Update discovery (2026-12-19).** A hub that serves update discovery — a client asking "which of the nodes I reuse have newer versions upstream" — matches candidates through the lineage index: a different node declaring the same origin is presented as "another version of the same source". Two such versions can nonetheless be the same step in disguise: rewriting one step re-points the wiring of its neighbours (`inputs[].from`, §1 rule 4), and a re-declared provenance changes `origin` — so a candidate can differ from the current node by its hash while the step itself is unchanged. A discovery row should therefore carry the node's **content hash** (informative): the hash recomputed after dropping `origin` **and** the wiring pointers (`inputs[].from`) — the §3.2 stripped-hash rule with the wiring pointers excluded as well — and a client treats a row whose `content_hash` equals the leaf's own as **not an update**: same step, differing only in wiring or provenance bookkeeping. Rewiring is not a rewrite — tools write no `origin` for it (§1 rule 5), so one declared origin legitimately spans two node hashes, and only the content hash tells them apart as "the same step".
 - **Retention.** Content addressing makes sharing free: nodes are stored once and reachable from many chains. Retention follows chain reachability — content survives while some instance's chain (or a stored document) reaches it; deleting an instance reclaims what only it referenced, and content shared with other instances survives. The cascade order is hub policy; validation (§4.1) is never a retention mechanism — a `E_DANGLING` answer means the target is genuinely absent, not that policy may reclaim it.
+- **Work in progress** (3.1.0). A document whose root carries `wip` (§2.3) is unfinished by its author's own statement. It is a real document: a hub stores, addresses and serves it like any other, and its visibility is the same hub policy as every other document's. What the flag carries is a recommendation for **discovery**: a hub should keep a work-in-progress document out of the surfaces where readers look for a practice to follow — search, feeds, recommendations — while still serving it to anyone who arrives with its address or its instance page; and it should refuse trust-layer records that presuppose a finished practice (an outcome of following it). Finishing is the author's push of a version without the flag; nothing else moves
 - **Visibility.** Publication status is a hub application-layer policy, not part of the protocol: hubs decide what non-public means and who may read it.
 - **Blob retention.** Blob bytes are not transported (§9); they live client-side or at external urls. A hub that chooses to host blobs may let them outlive the documents that reference them; garbage collection is hub policy (§5) — such a hub should not delete a blob while any live document carries a pointer to it.
 - **The trust layer.** Author identity beyond the instance's owner, cryptographic signatures, execution proofs and timestamps are trust-layer records: they live beside the repository layer, never inside documents and never in the hash — a signed document would change identity with every signature. (Mainstream counterparts: W3C PROV, sigstore/in-toto.) A companion specification may define them; this protocol only fixes the boundary: documents stay pure content (§1 rule 5)
@@ -444,6 +447,21 @@ stripped hash = sha256:98aa91257e5c06626d58f7ae6b5d50dfa3ab3319e92ae516cc1f833b4
 ```
 hash = sha256:f9444c3fa59df8e945a3e64f2843475d3a492e218dab12412c79c5604390877f
        — identical for origin: [A1, A2] and origin: [A2, A1]
+```
+
+**A12 `wip`** (3.1.0): A3 as a document root carrying the flag — the field participates in the hash, so finishing (pushing a version without the flag) is a new identity. Only the literal `true` is legal; `wip` on an action or on a non-root practice, or with any other value, is `E_SCHEMA` (§6).
+
+```json
+{ "type": "practice", "name": "Make tea", "content": "", "op": "seq", "wip": true,
+  "children": [ { "hash": "sha256:f461f429ee82f6a3298aaac20adbfbec1c4d7c3aaf181dc24e653eaab75c3377" },
+                { "hash": "sha256:7846bcba677a1585219647dfe6ba137cdaa9b4335a7b25c6991580e19ffe233f" } ] }
+```
+
+```
+hash = sha256:968f74b3b65c2658831a10af31cf265022ceffc2dce97294c9b0cb6c9ac0a5af
+       — the same tree without `wip` hashes exactly as A3; documents that never
+         carry the field hash as they did before 3.1.0, and one that carries it
+         is rejected by implementations of 3.0.0 and earlier (`E_SCHEMA`, §8)
 ```
 
 The same node with `"origin": []` hashes exactly as A1 (empty ≡ absent, §1 rule 2). A document that never carries `origin` hashes as it did before 3.0.0; one that carries it is rejected by implementations of 2.2.0 and earlier (`E_SCHEMA`, §8) until they are updated.

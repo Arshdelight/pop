@@ -2,7 +2,7 @@ import { PracticeError } from './errors.js';
 import { computeNodeHash } from './hash.js';
 import {
   MAX_NODE_DEPTH, OPS, extractMediaRefs, isHashFormat, isRecord, jsonValueViolation, parseAttachmentItem,
-  parseOriginField, presentString, rejectUnknownKeys,
+  parseOriginField, parseWipField, presentString, rejectUnknownKeys,
   type ActionNode, type Attachment, type FlowItem, type LoopConfig, type Op,
   type PNode, type PracticeNode,
 } from './model.js';
@@ -12,7 +12,7 @@ import { saveNode } from './store.js';
 /** Document-form node fields (§1/§2). Anything else is rejected, not dropped (§8). */
 const NODE_FIELDS = [
   'name', 'type', 'description', 'notice', 'license', 'metadata', 'origin', 'content',
-  'attachments', 'inputs', 'outputs', 'children', 'op', 'loop',
+  'attachments', 'inputs', 'outputs', 'children', 'op', 'loop', 'wip',
 ] as const;
 
 /** A planned (parsed, not yet built) node — the transient form of document import */
@@ -29,6 +29,8 @@ export interface Planned {
   isPractice: boolean;
   op: Op;
   loop?: LoopConfig;
+  /** `wip`（POP 3.1.0，§2.3）：只落在文档根 practice 上——plan 已做位置与值校验 */
+  wip?: true;
   children: ChildEntry[];
   attachments: Attachment[];
   inputs: FlowItem[];
@@ -139,6 +141,7 @@ export function plan(ctx: PlanCtx, raw: unknown, nodePath: string, depth = 0): P
     }
     if (raw.op !== undefined) failDoc(`${nodePath}.op`, 'action must not carry op (no children means action)');
     if (raw.loop !== undefined) failDoc(`${nodePath}.loop`, 'action must not carry loop');
+    if (raw.wip !== undefined) failDoc(`${nodePath}.wip`, 'action must not carry wip (work in progress describes a whole practice, §2.3)');
     return {
       path: nodePath,
       name,
@@ -194,6 +197,14 @@ export function plan(ctx: PlanCtx, raw: unknown, nodePath: string, depth = 0): P
       throw new PracticeError('E_LOOP', `${nodePath}.loop.count: a count loop requires an integer ≥1`);
     }
   }
+  // wip（POP 3.1.0，§2.3）只在根 practice 合法——它描述整篇实践；先查位置再查值
+  let wip: true | undefined;
+  if (raw.wip !== undefined) {
+    if (nodePath !== '$') {
+      failDoc(`${nodePath}.wip`, 'wip is legal only on the root of a document (it describes the whole practice, §2.3)');
+    }
+    wip = parseWipField(raw.wip, `${nodePath}.wip`);
+  }
   return {
     path: nodePath,
     name,
@@ -206,6 +217,7 @@ export function plan(ctx: PlanCtx, raw: unknown, nodePath: string, depth = 0): P
     isPractice: true,
     op: op as Op,
     loop,
+    wip,
     children: raw.children.map((c: unknown, i: number) => {
       const childPath = `${nodePath}.children[${i}]`;
       if (typeof c === 'string') {
@@ -305,6 +317,7 @@ export function buildPlannedNode(p: Planned): { node: PNode; hash: string } {
     if (p.metadata !== undefined && Object.keys(p.metadata).length > 0) practice.metadata = p.metadata;
     if (p.origin !== undefined) practice.origin = p.origin; // POP 3.0.0：已规范化（parseOriginField）
     if (p.loop !== undefined) practice.loop = p.loop;
+    if (p.wip !== undefined) practice.wip = p.wip; // POP 3.1.0：已在 plan 校验（根 practice 且字面量 true）
     node = practice;
   }
   const result = { node, hash: computeNodeHash(node) };
