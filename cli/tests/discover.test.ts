@@ -84,7 +84,8 @@ function pub(owner: string, name: string, title: string, extra: Row = {}): Row {
 }
 
 /** hub 节点检索的一行（NodeRow）：node_hash 按序号生成 64 位 hex（序号 <16 时是单个 hex 字符
- *  重复 64 次），其余键照 hub 应答的缺省形 */
+ *  重复 64 次），其余键照 hub 应答的缺省形。marks＝标记三个数（契约第 4 节，新 hub 恒在；
+ *  旧 hub 用例用 marks: undefined 覆盖——JSON 序列化丢掉 undefined 键） */
 function node(name: string, extra: Row = {}): Row {
   nodeSeq += 1;
   return {
@@ -96,6 +97,7 @@ function node(name: string, extra: Row = {}): Row {
     ref_count: 1,
     author_ref_count: 1,
     origin_count: 0,
+    marks: { referencing: 1, useful: 0, not_useful: 1 },
     created_at: '2026-12-12T10:00:00.000Z',
     root_hash: 'sha256:' + 'f'.repeat(64),
     source: { owner: 'alice', name: 'build-pc', ref: 'alice/build-pc', published_at: '2026-12-12T09:00:00.000Z' },
@@ -696,7 +698,8 @@ describe('practi search --node：节点检索', () => {
     expect(parsed.public_total).toBe(0);
     const rows = parsed.node_results as Record<string, unknown>[];
     expect(rows.map((x) => x.name)).toEqual(['安装 CPU', '清洁 CPU 风扇']); // 顺序照 mock 返回，客户端不重排
-    expect(Object.keys(rows[0]!)).toEqual(['node_hash', 'type', 'name', 'description', 'review_result', 'ref_count', 'author_ref_count', 'origin_count', 'root_hash', 'source', 'created']);
+    // 键序照 docs/output-contract.md 第四节：marks 排在 origin_count 之后
+    expect(Object.keys(rows[0]!)).toEqual(['node_hash', 'type', 'name', 'description', 'review_result', 'ref_count', 'author_ref_count', 'origin_count', 'marks', 'root_hash', 'source', 'created']);
     expect(Object.keys(rows[0]!.source as Record<string, unknown>)).toEqual(['owner', 'name', 'ref', 'published_at']);
     expect(rows[0]).toMatchObject({
       node_hash: `sha256:${'1'.repeat(64)}`,
@@ -706,12 +709,24 @@ describe('practi search --node：节点检索', () => {
       ref_count: 1,
       author_ref_count: 1,
       origin_count: 0,
+      marks: { referencing: 1, useful: 0, not_useful: 1 }, // 三个数原样带出（没有 mine）
       root_hash: `sha256:${'f'.repeat(64)}`,
       source: { owner: 'alice', name: 'build-pc', ref: 'alice/build-pc', published_at: '2026-12-12T09:00:00.000Z' },
       created: '2026-12-12T10:00:00.000Z',
     });
     expect(r.stderr).toContain('2 matched (steps on the hub)');
     expect(r.stderr).toContain('`practi api GET /api/v1/pop/<node_hash>`');
+  });
+
+  it('旧版 hub 的行没有 marks → 行里无此键（不补零），其余键照旧', async () => {
+    const home = await hubHome(true);
+    nodeRows = [node('CPU old hub', { marks: undefined })]; // undefined 键 JSON 序列化后不存在
+    const r = await pop(home, ['search', '--node', 'cpu']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    const rows = (json(r.stdout) as { node_results: Record<string, unknown>[] }).node_results;
+    expect(rows[0]).not.toHaveProperty('marks');
+    expect(Object.keys(rows[0]!)).toEqual(['node_hash', 'type', 'name', 'description', 'review_result', 'ref_count', 'author_ref_count', 'origin_count', 'root_hash', 'source', 'created']);
+    nodeSeq = 0; // node() 工厂按序号编 hash——归零，别污染后续用例的既定序号
   });
 
   it('多词 = AND：拆词各查一次再按 nodeHash 取交集，顺序按首词的返回序', async () => {

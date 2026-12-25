@@ -17,6 +17,7 @@ import {
   fetchDirectRevision,
   fetchMyUsername,
   grantedScopes,
+  marksSummary,
   normalizeHashRef,
   readFailure,
   readFetch,
@@ -196,8 +197,8 @@ async function showAddress(
     return 0;
   }
   const choices = parseChooseArgs(opts.choose, (ref) => resolveInMap(doc.nodeHashes, ref));
-  // 出处（hub 的 source 登记）原样并入视图对象；没有就 null
-  return printNodeView(hash, doc.nodeHashes, { source: fetched.source, choices });
+  // 出处（hub 的 source 登记）与标记汇总原样并入视图对象；没有就 null
+  return printNodeView(hash, doc.nodeHashes, { source: fetched.source, marks: fetched.marks, choices });
 }
 
 /** 哈希源：GET /api/v1/pop/<哈希>（readFetch：没登录读公开节点；验根对照应答的 root_hash，缺省才对照请求值） */
@@ -221,22 +222,28 @@ async function showHash(dataDir: string, hash: string, opts: ShowOpts): Promise<
     return 0;
   }
   const choices = parseChooseArgs(opts.choose, (ref) => resolveInMap(doc.nodeHashes, ref));
-  return printNodeView(expected, doc.nodeHashes, { choices });
+  return printNodeView(expected, doc.nodeHashes, { choices, marks: marksSummary(body.marks) });
 }
 
 /** 本地与远程共用的机器视图出口：aggregateView 的 full StandardView，stdout 只此一个
- *  JSON 值。extra 只由实例地址源给（出处 source）；choices 是 --choose 的选择（POP 3.0.0 §7：
- *  两张表相对选择推导，没选完时两表缺省、choicesNeeded 列出待选，stderr 一行提醒）。 */
+ *  JSON 值。extra 只由实例地址源给（出处 source）；marks 是标记汇总（契约第 4 节，两条源
+ *  都带 `marks=1` 读——旧 hub 没有这个键、或三个数不齐时为 null，整个不写），排在 source
+ *  之后；choices 是 --choose 的选择（POP 3.0.0 §7：两张表相对选择推导，没选完时两表缺省、
+ *  choicesNeeded 列出待选，stderr 一行提醒）。 */
 function printNodeView(
   hash: string,
   nodes: Map<string, PNode>,
-  extra?: { source?: unknown; choices?: ChoiceSelection[] },
+  extra?: { source?: unknown; marks?: unknown; choices?: ChoiceSelection[] },
 ): number {
   // full：机器视图带每步正文，AI 一次读全免逐哈希往返
   const view = aggregateView(hash, nodes, { full: true, ...(extra?.choices !== undefined ? { choices: extra.choices } : {}) });
   if (view.choicesNeeded !== undefined) {
     hint(`${view.choicesNeeded.length} choice(s) still undecided — rerun with --choose <node-hash>:<branch-hash> (repeatable; see choicesNeeded)`);
   }
-  printJson({ ...view, ...(extra?.source !== undefined ? { source: extra.source } : {}) });
+  printJson({
+    ...view,
+    ...(extra?.source !== undefined ? { source: extra.source } : {}),
+    ...(extra?.marks !== undefined && extra.marks !== null ? { marks: extra.marks } : {}),
+  });
   return 0;
 }

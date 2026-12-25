@@ -664,6 +664,9 @@ export interface RemoteNode {
   rootHash: string | null;
   /** 出处实践；hub 没给 = null */
   source: { owner: string; name: string; ref: string; publishedAt: string | null } | null;
+  /** 三个标记数（referencing/useful/not_useful，契约第 4 节；永不相加、不进排序）。
+   *  旧版 hub 不给这个键 = undefined（行里不写，不补零） */
+  marks?: { referencing: number; useful: number; not_useful: number };
 }
 
 /** 节点检索行的映射：node_hash 或 name 不是非空字符串的行丢弃；source 不是对象或缺 owner/name
@@ -676,6 +679,7 @@ function toNode(row: Record<string, unknown>): RemoteNode | null {
   const rawSource = typeof row.source === 'object' && row.source !== null ? (row.source as Record<string, unknown>) : null;
   const srcOwner = rawSource !== null ? text(rawSource.owner) : null;
   const srcName = rawSource !== null ? text(rawSource.name) : null;
+  const rawMarks = typeof row.marks === 'object' && row.marks !== null ? (row.marks as Record<string, unknown>) : null;
   return {
     nodeHash,
     type: text(row.type),
@@ -696,6 +700,13 @@ function toNode(row: Record<string, unknown>): RemoteNode | null {
             publishedAt: text(rawSource.published_at),
           }
         : null,
+    // 标记三个数：hub 行里有且三个都是数字才写（旧版 hub 没有这个键、形状不对就不写）
+    ...(rawMarks !== null &&
+    typeof rawMarks.referencing === 'number' &&
+    typeof rawMarks.useful === 'number' &&
+    typeof rawMarks.not_useful === 'number'
+      ? { marks: { referencing: rawMarks.referencing, useful: rawMarks.useful, not_useful: rawMarks.not_useful } }
+      : {}),
   };
 }
 
@@ -771,6 +782,17 @@ function sourceRow(v: unknown): PopSourceRow | null {
   const name = text(raw.name);
   return ref !== null && owner !== null && name !== null
     ? { ref, owner, name, published_at: text(raw.published_at) }
+    : null;
+}
+
+/** marks 汇总（契约第 2 节：{ referencing, useful, not_useful, mine }）的读法：三个数齐全的
+ *  对象才认——缺任何一个数（旧 hub 没有这个键、或形状不对）返回 null，调用处整个不写；
+ *  mine 照 hub 原样（自己的标记或 null，匿名读恒 null）。 */
+export function marksSummary(v: unknown): Record<string, unknown> | null {
+  if (typeof v !== 'object' || v === null) return null;
+  const raw = v as Record<string, unknown>;
+  return typeof raw.referencing === 'number' && typeof raw.useful === 'number' && typeof raw.not_useful === 'number'
+    ? raw
     : null;
 }
 
@@ -1056,9 +1078,10 @@ export async function fetchDirectInstance(
 }
 
 /** GET 单修订（show 直读）：返回展开过的完整文档。哈希验算在调用方（show 要先
- *  parseDocument 再对根，两步并一步就不重复解析了）。withSource 路径带 `?source=1`、
- *  应答多带出处登记 `source`（hub 侧多几次数组库查询——只有 show 用，clone/pull 不带）；
- *  旧版 hub 不认这个查询串也不给这个键，按 null。 */
+ *  parseDocument 再对根，两步并一步就不重复解析了）。withSource 路径带 `?source=1&marks=1`、
+ *  其余带 `?marks=1`（节点标记第一批：一律要标记汇总——旧版 hub 不认这个参数也不报错，
+ *  只是应答没有这个键）；应答多带出处登记 `source`（hub 侧多几次数组库查询——只有 show
+ *  用，clone/pull 不带）与标记汇总 `marks`（marksSummary 的读法，旧 hub / 形状不对 = null）。 */
 export async function fetchDirectRevision(
   dataDir: string,
   remote: string,
@@ -1067,11 +1090,12 @@ export async function fetchDirectRevision(
   seq: number | undefined,
   hash: string,
   opts?: { withSource?: boolean }
-): Promise<{ root_hash: string; document: unknown; status: string; source: PopSourceRow | null }> {
+): Promise<{ root_hash: string; document: unknown; status: string; source: PopSourceRow | null; marks: Record<string, unknown> | null }> {
+  const query = opts?.withSource === true ? '?source=1&marks=1' : '?marks=1';
   const res = await readFetch(
     dataDir,
     remote,
-    `/api/v1/instances/${hubRefPath(owner, name, seq)}/revisions/${encodeURIComponent(hash)}${opts?.withSource === true ? '?source=1' : ''}`
+    `/api/v1/instances/${hubRefPath(owner, name, seq)}/revisions/${encodeURIComponent(hash)}${query}`
   );
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) throw readFailure(res, body, grantedScopes(dataDir));
@@ -1083,6 +1107,7 @@ export async function fetchDirectRevision(
     document: body.document,
     status: text(body.status) ?? 'PRIVATE',
     source: sourceRow(body.source),
+    marks: marksSummary(body.marks),
   };
 }
 

@@ -281,6 +281,10 @@ export const coreCommands: CommandSpec[] = [
       '*what you need / what you get* lists are computed along the selected',
       'branches; while any choice on the path is undecided the two lists are',
       'absent and choicesNeeded names what is missing (hash prefixes ≥4 hex OK)',
+      '',
+      'the top-level `marks` gives three counts side by side (referencing,',
+      'useful, not_useful) and `mine` — your own mark or null; --doc does not',
+      'carry it',
     ],
     options: {
       json: { type: 'boolean' as const },
@@ -334,6 +338,7 @@ export const coreCommands: CommandSpec[] = [
       '--node searches the hub for steps (nodes) that are publicly readable, each',
       'with its hash, review state, how many independent pushers include it verbatim,',
       'how many declared origins it carries and the practice it comes from;',
+      'each --node row also carries the same three mark counts under `marks`',
       'a multi-word query is ANDed word by word; when nothing matches all',
       "of them, term_hits gives each word's own hit count",
       'a query is required',

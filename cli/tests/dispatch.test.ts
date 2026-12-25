@@ -117,6 +117,18 @@ describe('practi dispatch: 命令表、帮助、用法错', () => {
     }
   });
 
+  it('总表含 practi mark 组（节点标记第一批；--mine 形态在 practi mark list --help 的 usage 行里）；mark 与三个子命令的 --help 已由上面三个循环覆盖', async () => {
+    const r = await pop(tempDataDir(), ['--help']);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain('practi mark set <hash>');
+    expect(r.stdout).toContain('practi mark unset <hash>');
+    expect(r.stdout).toContain('practi mark list <hash> [--page <n>]');
+    // 帮助的总表与父命令都只印每条 usage[0]；list 的第二种形态看子命令自己的 --help
+    const listHelp = await pop(tempDataDir(), ['mark', 'list', '--help']);
+    expect(listHelp.code).toBe(0);
+    expect(listHelp.stdout).toContain('practi mark list --mine [--page <n>]');
+  });
+
   it('sub-account 退役存根：不带或带任意旧子命令 → E_RETIRED、退出 64、hint 指向 practi alias', async () => {
     for (const args of [['sub-account'], ['sub-account', 'list'], ['sub-account', 'create', 'x'], ['sub-account', 'delete', 'x', '--code', '123456']]) {
       const r = await pop(tempDataDir(), args);
