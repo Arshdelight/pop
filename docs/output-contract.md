@@ -157,7 +157,7 @@ this credential has no practice:delete — sign in again with:
 
 | 命令 | 成功时的输出 |
 |---|---|
-| `mark set <hash> --state referencing\|useful\|not_useful [--note "<text>"] [--ref <hash>:<role>[:"<text>"]]…` | `PUT /api/v1/pop/<hash>/marks/mine` 的 hub 应答原样（`{ hash, action: "created" \| "updated", mark, counts }`）。`<hash>` 是完整节点哈希（`sha256:` 前缀可省，发出去的是不带前缀的 64 位）；没给的 `note`、`refs` 不进请求体。本地预检见第五节 |
+| `mark set <hash> --state referencing\|useful\|not_useful [--note "<text>"] [--ref <hash>:<role>[:"<text>"]]…` | `PUT /api/v1/pop/<hash>/marks/mine` 的 hub 应答原样（`{ hash, action: "created" \| "updated", mark, counts }`）。`<hash>` 是完整节点哈希（`sha256:` 前缀可省，发出去的一律补上小写 `sha256:` 前缀（hub 端点只认全形））；没给的 `note`、`refs` 不进请求体。本地预检见第五节 |
 | `mark unset <hash>` | `DELETE /api/v1/pop/<hash>/marks/mine` 的 hub 应答原样（`{ hash, action: "deleted" \| "none" }`）——没有可删的行也是 200、退出 0（撤回是幂等的） |
 | `mark list <hash> [--page <n>]` · `mark list --mine [--page <n>]` | 各自 `GET` 的 hub 应答原样（`list <hash>` 匿名可发、走 `readFetch`；`list --mine` 要登录）。`--page` 缺省不发这个参数；`<hash>` 与 `--mine` 同给、或 `--page` 不是正整数 → `E_USAGE`（64，零请求） |
 

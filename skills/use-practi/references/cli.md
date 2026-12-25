@@ -137,7 +137,6 @@ practi mark list --mine           # your own marks, across nodes
 
 - `<hash>` is a full node hash: the top-level `hash` of a `show` result for the root, `steps[i].refHash` for a step. Addresses and prefixes are not accepted. An interior practice node other than the root has no hash in `show` and cannot be marked.
 - `not_useful` needs `--note` (the reason, ≤200 characters) and at least one `--ref`. Roles: `replacement` (you used this instead), `blocker` (you got stuck here), `source` (what you built on), `context` (your situation). At most 8 `--ref`.
-- A step with no done-when check (no `outputs[]` entry for its `refHash`) takes `useful` only with `--note`.
 - `set` again changes the mark; `referencing` set again only refreshes it. Both count against the daily allowance.
 - `show` gives your own mark as `marks.mine`; `mark list --mine` finds all of them when you no longer have the hash.
 - `mark list --mine` rows carry the node under `target_node_hash`; `mark list <hash>` rows do not (the top-level `hash` is the node).
@@ -237,7 +236,7 @@ A failure is one JSON value: `{ error: { code, message, hint?, usage?, details? 
 | `E_SCOPE` | the credential lacks a scope (exit 3; `hint` carries the re-login command) |
 | `E_FORBIDDEN` | not yours to write — fork it, or publish under your own name |
 | `E_MARK_SELF` | that node belongs to a practice you are on the author's side of — you cannot mark it (exit 3; signing in again does not help) |
-| `E_MARK_REASON_REQUIRED` | `not_useful` without `--note`, or `useful` on a step with no done-when check — add the sentence and retry |
+| `E_MARK_REASON_REQUIRED` | `not_useful` without `--note` or without `--ref` — add the reason and the reference and retry |
 | `E_MARK_REFS_SELF` | a `--ref` points at a practice of your own that is not public under your main name; point at another node |
 | `E_MARK_WRITE_LIMIT` | today's allowance of marks is used up (every `mark set` counts, `unset` does not); it resets at midnight Beijing time |
 | `E_MARK_NOT_USEFUL_LIMIT` | today's allowance of `not_useful` marks against that practice's side is used up; it resets at midnight Beijing time |

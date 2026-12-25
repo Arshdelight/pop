@@ -1,6 +1,6 @@
 import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
-import { authedFetch, grantedScopes, readFetch, readFailure } from '../client.js';
+import { authedFetch, grantedScopes, normalizeHashRef, readFetch, readFailure } from '../client.js';
 import { CliError, EXIT, UsageError, hubFailure } from '../cli/errors.js';
 import { printJson } from '../cli/output.js';
 
@@ -9,7 +9,8 @@ import { printJson } from '../cli/output.js';
  * hub（/api/v1/pop/{hash}/marks… 四条路由），CLI 只把应答体原样搬到 stdout（契约第 3 节的
  * 形状，不改字段名、不挑字段）；用法问题在本地拦下（零请求、E_USAGE 64、带 usage），
  * 非 2xx 走统一出口——旧 hub（404 且应答解析不出 code、或 405）按 E_HUB_UNSUPPORTED 报。
- * `<hash>` 是完整节点哈希：sha256: 前缀可省，发给 hub 的是不带前缀的小写 64 位；
+ * `<hash>` 是完整节点哈希：sha256: 前缀可省；发给 hub 时一律补上小写前缀——hub 端点只认全形
+ * （路径与 refs[].hash 同此，`normalizeHashRef`），应答里的 `hash` 也是全形。
  * `list <hash>` 匿名可发（readFetch），set / unset / list --mine 要登录（未登录零请求、退出 2）。
  */
 
@@ -44,11 +45,13 @@ const MARK_ROLES = ['replacement', 'blocker', 'source', 'context'] as const;
 /** 旧 hub（没有标记路由）的统一口径。不写版本号：CLI 发到 npm 后改不了，hub 何时部署未定 */
 const UNSUPPORTED_MESSAGE = 'this hub does not have marks yet — nothing was marked; wait for the hub to upgrade';
 
-/** 完整节点哈希：sha256: 前缀可省，收成不带前缀的小写 64 位；不是 → null */
+/** 完整节点哈希：sha256: 前缀可省，收成带前缀的小写全形（hub 端点只认这个）；不是 → null */
 function fullHash(raw: string): string | null {
-  const hex = raw.replace(/^sha256:/i, '').toLowerCase();
-  return /^[0-9a-f]{64}$/.test(hex) ? hex : null;
+  return normalizeHashRef(raw);
 }
+
+/** 路径段：哈希带冒号，照其余直连端点的写法做 URL 编码 */
+const inPath = (hash: string): string => encodeURIComponent(hash);
 
 /** 引用一条（契约第 6 节的切法）：去掉可选的 sha256:，第一个冒号前是哈希（须 64 位），
  *  其后到第二个冒号是 role，其余是描述（可含冒号）。哈希不是 64 位或 role 不在四值都算文法错。
@@ -59,11 +62,11 @@ function parseRef(raw: string, usage: string): { hash: string; role: string; not
   if (first <= 0) {
     throw new UsageError(`--ref expects <hash>:<role>[:<text>] — got "${raw}"`, usage);
   }
-  const hash = head.slice(0, first).toLowerCase();
+  const hash = normalizeHashRef(head.slice(0, first));
   const rest = head.slice(first + 1);
   const second = rest.indexOf(':');
   const role = second === -1 ? rest : rest.slice(0, second);
-  if (!/^[0-9a-f]{64}$/.test(hash) || !(MARK_ROLES as readonly string[]).includes(role)) {
+  if (hash === null || !(MARK_ROLES as readonly string[]).includes(role)) {
     throw new UsageError(`--ref expects <hash>:<role>[:<text>] — got "${raw}"`, usage);
   }
   if (second === -1) return { hash, role };
@@ -148,7 +151,7 @@ export async function runMark(opts: MarkOpts): Promise<number> {
     if (hash === null) {
       throw new UsageError(`mark list takes a full node hash (sha256: + 64 hex) — got "${opts.positional[0] ?? ''}"`, usage);
     }
-    const res = await readFetch(dataDir, hubUrl(), `/api/v1/pop/${hash}/marks${qs}`);
+    const res = await readFetch(dataDir, hubUrl(), `/api/v1/pop/${inPath(hash)}/marks${qs}`);
     const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (!res.ok) readOrFail(dataDir, res, body);
     printJson(body);
@@ -162,7 +165,7 @@ export async function runMark(opts: MarkOpts): Promise<number> {
   }
 
   if (opts.action === 'unset') {
-    const res = await authedFetch(dataDir, `/api/v1/pop/${hash}/marks/mine`, { method: 'DELETE' });
+    const res = await authedFetch(dataDir, `/api/v1/pop/${inPath(hash)}/marks/mine`, { method: 'DELETE' });
     printJson(await authedOrFail(dataDir, res));
     return 0;
   }
@@ -196,7 +199,7 @@ export async function runMark(opts: MarkOpts): Promise<number> {
     ...(note !== undefined ? { note } : {}),
     ...(refs.length > 0 ? { refs } : {}),
   };
-  const res = await authedFetch(dataDir, `/api/v1/pop/${hash}/marks/mine`, {
+  const res = await authedFetch(dataDir, `/api/v1/pop/${inPath(hash)}/marks/mine`, {
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),

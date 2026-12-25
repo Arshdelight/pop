@@ -14,6 +14,8 @@ import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl } from
 const ME = 'tester';
 const HASH_A = 'a'.repeat(64);
 const HASH_B = 'b'.repeat(64);
+/** 发给 hub 的路径段：带 sha256: 前缀的全形哈希做 URL 编码（冒号成了 %3A） */
+const FULL = (hex: string): string => encodeURIComponent(`sha256:${hex}`);
 
 type Row = Record<string, unknown>;
 
@@ -251,7 +253,8 @@ describe('practi mark set / unset：写路由', () => {
     const r = await pop(home, ['mark', 'set', `sha256:${HASH_A}`, '--state', 'useful']);
     expect(r.code, `stderr=${r.stderr}`).toBe(0);
     expect(markRequests).toHaveLength(1);
-    expect(markRequests[0]).toMatchObject({ method: 'PUT', path: `/api/v1/pop/${HASH_A}/marks/mine`, query: '', authed: true });
+    // hub 端点只认带 sha256: 前缀的全形哈希（带冒号，做 URL 编码）——CLI 面子上前缀可省，发出去一律补上
+    expect(markRequests[0]).toMatchObject({ method: 'PUT', path: `/api/v1/pop/${FULL(HASH_A)}/marks/mine`, query: '', authed: true });
     // 没给的 note、refs 不进请求体
     expect(markRequests[0]!.body).toEqual({ state: 'useful' });
     // stdout 是 hub 应答原样（不改字段名、不挑字段）
@@ -259,7 +262,7 @@ describe('practi mark set / unset：写路由', () => {
     expect(r.stderr).toBe('');
   });
 
-  it('set 带 note 与 ref：sha256: 前缀去掉、描述可含冒号；请求体照契约第 3 节', async () => {
+  it('set 带 note 与 ref：哈希一律补上 sha256: 前缀、描述可含冒号；请求体照契约第 3 节', async () => {
     const home = await hubHome();
     markRequests = [];
     // --ref 的描述里的引号是 shell 书写建议（契约第 6 节的 [:"<text>"]），CLI 收到的是去壳后的原文
@@ -283,9 +286,9 @@ describe('practi mark set / unset：写路由', () => {
       state: 'not_useful',
       note: 'step 3 did not work',
       refs: [
-        { hash: HASH_B, role: 'blocker', note: 'stuck at: the chmod part' },
-        { hash: 'c'.repeat(64), role: 'replacement', note: 'used nvm instead' },
-        { hash: 'd'.repeat(64), role: 'context' },
+        { hash: `sha256:${HASH_B}`, role: 'blocker', note: 'stuck at: the chmod part' },
+        { hash: `sha256:${'c'.repeat(64)}`, role: 'replacement', note: 'used nvm instead' },
+        { hash: `sha256:${'d'.repeat(64)}`, role: 'context' },
       ],
     });
   });
@@ -297,7 +300,7 @@ describe('practi mark set / unset：写路由', () => {
     const gone = await pop(home, ['mark', 'unset', HASH_A]);
     expect(gone.code).toBe(0);
     expect(markRequests).toHaveLength(1);
-    expect(markRequests[0]).toMatchObject({ method: 'DELETE', path: `/api/v1/pop/${HASH_A}/marks/mine`, authed: true });
+    expect(markRequests[0]).toMatchObject({ method: 'DELETE', path: `/api/v1/pop/${FULL(HASH_A)}/marks/mine`, authed: true });
     expect(json(gone.stdout)).toEqual(DELETE_200);
 
     markRequests = [];
@@ -316,7 +319,7 @@ describe('practi mark list：两条读路由', () => {
     const one = await pop(home, ['mark', 'list', HASH_A]);
     expect(one.code, `stderr=${one.stderr}`).toBe(0);
     expect(markRequests).toHaveLength(1);
-    expect(markRequests[0]).toMatchObject({ method: 'GET', path: `/api/v1/pop/${HASH_A}/marks`, query: '', authed: true });
+    expect(markRequests[0]).toMatchObject({ method: 'GET', path: `/api/v1/pop/${FULL(HASH_A)}/marks`, query: '', authed: true });
     expect(json(one.stdout)).toEqual(LIST_200);
 
     markRequests = [];
@@ -333,7 +336,7 @@ describe('practi mark list：两条读路由', () => {
     const anonymous = await pop(anon, ['mark', 'list', HASH_A]);
     expect(anonymous.code, `stderr=${anonymous.stderr}`).toBe(0);
     expect(markRequests).toHaveLength(1);
-    expect(markRequests[0]).toMatchObject({ method: 'GET', path: `/api/v1/pop/${HASH_A}/marks`, authed: false });
+    expect(markRequests[0]).toMatchObject({ method: 'GET', path: `/api/v1/pop/${FULL(HASH_A)}/marks`, authed: false });
     expect(json(anonymous.stdout)).toEqual(LIST_200);
   });
 
