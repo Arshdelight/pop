@@ -168,7 +168,7 @@ describe('parseCloneRef：结构性解析（2026-12-14 命名放开）', () => {
 });
 
 describe('show 直读匿名地址：三段请求路径与出处', () => {
-  it('请求路径是三段、修订请求带 ?source=1 与 ?marks=1；默认输出视图', async () => {
+  it('请求路径是三段、修订请求带 ?source=1 与 ?outcomes=1；默认输出视图', async () => {
     const home = await hubHome();
     sourceReply = 'omit';
     gets = [];
@@ -178,7 +178,7 @@ describe('show 直读匿名地址：三段请求路径与出处', () => {
     expect(gets.some((g) => g.path === `/api/v1/instances/anonymous/${ANON_NAME}/${ANON_SEQ}`)).toBe(true);
     const rev = gets.find((g) => g.path === `/api/v1/instances/anonymous/${ANON_NAME}/${ANON_SEQ}/revisions/${encodeURIComponent(ROOT)}`);
     expect(rev).toBeDefined();
-    expect(rev!.search).toBe('?source=1&marks=1'); // 标记第一批起 show 一并读 marks（契约：两条源都带 marks=1）
+    expect(rev!.search).toBe('?source=1&outcomes=1'); // 照做结果起 show 一并读 outcomes（契约：两条源都带 outcomes=1）
   });
 
   it('source.ref ≠ 自己的 ref：出处原样进输出对象的 source 键', async () => {

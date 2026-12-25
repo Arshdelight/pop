@@ -48,15 +48,46 @@ export interface DraftNewOpts {
   positional: string[];
   /** --from <文件|->：用一份现成 JSON 文档预填（原样写入，不校验合法性）；- 读标准输入 */
   from?: string;
+  /** --wip：根节点带 `wip: true`（POP 3.1.0 过渡态）——骨架随之变成带一步的 practice；--from
+   *  起稿要求根是带步骤的 practice（单步 action 没有「没做完」可言，本地拦下） */
+  wip?: boolean;
   dataDir?: string;
 }
 
-const NEW_USAGE = 'new <name> [--from <file|->]   (create a working draft — no network)';
+const NEW_USAGE = 'new <name> [--from <file|->] [--wip]   (create a working draft — no network)';
+
+/** --wip 的骨架：根是 practice（wip 只落在 practice 上），children 至少一步——给一个占位步骤，
+ *  作者改写它；空 children 不合法（SDK 要求带 children 的节点至少有一个子节点） */
+function wipSkeleton(name: string): Record<string, unknown> {
+  return {
+    name,
+    description: '',
+    op: 'seq',
+    wip: true as const,
+    children: [{ name: 'Step 1', description: '', content: '' }],
+  };
+}
+
+/** --from + --wip：根必须是带步骤的 practice（没有 children 的根是 action），过了才写 `wip: true` */
+function applyWipToSeed(name: string, doc: Record<string, unknown>): void {
+  if (!Array.isArray(doc.children) || doc.children.length === 0) {
+    throw new CliError(
+      'E_LOCAL',
+      `--wip describes a whole practice — the root of "${name}" is a single action with no steps`,
+      EXIT.FAILED,
+      undefined,
+      undefined,
+      `write the practice with at least one step first, or start the draft and run practi wip on ${name} afterwards`,
+    );
+  }
+  doc.wip = true;
+}
 
 /**
- * practi new <name> [--from <file|->]：工作台里新建一份工作稿（不上网）。不给 --from 写入
- * 骨架；给了就读文件或标准输入，必须是 JSON 对象（E_JSON），原样写入——合法性是 lint/push
- * 的事。同名工作稿已存在 → E_DRAFT_EXISTS；稿名不合法 → 用法错（64）。
+ * practi new <name> [--from <file|->] [--wip]：工作台里新建一份工作稿（不上网）。不给 --from
+ * 写入骨架；给了就读文件或标准输入，必须是 JSON 对象（E_JSON），原样写入——合法性是
+ * lint/push 的事。--wip 把根节点标成未完成（骨架随之变成带一步的 practice；--from 起稿的根
+ * 必须是带步骤的 practice）。同名工作稿已存在 → E_DRAFT_EXISTS；稿名不合法 → 用法错（64）。
  */
 export async function runDraftNew(opts: DraftNewOpts): Promise<number> {
   const raw = opts.positional[0];
@@ -90,14 +121,16 @@ export async function runDraftNew(opts: DraftNewOpts): Promise<number> {
         throw new CliError('E_JSON', '--from must contain a JSON object (the pop document)', EXIT.FAILED);
       }
       doc = authoringForm(parsed) as Record<string, unknown>;
+      if (opts.wip === true) applyWipToSeed(name, doc);
     } catch (e) {
       if (e instanceof CliError) throw e;
       throw new CliError('E_JSON', (e as Error).message, EXIT.FAILED);
     }
   } else {
     // 骨架是一个合法的动作节点——不写 children: []（SDK 要求带 children 的节点至少有一个
-    // 子节点，sdk/src/doc.ts）；作者加步骤时自然会写上 children
-    doc = { name, description: '' };
+    // 子节点，sdk/src/doc.ts）；作者加步骤时自然会写上 children。--wip 时骨架必须是
+    // practice（wip 只落在 practice 上），见 wipSkeleton
+    doc = opts.wip === true ? wipSkeleton(name) : { name, description: '' };
   }
   saveDraftDocument(dataDir, name, doc);
   const meta = newDraftMeta(name);

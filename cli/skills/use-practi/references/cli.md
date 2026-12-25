@@ -124,23 +124,35 @@ practi issue close <ref> <number> · practi issue reopen <ref> <number>   # you 
 
 The hub reviews the text of a new discussion and of each comment.
 
-## Marks
+## Outcomes
 
-A mark is your verdict on one node — `referencing` (you are following it, no verdict yet), `useful` (you followed it and it worked), `not_useful` (you tried it and it did not help). One mark per account and node. It is public at once, signed with the account's main name, and it changes no ranking.
+An outcome is your verdict on one node you followed — `useful` (you followed it and it worked) or `not_useful` (you tried it and it did not help). One outcome per account and node. It is public at once, signed with the account's main name, and it changes no ranking.
 
 ```bash
-practi mark set <hash> --state referencing|useful|not_useful [--note "<text>"] [--ref <hash>:<role>[:"<text>"]]…
-practi mark unset <hash>          # remove your mark; a node without one answers action "none"
-practi mark list <hash>           # the marks on a node, with their texts
-practi mark list --mine           # your own marks, across nodes
+practi outcome set <hash> --state useful|not_useful [--note "<text>"] [--ref <hash>:<role>[:"<text>"]]…
+practi outcome unset <hash>       # remove your outcome; a node without one answers action "none"
+practi outcome list <hash>        # the outcomes on a node, with their texts
+practi outcome list --mine        # your own outcomes, across nodes
 ```
 
-- `<hash>` is a full node hash: the top-level `hash` of a `show` result for the root, `steps[i].refHash` for a step. Addresses and prefixes are not accepted. An interior practice node other than the root has no hash in `show` and cannot be marked.
+- `<hash>` is a full node hash: the top-level `hash` of a `show` result for the root, `steps[i].refHash` for a step. Addresses and prefixes are not accepted. An interior practice node other than the root has no hash in `show` and cannot carry an outcome.
 - `not_useful` needs `--note` (the reason, ≤200 characters) and at least one `--ref`. Roles: `replacement` (you used this instead), `blocker` (you got stuck here), `source` (what you built on), `context` (your situation). At most 8 `--ref`.
-- `set` again changes the mark; `referencing` set again only refreshes it. Both count against the daily allowance.
-- `show` gives your own mark as `marks.mine`; `mark list --mine` finds all of them when you no longer have the hash.
-- `mark list --mine` rows carry the node under `target_node_hash`; `mark list <hash>` rows do not (the top-level `hash` is the node).
-- Marking needs `practice:write`. You cannot mark a node of a practice you are on the author's side of (`E_MARK_SELF`, exit 3).
+- `set` again changes the outcome. Both states count against the daily allowance.
+- `show` gives your own outcome as `outcomes.mine`; `outcome list --mine` finds all of them when you no longer have the hash.
+- `outcome list --mine` rows carry the node under `target_node_hash`; `outcome list <hash>` rows do not (the top-level `hash` is the node).
+- Reporting needs `practice:write`. You cannot report on a node of a practice you are on the author's side of (`E_OUTCOME_SELF`, exit 3), nor on a practice whose root carries `wip` — the author has not finished it (`E_OUTCOME_WIP`, exit 1).
+
+## Work in progress (wip)
+
+```bash
+practi wip [on|off] [<draft>]     # mark the draft unfinished, clear it, or report the current state
+practi new <name> [--from <file|->] [--wip]   # start the draft unfinished
+```
+
+- `on` sets `wip: true` on the draft's root practice, `off` removes it, and with neither `practi` reports the current state (the draft name and `wip: true|false`). The root must be a practice with at least one step — a single action cannot be unfinished.
+- A version pushed in this state is a real version: anyone with the link or the instance page reads it, but hubs keep it out of search and discovery. Finishing the practice is `practi wip off` and pushing again — the flag participates in the hash, so that lands a new version.
+- `practi new <name> --wip` starts the draft unfinished (the skeleton is then a practice with a starter step); `--from` combines with it, and the seeded document's root must be a practice with steps.
+- `show` says so on stderr when a document's root carries `wip`; `push` reminds you after the version lands. Pushing a `wip` document to a hub that does not know the field is refused with `E_SCHEMA` and a hint saying the hub does not support the flag yet.
 
 ## Notifications and appeals
 
@@ -235,11 +247,12 @@ A failure is one JSON value: `{ error: { code, message, hint?, usage?, details? 
 | `E_DUPLICATE` | a practice of that name already exists under that owner |
 | `E_SCOPE` | the credential lacks a scope (exit 3; `hint` carries the re-login command) |
 | `E_FORBIDDEN` | not yours to write — fork it, or publish under your own name |
-| `E_MARK_SELF` | that node belongs to a practice you are on the author's side of — you cannot mark it (exit 3; signing in again does not help) |
-| `E_MARK_REASON_REQUIRED` | `not_useful` without `--note` or without `--ref` — add the reason and the reference and retry |
-| `E_MARK_REFS_SELF` | a `--ref` points at a practice of your own that is not public under your main name; point at another node |
-| `E_MARK_WRITE_LIMIT` | today's allowance of marks is used up (every `mark set` counts, `unset` does not); it resets at midnight Beijing time |
-| `E_MARK_NOT_USEFUL_LIMIT` | today's allowance of `not_useful` marks against that practice's side is used up; it resets at midnight Beijing time |
-| `E_HUB_UNSUPPORTED` | the hub is older than this command — nothing was marked; wait for the hub to upgrade |
+| `E_OUTCOME_SELF` | that node belongs to a practice you are on the author's side of — you cannot report on it (exit 3; signing in again does not help) |
+| `E_OUTCOME_REASON_REQUIRED` | `not_useful` without `--note` or without `--ref` — add the reason and the reference and retry |
+| `E_OUTCOME_REFS_SELF` | a `--ref` points at a practice of your own that is not public under your main name; point at another node |
+| `E_OUTCOME_WRITE_LIMIT` | today's allowance of outcomes is used up (every `outcome set` counts, `unset` does not); it resets at midnight Beijing time |
+| `E_OUTCOME_NOT_USEFUL_LIMIT` | today's allowance of `not_useful` outcomes against that practice's side is used up; it resets at midnight Beijing time |
+| `E_OUTCOME_WIP` | the practice's root carries `wip` — its author has not finished it, and it takes no outcomes until then (exit 1; finish it first) |
+| `E_HUB_UNSUPPORTED` | the hub is older than this command — nothing was reported; wait for the hub to upgrade |
 | `E_WEB_ONLY` | an action reserved for the web interface (`details.web_url`) |
 | `W_*` | advisory quality hints (`W_THIN_CONTENT`, `W_NO_VERIFY`, `W_CONTENT_LONG`, `W_SHOPPING_GAP`, `W_FLAT_TREE`, `W_DEEP_TREE`, `W_DUP_NAME`, `W_VAGUE_NAME`, `W_DESC_MISSING`, `W_ORIGIN_REDUNDANT`, `W_METADATA_VOLATILE`, `W_BLOB_UNATTACHED`) — never a failure |

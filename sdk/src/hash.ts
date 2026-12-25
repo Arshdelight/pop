@@ -143,6 +143,9 @@ function hashNode(node: HashableNode, depth: number): string {
     //   so the two forms are interchangeable (§1 rule 3).
     payload.children = node.children.map(c => childHash(c, depth));
     if (node.loop !== undefined) payload.loop = node.loop;
+    // wip（POP 3.1.0，§2.3）：为 true 才参与哈希——写完（去掉标记再推）即新版本；
+    // 不带它的文档身份不变
+    if (node.wip === true) payload.wip = true;
   }
   return `sha256:${createHash('sha256').update(stableStringify(payload), 'utf8').digest('hex')}`;
 }

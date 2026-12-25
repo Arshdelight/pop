@@ -5,8 +5,8 @@ import { CliError, EXIT, UsageError, hubFailure } from '../cli/errors.js';
 import { printJson } from '../cli/output.js';
 
 /**
- * practi mark（节点标记第一批，2026-12-25 契约第 6 节）：set / unset / list。数据真相在
- * hub（/api/v1/pop/{hash}/marks… 四条路由），CLI 只把应答体原样搬到 stdout（契约第 3 节的
+ * practi outcome（照做结果，2026-12-25 定案改名）：set / unset / list。数据真相在
+ * hub（/api/v1/pop/{hash}/outcomes… 四条路由），CLI 只把应答体原样搬到 stdout（契约第 3 节的
  * 形状，不改字段名、不挑字段）；用法问题在本地拦下（零请求、E_USAGE 64、带 usage），
  * 非 2xx 走统一出口——旧 hub（404 且应答解析不出 code、或 405）按 E_HUB_UNSUPPORTED 报。
  * `<hash>` 是完整节点哈希：sha256: 前缀可省；发给 hub 时一律补上小写前缀——hub 端点只认全形
@@ -14,14 +14,14 @@ import { printJson } from '../cli/output.js';
  * `list <hash>` 匿名可发（readFetch），set / unset / list --mine 要登录（未登录零请求、退出 2）。
  */
 
-export type MarkAction = 'set' | 'unset' | 'list';
+export type OutcomeAction = 'set' | 'unset' | 'list';
 
-export interface MarkOpts {
+export interface OutcomeOpts {
   dataDir?: string;
-  action: MarkAction;
+  action: OutcomeAction;
   /** 位置参数：set / unset 是 <hash>，list 是可选的 <hash>（与 --mine 互斥） */
   positional: string[];
-  /** set：--state referencing|useful|not_useful */
+  /** set：--state useful|not_useful（referencing 已废除，传了按非法取值拦下） */
   state?: string;
   /** set：--note（给作者的一句话，≤200 码点） */
   note?: string;
@@ -29,21 +29,24 @@ export interface MarkOpts {
   refs?: string[];
   /** list：--page <n>（正整数；缺省不发这个参数） */
   page?: string;
-  /** list：--mine（列出自己的标记，要登录） */
+  /** list：--mine（列出自己的照做结果，要登录） */
   mine?: boolean;
 }
 
-const SET_USAGE = 'mark set <hash> --state referencing|useful|not_useful [--note "<text>"] [--ref <hash>:<role>[:"<text>"]]…';
-const UNSET_USAGE = 'mark unset <hash>';
-const LIST_USAGE = 'mark list <hash> [--page <n>]   |   mark list --mine [--page <n>]';
+const SET_USAGE = 'outcome set <hash> --state useful|not_useful [--note "<text>"] [--ref <hash>:<role>[:"<text>"]]…';
+const UNSET_USAGE = 'outcome unset <hash>';
+const LIST_USAGE = 'outcome list <hash> [--page <n>]   |   outcome list --mine [--page <n>]';
 
-const USAGES: Record<MarkAction, string> = { set: SET_USAGE, unset: UNSET_USAGE, list: LIST_USAGE };
+const USAGES: Record<OutcomeAction, string> = { set: SET_USAGE, unset: UNSET_USAGE, list: LIST_USAGE };
 
-const MARK_STATES = ['referencing', 'useful', 'not_useful'] as const;
-const MARK_ROLES = ['replacement', 'blocker', 'source', 'context'] as const;
+const OUTCOME_STATES = ['useful', 'not_useful'] as const;
+const OUTCOME_ROLES = ['replacement', 'blocker', 'source', 'context'] as const;
 
-/** 旧 hub（没有标记路由）的统一口径。不写版本号：CLI 发到 npm 后改不了，hub 何时部署未定 */
-const UNSUPPORTED_MESSAGE = 'this hub does not have marks yet — nothing was marked; wait for the hub to upgrade';
+/** 旧 hub（没有照做结果路由）的统一口径。不写版本号：CLI 发到 npm 后改不了，hub 何时部署未定 */
+const UNSUPPORTED_MESSAGE = 'this hub does not have outcomes yet — nothing was reported; wait for the hub to upgrade';
+
+/** 根带 wip 的实践（作者标明未完成）收不到照做结果（hub 409 E_OUTCOME_WIP）：把事实与出路说清 */
+const WIP_HINT = '这篇实践标为未完成，做完之前不能报告照做结果';
 
 /** 完整节点哈希：sha256: 前缀可省，收成带前缀的小写全形（hub 端点只认这个）；不是 → null */
 function fullHash(raw: string): string | null {
@@ -66,7 +69,7 @@ function parseRef(raw: string, usage: string): { hash: string; role: string; not
   const rest = head.slice(first + 1);
   const second = rest.indexOf(':');
   const role = second === -1 ? rest : rest.slice(0, second);
-  if (hash === null || !(MARK_ROLES as readonly string[]).includes(role)) {
+  if (hash === null || !(OUTCOME_ROLES as readonly string[]).includes(role)) {
     throw new UsageError(`--ref expects <hash>:<role>[:<text>] — got "${raw}"`, usage);
   }
   if (second === -1) return { hash, role };
@@ -79,7 +82,7 @@ function parseRef(raw: string, usage: string): { hash: string; role: string; not
 }
 
 /** 别的子命令的选项（分发器对整组取并集解析，会原样收下）：落在本子命令里没有意义，本地拦下 */
-function strayOption(opts: MarkOpts): string | null {
+function strayOption(opts: OutcomeOpts): string | null {
   const given: [string, boolean][] = [
     ['--state', opts.state !== undefined],
     ['--note', opts.note !== undefined],
@@ -91,9 +94,10 @@ function strayOption(opts: MarkOpts): string | null {
   return given.find(([name, is]) => is && !own.includes(name))?.[0] ?? null;
 }
 
-/** 旧 hub 识别 + 统一出口（带凭据的 PUT / DELETE / GET marks/mine 共用）：405、或 404 且
- *  应答解析不出 code → E_HUB_UNSUPPORTED（退出 1，零写入）；其余非 2xx 照 hubFailure
- *  （401→2、403→3、其余 1；E_SCOPE 的重登 hint 照旧生成，E_MARK_SELF 不给提示）。 */
+/** 旧 hub 识别 + 统一出口（带凭据的 PUT / DELETE / GET outcomes/mine 共用）：405、或 404 且
+ *  应答解析不出 code → E_HUB_UNSUPPORTED（退出 1，零写入）；E_OUTCOME_WIP 带过渡态那句；
+ *  其余非 2xx 照 hubFailure（401→2、403→3、其余 1；E_SCOPE 的重登 hint 照旧生成，
+ *  E_OUTCOME_SELF 不给提示）。 */
 async function authedOrFail(
   dataDir: string,
   res: Awaited<ReturnType<typeof authedFetch>>
@@ -104,7 +108,7 @@ async function authedOrFail(
     if (res.status === 405 || (res.status === 404 && code === null)) {
       throw new CliError('E_HUB_UNSUPPORTED', UNSUPPORTED_MESSAGE, EXIT.FAILED, undefined, res.status);
     }
-    throw await hubFailure(res, undefined, grantedScopes(dataDir));
+    throw await hubFailure(res, code === 'E_OUTCOME_WIP' ? WIP_HINT : undefined, grantedScopes(dataDir));
   }
   return res.json().catch(() => ({}));
 }
@@ -128,12 +132,12 @@ function takePage(raw: string | undefined, usage: string): number | undefined {
   return n;
 }
 
-export async function runMark(opts: MarkOpts): Promise<number> {
+export async function runOutcome(opts: OutcomeOpts): Promise<number> {
   const dataDir = opts.dataDir ?? defaultDataDir();
   const usage = USAGES[opts.action];
   const stray = strayOption(opts);
   if (stray !== null) {
-    throw new UsageError(`${stray} does not belong to mark ${opts.action}`, usage);
+    throw new UsageError(`${stray} does not belong to outcome ${opts.action}`, usage);
   }
 
   if (opts.action === 'list') {
@@ -141,17 +145,17 @@ export async function runMark(opts: MarkOpts): Promise<number> {
     const qs = page !== undefined ? `?page=${page}` : '';
     if (opts.mine === true) {
       if (opts.positional.length > 0) {
-        throw new UsageError('mark list takes a node hash or --mine, not both', usage);
+        throw new UsageError('outcome list takes a node hash or --mine, not both', usage);
       }
-      const res = await authedFetch(dataDir, `/api/v1/pop/marks/mine${qs}`);
+      const res = await authedFetch(dataDir, `/api/v1/pop/outcomes/mine${qs}`);
       printJson(await authedOrFail(dataDir, res));
       return 0;
     }
     const hash = fullHash(opts.positional[0] ?? '');
     if (hash === null) {
-      throw new UsageError(`mark list takes a full node hash (sha256: + 64 hex) — got "${opts.positional[0] ?? ''}"`, usage);
+      throw new UsageError(`outcome list takes a full node hash (sha256: + 64 hex) — got "${opts.positional[0] ?? ''}"`, usage);
     }
-    const res = await readFetch(dataDir, hubUrl(), `/api/v1/pop/${inPath(hash)}/marks${qs}`);
+    const res = await readFetch(dataDir, hubUrl(), `/api/v1/pop/${inPath(hash)}/outcomes${qs}`);
     const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (!res.ok) readOrFail(dataDir, res, body);
     printJson(body);
@@ -161,19 +165,24 @@ export async function runMark(opts: MarkOpts): Promise<number> {
   // set / unset：位置参数是一个完整节点哈希（个数由命令表的 positionals 拦）
   const hash = fullHash(opts.positional[0] ?? '');
   if (hash === null) {
-    throw new UsageError(`mark ${opts.action} takes a full node hash (sha256: + 64 hex) — got "${opts.positional[0] ?? ''}"`, usage);
+    throw new UsageError(`outcome ${opts.action} takes a full node hash (sha256: + 64 hex) — got "${opts.positional[0] ?? ''}"`, usage);
   }
 
   if (opts.action === 'unset') {
-    const res = await authedFetch(dataDir, `/api/v1/pop/${inPath(hash)}/marks/mine`, { method: 'DELETE' });
+    const res = await authedFetch(dataDir, `/api/v1/pop/${inPath(hash)}/outcomes/mine`, { method: 'DELETE' });
     printJson(await authedOrFail(dataDir, res));
     return 0;
   }
 
   // set 的本地预检（契约第 6 节；零请求）
   const state = opts.state;
-  if (state === undefined || !(MARK_STATES as readonly string[]).includes(state)) {
-    throw new UsageError(`--state expects referencing, useful or not_useful — got "${state ?? ''}"`, usage);
+  if (state === undefined || !(OUTCOME_STATES as readonly string[]).includes(state)) {
+    throw new UsageError(
+      state === 'referencing'
+        ? '--state expects useful or not_useful — "referencing" was removed; those two are all that is left'
+        : `--state expects useful or not_useful — got "${state ?? ''}"`,
+      usage,
+    );
   }
   let note: string | undefined;
   if (opts.note !== undefined) {
@@ -199,7 +208,7 @@ export async function runMark(opts: MarkOpts): Promise<number> {
     ...(note !== undefined ? { note } : {}),
     ...(refs.length > 0 ? { refs } : {}),
   };
-  const res = await authedFetch(dataDir, `/api/v1/pop/${inPath(hash)}/marks/mine`, {
+  const res = await authedFetch(dataDir, `/api/v1/pop/${inPath(hash)}/outcomes/mine`, {
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),

@@ -664,9 +664,9 @@ export interface RemoteNode {
   rootHash: string | null;
   /** 出处实践；hub 没给 = null */
   source: { owner: string; name: string; ref: string; publishedAt: string | null } | null;
-  /** 三个标记数（referencing/useful/not_useful，契约第 4 节；永不相加、不进排序）。
+  /** 两个照做结果数（useful/not_useful，契约第 4 节；永不相加、不进排序）。
    *  旧版 hub 不给这个键 = undefined（行里不写，不补零） */
-  marks?: { referencing: number; useful: number; not_useful: number };
+  outcomes?: { useful: number; not_useful: number };
 }
 
 /** 节点检索行的映射：node_hash 或 name 不是非空字符串的行丢弃；source 不是对象或缺 owner/name
@@ -679,7 +679,7 @@ function toNode(row: Record<string, unknown>): RemoteNode | null {
   const rawSource = typeof row.source === 'object' && row.source !== null ? (row.source as Record<string, unknown>) : null;
   const srcOwner = rawSource !== null ? text(rawSource.owner) : null;
   const srcName = rawSource !== null ? text(rawSource.name) : null;
-  const rawMarks = typeof row.marks === 'object' && row.marks !== null ? (row.marks as Record<string, unknown>) : null;
+  const rawOutcomes = typeof row.outcomes === 'object' && row.outcomes !== null ? (row.outcomes as Record<string, unknown>) : null;
   return {
     nodeHash,
     type: text(row.type),
@@ -700,12 +700,9 @@ function toNode(row: Record<string, unknown>): RemoteNode | null {
             publishedAt: text(rawSource.published_at),
           }
         : null,
-    // 标记三个数：hub 行里有且三个都是数字才写（旧版 hub 没有这个键、形状不对就不写）
-    ...(rawMarks !== null &&
-    typeof rawMarks.referencing === 'number' &&
-    typeof rawMarks.useful === 'number' &&
-    typeof rawMarks.not_useful === 'number'
-      ? { marks: { referencing: rawMarks.referencing, useful: rawMarks.useful, not_useful: rawMarks.not_useful } }
+    // 照做结果两个数：hub 行里有且两个都是数字才写（旧版 hub 没有这个键、形状不对就不写）
+    ...(rawOutcomes !== null && typeof rawOutcomes.useful === 'number' && typeof rawOutcomes.not_useful === 'number'
+      ? { outcomes: { useful: rawOutcomes.useful, not_useful: rawOutcomes.not_useful } }
       : {}),
   };
 }
@@ -785,15 +782,13 @@ function sourceRow(v: unknown): PopSourceRow | null {
     : null;
 }
 
-/** marks 汇总（契约第 2 节：{ referencing, useful, not_useful, mine }）的读法：三个数齐全的
- *  对象才认——缺任何一个数（旧 hub 没有这个键、或形状不对）返回 null，调用处整个不写；
- *  mine 照 hub 原样（自己的标记或 null，匿名读恒 null）。 */
-export function marksSummary(v: unknown): Record<string, unknown> | null {
+/** outcomes 汇总（契约第 2 节：{ useful, not_useful, mine }）的读法：两个数齐全的对象才认
+ *  ——缺任何一个数（旧 hub 没有这个键、或形状不对）返回 null，调用处整个不写；
+ *  mine 照 hub 原样（自己的照做结果或 null，匿名读恒 null）。 */
+export function outcomesSummary(v: unknown): Record<string, unknown> | null {
   if (typeof v !== 'object' || v === null) return null;
   const raw = v as Record<string, unknown>;
-  return typeof raw.referencing === 'number' && typeof raw.useful === 'number' && typeof raw.not_useful === 'number'
-    ? raw
-    : null;
+  return typeof raw.useful === 'number' && typeof raw.not_useful === 'number' ? raw : null;
 }
 
 /** GET /api/v1/pop/source/<hash>：按内容哈希查出处登记（`practi source` 用）。
@@ -1078,10 +1073,10 @@ export async function fetchDirectInstance(
 }
 
 /** GET 单修订（show 直读）：返回展开过的完整文档。哈希验算在调用方（show 要先
- *  parseDocument 再对根，两步并一步就不重复解析了）。withSource 路径带 `?source=1&marks=1`、
- *  其余带 `?marks=1`（节点标记第一批：一律要标记汇总——旧版 hub 不认这个参数也不报错，
+ *  parseDocument 再对根，两步并一步就不重复解析了）。withSource 路径带 `?source=1&outcomes=1`、
+ *  其余带 `?outcomes=1`（照做结果第一批：一律要结果汇总——旧版 hub 不认这个参数也不报错，
  *  只是应答没有这个键）；应答多带出处登记 `source`（hub 侧多几次数组库查询——只有 show
- *  用，clone/pull 不带）与标记汇总 `marks`（marksSummary 的读法，旧 hub / 形状不对 = null）。 */
+ *  用，clone/pull 不带）与结果汇总 `outcomes`（outcomesSummary 的读法，旧 hub / 形状不对 = null）。 */
 export async function fetchDirectRevision(
   dataDir: string,
   remote: string,
@@ -1090,8 +1085,8 @@ export async function fetchDirectRevision(
   seq: number | undefined,
   hash: string,
   opts?: { withSource?: boolean }
-): Promise<{ root_hash: string; document: unknown; status: string; source: PopSourceRow | null; marks: Record<string, unknown> | null }> {
-  const query = opts?.withSource === true ? '?source=1&marks=1' : '?marks=1';
+): Promise<{ root_hash: string; document: unknown; status: string; source: PopSourceRow | null; outcomes: Record<string, unknown> | null }> {
+  const query = opts?.withSource === true ? '?source=1&outcomes=1' : '?outcomes=1';
   const res = await readFetch(
     dataDir,
     remote,
@@ -1107,7 +1102,7 @@ export async function fetchDirectRevision(
     document: body.document,
     status: text(body.status) ?? 'PRIVATE',
     source: sourceRow(body.source),
-    marks: marksSummary(body.marks),
+    outcomes: outcomesSummary(body.outcomes),
   };
 }
 

@@ -17,8 +17,8 @@ import {
   fetchDirectRevision,
   fetchMyUsername,
   grantedScopes,
-  marksSummary,
   normalizeHashRef,
+  outcomesSummary,
   readFailure,
   readFetch,
   type ReadReply,
@@ -44,6 +44,9 @@ const CHOOSE_RE = new RegExp(`^(${CHOOSE_SIDE}):(${CHOOSE_SIDE})$`);
 
 const SHOW_USAGE =
   'show <owner>/<name>[@branch] [--rev <hash|vN>] [--doc] [--choose <node-hash>:<branch-hash>…]   |   practi show anonymous/<name>/<seq> …   |   practi show <hash> [--doc]   |   practi show <name>   (one of your own)';
+
+/** 文档根带 `wip`（POP 3.1.0，作者标明未完成）时 stderr 的那一行（两条源共用） */
+const WIP_NOTE = '未完成：作者标明这篇还没做完，不进检索';
 
 /**
  * --choose 的语法层（outdated 复用）：拆成节点哈希引用与分支哈希引用，文法不对抛
@@ -183,6 +186,7 @@ async function showAddress(
     // hub 回来的文档名实不符：数据完整性问题，拒绝渲染（算 hub 的应答不可用，不是本地状态问题）
     throw new CliError('E_HUB_ERROR', `${hash} — hash mismatch: the document the hub returned hashes to ${doc.rootHash} (refusing to render)`, EXIT.FAILED);
   }
+  if (doc.root.type === 'practice' && doc.root.wip === true) hint(WIP_NOTE);
 
   if (opts.doc) {
       // 支头说明它是头、旧版说明它不是——想在它上面改，正路是 pull 成工作稿（stdout 保持纯 JSON）
@@ -197,8 +201,8 @@ async function showAddress(
     return 0;
   }
   const choices = parseChooseArgs(opts.choose, (ref) => resolveInMap(doc.nodeHashes, ref));
-  // 出处（hub 的 source 登记）与标记汇总原样并入视图对象；没有就 null
-  return printNodeView(hash, doc.nodeHashes, { source: fetched.source, marks: fetched.marks, choices });
+  // 出处（hub 的 source 登记）与照做结果汇总原样并入视图对象；没有就 null
+  return printNodeView(hash, doc.nodeHashes, { source: fetched.source, outcomes: fetched.outcomes, choices });
 }
 
 /** 哈希源：GET /api/v1/pop/<哈希>（readFetch：没登录读公开节点；验根对照应答的 root_hash，缺省才对照请求值） */
@@ -216,24 +220,25 @@ async function showHash(dataDir: string, hash: string, opts: ShowOpts): Promise<
   if (doc.rootHash !== expected) {
     throw new CliError('E_HUB_ERROR', `${hash} — hash mismatch: the document the hub returned hashes to ${doc.rootHash} (refusing to render)`, EXIT.FAILED);
   }
+  if (doc.root.type === 'practice' && doc.root.wip === true) hint(WIP_NOTE);
   if (opts.doc) {
     // 哈希源不知道它是不是某支的头——不打支头提示
     printJson(exportSubtree(doc.root, doc.nodeHashes));
     return 0;
   }
   const choices = parseChooseArgs(opts.choose, (ref) => resolveInMap(doc.nodeHashes, ref));
-  return printNodeView(expected, doc.nodeHashes, { choices, marks: marksSummary(body.marks) });
+  return printNodeView(expected, doc.nodeHashes, { choices, outcomes: outcomesSummary(body.outcomes) });
 }
 
 /** 本地与远程共用的机器视图出口：aggregateView 的 full StandardView，stdout 只此一个
- *  JSON 值。extra 只由实例地址源给（出处 source）；marks 是标记汇总（契约第 4 节，两条源
- *  都带 `marks=1` 读——旧 hub 没有这个键、或三个数不齐时为 null，整个不写），排在 source
- *  之后；choices 是 --choose 的选择（POP 3.0.0 §7：两张表相对选择推导，没选完时两表缺省、
- *  choicesNeeded 列出待选，stderr 一行提醒）。 */
+ *  JSON 值。extra 只由实例地址源给（出处 source）；outcomes 是照做结果汇总（契约第 4 节，
+ *  两条源都带 `outcomes=1` 读——旧 hub 没有这个键、或两个数不齐时为 null，整个不写），排在
+ *  source 之后；choices 是 --choose 的选择（POP 3.0.0 §7：两张表相对选择推导，没选完时两表
+ *  缺省、choicesNeeded 列出待选，stderr 一行提醒）。 */
 function printNodeView(
   hash: string,
   nodes: Map<string, PNode>,
-  extra?: { source?: unknown; marks?: unknown; choices?: ChoiceSelection[] },
+  extra?: { source?: unknown; outcomes?: unknown; choices?: ChoiceSelection[] },
 ): number {
   // full：机器视图带每步正文，AI 一次读全免逐哈希往返
   const view = aggregateView(hash, nodes, { full: true, ...(extra?.choices !== undefined ? { choices: extra.choices } : {}) });
@@ -243,7 +248,7 @@ function printNodeView(
   printJson({
     ...view,
     ...(extra?.source !== undefined ? { source: extra.source } : {}),
-    ...(extra?.marks !== undefined && extra.marks !== null ? { marks: extra.marks } : {}),
+    ...(extra?.outcomes !== undefined && extra.outcomes !== null ? { outcomes: extra.outcomes } : {}),
   });
   return 0;
 }
