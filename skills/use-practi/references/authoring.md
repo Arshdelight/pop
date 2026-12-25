@@ -93,7 +93,7 @@ Remove values specific to the author that a reproducer won't reuse: own repos, a
 
 The version message is public surface too: the version list of a public practice is readable by anyone, so a `push -m` message follows the same rules as the document body. Clearing one afterwards means `history reword` (`--dry-run` shows the result first).
 
-A mark's `--note` and `--ref` descriptions are public text too: the same rules apply. A failure reason tends to carry your own paths and machine names — generalize them before `practi mark set`.
+An outcome's `--note` and `--ref` descriptions are public text too: the same rules apply. A failure reason tends to carry your own paths and machine names — generalize them before `practi outcome set`.
 
 ### Bounded
 

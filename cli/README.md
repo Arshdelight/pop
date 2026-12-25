@@ -89,7 +89,7 @@ The long form of each command — options, outputs, the error each failure produ
 ### Writing loop
 
 ```bash
-practi new <name> [--from <file|->]          # a draft: a skeleton, or prefilled from a JSON document
+practi new <name> [--from <file|->] [--wip]  # a draft: a skeleton, or prefilled from a JSON document; --wip starts it unfinished
 practi pull <ref> [draft] [--rev <hash|vN>]   # one POP into a draft (a head, one commit, any node by hash)
 practi edit <draft> [--open] [--editor <cmd>] # the draft's path, provenance, base, whether it changed
 practi lint <draft|file> [--choose <node-hash>:<branch-hash>…]
@@ -98,6 +98,7 @@ practi lint <draft|file> [--choose <node-hash>:<branch-hash>…]
 practi blob add [<draft>] <file-or-url> [--name <n>] [--at "<step name>"]
                                               # stage attachment bytes; with a draft (+ --at) attach them
 practi push <draft> [--to <owner>/<name>[@branch]] [--base <hash|vN>] [--amend] [--force] [--no-origin] [-m <msg>]
+practi wip [on|off] [<draft>]                # mark the draft unfinished — a pushed wip version stays out of search
 practi ls                                     # your drafts — the resume surface for an agent
 ```
 
@@ -138,7 +139,7 @@ practi delete <ref> --yes [--dry-run] · practi transfer <ref> --to <org> --yes
 practi branch <ref> · practi branch <ref>[@<branch>] <branch> [--from <hash|vN>] · practi branch -d <ref> <branch>
 practi issue list <ref> · issue new <ref> --title "…" [--body "…"] · issue show <ref> <n> · issue comment <ref> <n> -m "…" · issue comment <ref> <n> --delete <id> · issue close|reopen <ref> <n>
 practi notifications [-n N] [--since <date>] [--until <date>] · practi notifications read [--id <id>…]
-practi mark set <hash> --state referencing|useful|not_useful · mark unset <hash> · mark list <hash> · mark list --mine [--page <n>]   # how a node worked for you (one mark per account and node)
+practi outcome set <hash> --state useful|not_useful · outcome unset <hash> · outcome list <hash> · outcome list --mine [--page <n>]   # how following a node worked (one outcome per account and node)
 practi collaborator list|invite|role|remove <ref> … · collaborator invitations · accept <id> · reject <id>
 ```
 

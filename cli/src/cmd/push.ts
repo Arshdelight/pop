@@ -19,7 +19,7 @@ import {
   type DirectInstanceView,
 } from '../client.js';
 import { CliError, EXIT, hubErrorMessage, hubFailure, UsageError } from '../cli/errors.js';
-import { originRejectedHint } from '../cli/hub-hints.js';
+import { originRejectedHint, wipRejectedHint } from '../cli/hub-hints.js';
 import { hint, printJson } from '../cli/output.js';
 import { printQualityHints } from '../quality.js';
 import { shortHash } from '../render.js';
@@ -522,7 +522,7 @@ export async function runPush(opts: PushOpts): Promise<number> {
           `attach the real file with practi blob add ${name} <file> --at <node>, then push again`,
         );
       }
-      throw await hubFailure(res, originRejectedHint(body, staged.document), grantedScopes(dataDir));
+      throw await hubFailure(res, originRejectedHint(body, staged.document) ?? wipRejectedHint(body, staged.document), grantedScopes(dataDir));
     };
 
     /* ── 成功后（第 8、9 步）：写回工作稿、更新 meta、--public 收口、stdout ── */
@@ -609,6 +609,10 @@ export async function runPush(opts: PushOpts): Promise<number> {
             `remove that version with practi history drop ${ref} ${blockedBy.seq}; ` +
             'if the same step is rejected again, change it and push --amend',
         );
+      }
+      // 过渡态（POP 3.1.0）：推上去的文档根带 wip——后果与做完的出路说清
+      if (staged.document.wip === true) {
+        hint('这篇标为未完成，不进检索；做完了跑 practi wip off 再推送');
       }
       printJson({
         practice: `${owner}/${instName}`,

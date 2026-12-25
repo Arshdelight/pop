@@ -266,7 +266,7 @@ export async function runSearchRemote(opts: SearchRemoteOpts): Promise<number> {
   return 0;
 }
 
-/** 节点行的机器形态（键名与顺序照 docs/output-contract.md 第四节）。marks 是标记三个数
+/** 节点行的机器形态（键名与顺序照 docs/output-contract.md 第四节）。outcomes 是照做结果两个数
  *  （契约第 4 节，排在 origin_count 之后）：hub 行里有才写——旧版 hub 不给这个键就不写，
  *  不补零；匿名请求，没有 mine */
 function nodeRow(r: RemoteNode): Record<string, unknown> {
@@ -279,7 +279,7 @@ function nodeRow(r: RemoteNode): Record<string, unknown> {
     ref_count: r.refCount,
     author_ref_count: r.authorRefCount,
     origin_count: r.originCount,
-    ...(r.marks !== undefined ? { marks: r.marks } : {}),
+    ...(r.outcomes !== undefined ? { outcomes: r.outcomes } : {}),
     root_hash: r.rootHash,
     source:
       r.source === null

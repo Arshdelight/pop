@@ -22,6 +22,27 @@ export function originRejectedHint(body: Record<string, unknown>, doc?: unknown)
 }
 
 /**
+ * push 的文档被 hub 以 E_SCHEMA 拒收且消息指向 wip 字段时（老 hub 不认识 POP 3.1.0 的
+ * 过渡态字段——SDK 对不认识的字段回「unknown field "<名>"」）的专项 hint：两条路——等
+ * hub 升级，或先 practi wip off 再推。前提核验：推的文档根上真带 wip 才给（别的 E_SCHEMA
+ * 不冒充这条）。doc 可以是单篇文档或 force 全链的文档数组。其余 E_SCHEMA 返回 undefined，
+ * 走调用处既有口径。
+ */
+export function wipRejectedHint(body: Record<string, unknown>, doc?: unknown): string | undefined {
+  if (body.code !== 'E_SCHEMA') return undefined;
+  const message = typeof body.message === 'string' ? body.message : '';
+  if (!message.includes('unknown field "wip"')) return undefined;
+  if (doc !== undefined && !docHasWip(doc)) return undefined;
+  return '这个 hub 还不认识“未完成”（wip） — 等它升级，或先跑 practi wip off 再推（工作稿还在，版本没落）';
+}
+
+/** 文档（或 force 全链的文档数组）的根上带 `wip: true` 才算——wip 只合法在根，别处不算数 */
+function docHasWip(doc: unknown): boolean {
+  if (Array.isArray(doc)) return doc.some((d) => docHasWip(d));
+  return typeof doc === 'object' && doc !== null && (doc as Record<string, unknown>).wip === true;
+}
+
+/**
  * hub 短信码、改名与别名类错误的专项 hint（key = hub 的 code；code 本身原样透传不改写）。
  * account rename 与 alias 命令共用这张表，不要复制。
  * 429 的两个码（rateLimited、smsQuotaExhausted）不给 hint。

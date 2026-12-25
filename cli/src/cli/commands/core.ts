@@ -1,4 +1,5 @@
 import { runDraftNew, runDraftEdit, runDraftPull, runDraftLs } from '../../cmd/drafts.js';
+import { runWip } from '../../cmd/wip.js';
 import { runPush } from '../../cmd/push.js';
 import { runShow } from '../../cmd/show.js';
 import { runLog } from '../../cmd/log.js';
@@ -16,7 +17,7 @@ import { str, type CommandSpec } from '../command.js';
 export const coreCommands: CommandSpec[] = [
   {
     name: 'new',
-    usage: ['new <name> [--from <file|->]'],
+    usage: ['new <name> [--from <file|->] [--wip]'],
     summary: 'create a working draft (no network)',
     notes: [
       'the draft lives in the config home as drafts/<name>.json — a plain pop',
@@ -25,17 +26,23 @@ export const coreCommands: CommandSpec[] = [
       'content is not validated — check the file first with practi lint <file>',
       '(read-only), or the draft with lint and push; in-document from wires are',
       'rewritten to "@<step name>"',
+      '--wip starts it as work in progress: `wip: true` on the root practice',
+      '(the skeleton is then a practice with a starter step) — a version pushed',
+      'in this state stays out of search; finish it with practi wip off',
     ],
     options: {
       from: { type: 'string' as const },
+      wip: { type: 'boolean' as const },
     },
     optionNotes: {
       from: 'seed the draft from a JSON document file ("-" reads stdin); not validated, in-document from wires become "@<step name>" — practi lint <file> checks it first, read-only',
+      wip: 'mark the draft unfinished — `wip: true` on the root practice (the document must be a practice with at least one step)',
     },
     run: (args) =>
       runDraftNew({
         positional: args.positionals,
         from: args.values.from as string | undefined,
+        wip: args.values.wip === true,
         dataDir: str(args.values['data-dir']),
       }),
   },
@@ -110,6 +117,28 @@ export const coreCommands: CommandSpec[] = [
         positional: args.positionals,
         open: args.values.open === true,
         editor: args.values.editor as string | undefined,
+        dataDir: str(args.values['data-dir']),
+      }),
+  },
+  {
+    name: 'wip',
+    usage: ['wip [on|off] [<draft>]'],
+    summary: 'mark a working draft unfinished (wip), clear it, or report the current state',
+    notes: [
+      '`wip: true` on the draft\'s root practice is the author\'s own statement',
+      'that the practice is not finished (POP 3.1.0): on sets it, off removes it,',
+      'with neither, the current state is reported (the draft name and wip)',
+      '',
+      'a version pushed in this state is a real version — anyone with the link or',
+      'the instance page reads it, but it stays out of search and discovery;',
+      'finishing the practice is practi wip off and pushing again (the flag',
+      'participates in the hash, so that is a new version); the root must be a',
+      'practice with at least one step — a single action cannot be unfinished',
+    ],
+    positionals: { max: 2 },
+    run: (args) =>
+      runWip({
+        positional: args.positionals,
         dataDir: str(args.values['data-dir']),
       }),
   },
@@ -282,8 +311,8 @@ export const coreCommands: CommandSpec[] = [
       'branches; while any choice on the path is undecided the two lists are',
       'absent and choicesNeeded names what is missing (hash prefixes ≥4 hex OK)',
       '',
-      'the top-level `marks` gives three counts side by side (referencing,',
-      'useful, not_useful) and `mine` — your own mark or null; --doc does not',
+      'the top-level `outcomes` gives two counts side by side (useful,',
+      'not_useful) and `mine` — your own outcome or null; --doc does not',
       'carry it',
     ],
     options: {
@@ -338,7 +367,7 @@ export const coreCommands: CommandSpec[] = [
       '--node searches the hub for steps (nodes) that are publicly readable, each',
       'with its hash, review state, how many independent pushers include it verbatim,',
       'how many declared origins it carries and the practice it comes from;',
-      'each --node row also carries the same three mark counts under `marks`',
+      'each --node row also carries the outcome counts under `outcomes`',
       'a multi-word query is ANDed word by word; when nothing matches all',
       "of them, term_hits gives each word's own hit count",
       'a query is required',
