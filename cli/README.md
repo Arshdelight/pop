@@ -138,6 +138,7 @@ practi delete <ref> --yes [--dry-run] · practi transfer <ref> --to <org> --yes
 practi branch <ref> · practi branch <ref>[@<branch>] <branch> [--from <hash|vN>] · practi branch -d <ref> <branch>
 practi issue list <ref> · issue new <ref> --title "…" [--body "…"] · issue show <ref> <n> · issue comment <ref> <n> -m "…" · issue comment <ref> <n> --delete <id> · issue close|reopen <ref> <n>
 practi notifications [-n N] [--since <date>] [--until <date>] · practi notifications read [--id <id>…]
+practi mark set <hash> --state referencing|useful|not_useful · mark unset <hash> · mark list <hash> · mark list --mine [--page <n>]   # how a node worked for you (one mark per account and node)
 practi collaborator list|invite|role|remove <ref> … · collaborator invitations · accept <id> · reject <id>
 ```
 

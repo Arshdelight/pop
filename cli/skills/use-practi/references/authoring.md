@@ -93,6 +93,8 @@ Remove values specific to the author that a reproducer won't reuse: own repos, a
 
 The version message is public surface too: the version list of a public practice is readable by anyone, so a `push -m` message follows the same rules as the document body. Clearing one afterwards means `history reword` (`--dry-run` shows the result first).
 
+A mark's `--note` and `--ref` descriptions are public text too: the same rules apply. A failure reason tends to carry your own paths and machine names — generalize them before `practi mark set`.
+
 ### Bounded
 
 One document is one thing a reader pulls up and follows end-to-end for a single trigger. Sessions are time units; practices are structural ones — "record a session" means extracting the *practices* the session produced (zero, one, or several documents). Split when the parts would be invoked by different triggers or share few or no steps; if what remains has 1–2 steps and no judgment content, it was an action — don't manufacture a document around it.
