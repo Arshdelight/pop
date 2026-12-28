@@ -3,7 +3,7 @@ import path from 'node:path';
 import matter from 'gray-matter';
 import { stringify as stringifyYaml } from 'yaml';
 import { PracticeError } from './errors.js';
-import { createFromDoc } from './doc.js';
+import { createFromDoc } from './store.js';
 import { exportSubtree } from './export.js';
 import { readBlob, resolveNodeRef, storeBlob, type Workspace } from './store.js';
 import type { Attachment } from './model.js';

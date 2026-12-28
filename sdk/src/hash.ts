@@ -1,13 +1,20 @@
-import { createHash } from 'node:crypto';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import {
   HASH_PREFIX, MAX_JSON_DEPTH, MAX_NODE_DEPTH, canonicalOrigin, compareByCodePoint,
   isHashFormat, isRecord, type ActionNode, type PracticeNode,
 } from './model.js';
 import { PracticeError } from './errors.js';
 
+/** SHA-256 的十六进制摘要。实现用 @noble/hashes（纯 JS、同步、可审计）：同一份代码在 Node
+ *  与浏览器里结果逐字节一致，不依赖 node:crypto——浏览器入口 ./core 靠它成立 */
+function sha256Hex(data: Uint8Array): string {
+  return bytesToHex(sha256(data));
+}
+
 /** §3.2 blob identity (§5): content hash of arbitrary bytes */
 export function blobHash(bytes: Uint8Array): string {
-  return HASH_PREFIX + createHash('sha256').update(bytes).digest('hex');
+  return HASH_PREFIX + sha256Hex(bytes);
 }
 
 /**
@@ -147,5 +154,5 @@ function hashNode(node: HashableNode, depth: number): string {
     // 不带它的文档身份不变
     if (node.wip === true) payload.wip = true;
   }
-  return `sha256:${createHash('sha256').update(stableStringify(payload), 'utf8').digest('hex')}`;
+  return `sha256:${sha256Hex(new TextEncoder().encode(stableStringify(payload)))}`;
 }

@@ -6,6 +6,10 @@ import { parse as parseYaml } from 'yaml';
 import { PracticeError } from './errors.js';
 import { computeNodeHash } from './hash.js';
 import { parseNodeFromMatter, type PNode } from './model.js';
+import {
+  buildPlannedNode, collectHashes, indexNames, plan, resolveFroms, resolveLabels, resolveMediaRefs,
+  type PlanCtx, type Planned,
+} from './doc.js';
 
 export const CONFIG_FILE = 'practice.yaml';
 export const NODES_DIR = 'nodes';
@@ -186,3 +190,51 @@ export function readBlob(root: string, hash: string): Buffer | null {
   const p = blobPath(root, hash);
   return fs.existsSync(p) ? fs.readFileSync(p) : null;
 }
+
+export /** Persist a built tree; the parent is saved first, then inline children — order is irrelevant, each node is an independent content-addressed file */
+function persistTree(root: string, p: Planned, created: string[]): PNode {
+  const { node, hash } = buildPlannedNode(p);
+  saveNode(root, node); // recomputes the hash internally — same value, idempotent write
+  created.push(hash);
+  for (const c of p.children) {
+    if (c.kind === 'inline') persistTree(root, c.node, created);
+  }
+  return node;
+}
+
+/**
+ * Import a document: parse → validate → build → persist; the whole tree lands
+ * in the workspace, each node under its own hash. Returns the root hash and
+ * the hashes of all created nodes.
+ */
+export function createFromDoc(ws: Workspace, doc: unknown): { root: string; created: string[]; count: number } {
+  const ctx: PlanCtx = { ws };
+  const root = plan(ctx, doc, '$');
+
+  resolveMediaRefs(root);
+
+  // Authoring sugar first: labels become hashes before anything is hashed or persisted
+  const nameIndex = new Map<string, Planned[]>();
+  indexNames(root, nameIndex);
+  resolveLabels(root, nameIndex, new Set());
+
+  const docHashes = new Set<string>();
+  collectHashes(root, docHashes);
+  resolveFroms(root, docHashes, ws, nameIndex);
+
+  const created: string[] = [];
+  const rootNode = persistTree(ws.root, root, created);
+  return { root: computeNodeHash(rootNode), created, count: created.length };
+}
+
+/**
+ * Pure import (no persistence): parse → validate → build, returning the tree,
+ * its Merkle root hash, and every node's hash → node. For transports that keep
+ * their own store (a hub), the document is imported without touching the
+ * content-addressed workspace.
+ *
+ * Two transport-layer differences from createFromDoc:
+ * - ChildRefs are E_DANGLING — the importing transport resolves them first
+ *   (hub pattern: expand { hash } against its own store before parsing)
+ * - inputs.from must be document-internal (self-contained, spec §9)
+ */
