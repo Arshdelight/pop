@@ -17,7 +17,7 @@ Check every document against these before committing it.
 | Step `name` | verb + object — “擦干表面并撒盐” | a topic (“锅温”), a note (“提示词写法”), history (“已弃用”, “备用”, “v2”) |
 | Step `description` | the one-line summary shown in the table of contents. ≤ 25 Chinese characters / 15 English words | missing |
 | Step `inputs` | everything the reader has to get: each material, tool, account, file and fact they are not presumed to already have, plus the products of earlier steps (`from`). This is where *what you need* comes from | a tool the reader has to get but the step does not declare; something the reader is presumed to have or thinks up on the spot; a list standing in for the things to get (see **Flows**) |
-| Step `content` | **how** — exact: values, commands, the names of buttons and menu items | the done-when check (that is `outputs`), warnings (that is `notice`), restating inputs or outputs |
+| Step `content` | **how** — a plain lead sentence (see **Voice**), then exact: values, commands, the names of buttons and menu items | the done-when check (that is `outputs`), warnings (that is `notice`), restating inputs or outputs |
 | Step `notice` | what tends to go wrong here and what to do instead. Optional: one or two sentences, only when there is one | instructions, encouragement, background; anything already in `content` |
 | Step `outputs` | what the step yields, with the done-when check as `spec` | missing (that is the CLI's `W_NO_VERIFY`) |
 | Structure | `seq` by default. `choice`, `loop`, `par` only where the reader's path branches, repeats, or truly does not care about order. Phases (nested practices) past 8 steps | a structure that mirrors the order *you* happened to try things |
@@ -34,6 +34,15 @@ Time and level are optional. Add a time only when it changes the reader's decisi
 - **One action per step.** If you cannot write a single done-when check for the whole step, it is two steps.
 - The CLI's `W_CONTENT_LONG` fires at 2000 characters of prose. That is a floor for "several steps are sharing one node" — never a target. The exemplars average 60–120 characters per step.
 
+### Voice — write it to be read
+
+No lint checks this. It is still a rule: the reader opens the page and reads `content` top to bottom, and a wall of parameters is not readable.
+
+- **An action is one operation (工序).** One transform, one check, one install. When `content` needs “先…再…然后…” to chain three or more transforms, it is a practice: make each transform an action, wire them with `from`, and open the practice with one or two plain sentences on what its steps together do.
+- **Lead with a plain sentence, then the numbers.** Open `content` with what this step does and — only when it is not obvious — why; then give the exact values. The lead is one or two sentences in everyday words, with no parameter names.
+- **One thing per paragraph.** Separate paragraphs with a blank line (`\n\n`), and put a blank line before a fenced code block — without it the block renders as inline code. Use a list for three or more parallel parameters.
+- A threshold that needs explaining gets a short clause where it stands (“容差 1.4，再大就吃掉细节”) when it fits; otherwise it belongs in `notice`.
+
 ### Detail: keep vs cut
 
 “Detailed” means *exact where it matters*, not *complete*.
@@ -44,7 +53,7 @@ Time and level are optional. Add a time only when it changes the reader's decisi
 
 - **A warning the reader needs goes in `notice`** on the step where it bites — what goes wrong → what to do instead, one or two sentences (“不要用 X——会 Y”). Routes you tried and dropped, tool comparisons, post-mortems: out of the document altogether; POP has no place for them.
 - **Values that were only true for you**: one-off coordinates, your machine names and paths, timestamps, “本例” numbers nobody can reuse.
-- **Background, tool manuals, option lists, parameter sweeps.** One line where it is used, at most.
+- **Background, tool manuals, option lists, parameter sweeps.** One line where it is used, at most — the lead sentence under **Voice** is that line.
 - **History words**: 已弃用 / 备用 / 原方案 / v1 / deprecated / legacy. The document is the current route; history lives in the commit chain.
 - **Raw output and logs.** Keep only the one line the reader must compare against.
 - **Anything the root page already says.**
