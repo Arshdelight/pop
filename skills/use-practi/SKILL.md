@@ -74,7 +74,7 @@ Every command prints **exactly one JSON value** on stdout and nothing else. Read
 
 This file carries the core path — read, author, publish. Two companions load on demand; read the one that matches the job:
 
-- `references/authoring.md` — the writing-quality standards (shape of a good practice, size budget, keep vs cut, flows, reader's perspective, sanitization, bounded) and the five exemplars with what to learn from each.
+- `references/authoring.md` — the writing-quality standards (shape of a good practice, size budget, voice, keep vs cut, flows, reader's perspective, sanitization, bounded) and the five exemplars with what to learn from each.
 - `references/cli.md` — the complete hub command surface: attachments, versions and history, branches, search semantics, discussions, accounts and scopes, collections, organizations, collaborators, aliases, `practi api`, error codes.
 
 ## Writing a document
@@ -83,8 +83,8 @@ This file carries the core path — read, author, publish. Two companions load o
 |---|---|---|
 | `name` | both | display label (required); renaming changes the hash like any edit |
 | `description` | both | one line — what this skill does, for discovery/selection |
-| `content` | both | **how** to do it — nothing else (trimmed for the hash) |
-| `notice` | both | caveats and pitfalls: what tends to go wrong here and what to do instead. Optional — fill it only when there is one. Never fold a notice into `content` |
+| `content` | both | **why, then how** — the reason in a plain sentence, then what to do exactly; nothing else (trimmed for the hash) |
+| `notice` | both | a caveat that no single instruction explains (a licence term, a limit of the whole practice). Optional — most steps have none. A pitfall that explains an instruction is its why and belongs in `content`, not here |
 | `op` | practice | `seq` (default, ordered) · `par` parallelizable · `choice` alternatives · `loop` repetition (`{mode:"count",count:N}` or `{mode:"until",until:"<prose>"}`) · `set` directory view, no aggregation |
 | `children` | practice | inline subtrees (recursive, same shape) or `{ "hash": … }` references to POPs already on the hub — interchangeable, same identity either way |
 | `inputs` | action | what the reader has to get: `name` + optional `spec` for every material, tool, account, file and fact the reader is not presumed to already have; `from` when it is another step's output |
@@ -99,21 +99,21 @@ Documents carry **no history fields**: a document is a pure content snapshot. Ve
 {
   "name": "Make tea",
   "description": "From kettle to cup",
+  "notice": "Caffeinated — not for late evenings.",
   "children": [
     { "name": "Boil water", "description": "Heat the water to a rolling boil.",
-      "content": "Fill the kettle and switch it on.",
-      "notice": "Do not overfill the kettle.",
+      "content": "An overfilled kettle splashes over at a rolling boil, so fill it no more than half and switch it on.",
       "inputs": [{ "name": "kettle" }],
       "outputs": [{ "name": "boiling water", "spec": "100°C" }] },
     { "name": "Pour", "description": "Fill the cup.",
-      "content": "Pour along the wall.",
+      "content": "Water poured straight onto the leaves scalds them and turns the tea bitter, so pour along the wall of the cup.",
       "inputs": [{ "name": "boiling water", "from": "@Boil water" }, { "name": "tea leaves", "spec": "2 g" }],
       "outputs": [{ "name": "cup of tea", "spec": "85°C" }] }
   ]
 }
 ```
 
-This one already follows the standard: each step declares what the reader has to get (`kettle` and `tea leaves` from outside, `boiling water` from the first step) and what it yields; `content` is only the how; the one pitfall is a `notice`. From this the SDK derives the practice's *what you need* — kettle, tea leaves — and *what you get* — a cup of tea.
+This one already follows the standard: each step declares what the reader has to get (`kettle` and `tea leaves` from outside, `boiling water` from the first step) and what it yields; each `content` gives the why and then the how; the caveat on the root is a `notice` because it explains no single step. From this the SDK derives the practice's *what you need* — kettle, tea leaves — and *what you get* — a cup of tea.
 
 Rules that bite:
 
@@ -129,7 +129,7 @@ A practice is read by someone who was not there, on a page you do not control. E
 
 1. **The card** — the root `name` and `description`. That is all a stranger has before deciding to open it.
 2. **The root page** — `description`, then two lists the SDK **derives from the steps' `inputs` and `outputs`**: *what you need* (inputs no step supplies) and *what you get* (outputs no step consumes). After them: optional `content`, then a **table of contents** — one card per step, showing each child's `name` and its one-line `description`. Last of all, the optional `notice`: a notice always sits at the bottom of its node.
-3. **Each step** — `description`, *what you get* (its `outputs`), *what you need* (its `inputs`), the `content` (how), and last the optional `notice`.
+3. **Each step** — `description`, *what you get* (its `outputs`), *what you need* (its `inputs`), the `content` (why, then how), and last the optional `notice`.
 4. **The end** — the last step's output says what "done" looks like.
 
 Write for that surface. The two lists are computed, so you never write them — a tool a step uses but does not declare is simply missing from *what you need*. `practi lint <draft>` prints both lists — empty, with `choices_needed` naming what is missing, while a `choice` on the path is undecided; a step without a `description` is a blank line in the table of contents.
@@ -159,14 +159,14 @@ Going public stays an outward action: the user's go-ahead first (step 9 of the r
    - **④ nothing hits → write it yourself.**
    A pasted step keeps its `from` wires as hashes: bring along the steps it points at (`practi show <hash> --doc` prints a whole subtree) or `lint` fails with `E_FLOW_FROM` — the same error meets a consumer whose producing step you edited while its `from` still carries the old hash; the `hint` names the producer, so rewrite it as `"from": "@<step name>"`. A paraphrased copy earns no anchor, and rewording re-rolls the moderation dice on your copy.
 3. **List what the reader does** — not what you did. Three to eight verbs, in order.
-4. **For each step fill four fields**: `inputs` (what the reader has to get) → `content` (how) → `outputs` (what it yields, with the done-when check) → `notice`, only if there is a pitfall.
+4. **For each step fill three fields**: `inputs` (what the reader has to get) → `content` (why, then how) → `outputs` (what it yields, with the done-when check). A `notice` only for a caveat that no single instruction explains.
 5. **Wire the products.** Every input that is another step's output gets `from`.
 6. **Choose the shape.** `seq` unless the reader's path branches (`choice`), repeats (`loop`) or genuinely does not care about order (`par`). Group past 8 steps.
 7. **Start the draft and write it.** Hand-wrote `doc.json`? Check the file first, read-only — `practi lint doc.json` runs every check of step 8 without creating a draft (a JSON syntax error reports its line and column, an unknown field the node path and the allowed fields). Then `practi new <name> --from doc.json` (or `practi new <name>` and write the file at the returned `path`). Attachments: `practi blob add <name> <file> --at "<step name>"` stages the bytes and writes the pointer into that step — reference it from `content` as `![caption](<file name>)`.
 8. **Check it before anything leaves the machine.** `practi lint <name>`: fix every `E_*`; every `W_*` is a prompt to go back and fix the writing. With a `choice` on the path the two lists stay empty and `choices_needed` names what is missing: decide every branch with `--choose <node-hash>:<branch-hash>` (repeatable) and lint prints the lists along that selection. Read the two derived lists — *what you need* must read like the shopping list, *what you get* like the deliverable; ask of every line in the first: *would the reader have to go and get this?* — and of every step: *where does the reader get each thing this step uses? Buy, install, sign up or look up → a line here; “an earlier step gave me a list of them” does not answer it.* Leave the root `content` empty unless the reader needs a line of guidance to do it. Read it once as a newcomer: every question you would have to ask is a missing field; every line you would skip is a cut. Then, when the practice is meant to be shared, run the publication checks in `references/authoring.md`: every step passes **Reader's perspective** — the reader can own every asset a step cites; generalize or cut the ones only you could — then **Sanitized** (author-specific values; the bytes of every attachment included). A practice the user wants private skips both and keeps the full detail.
 9. **Push, then propose going public.** `practi push <name>` lands it **private** — a new practice, or a new version of the one the draft came from. When you report the result, the link is `https://practihub.com/u/<owner>/<name>` — the `/u/` is required. Turning it public (`practi visibility <owner>/<name> public`, or `practi push --public`) is an outward action: without the user's pre-authorization (AGENTS.md wording counts), get their go-ahead first. After going public the head version still has to pass review — usually a few minutes; before handing out the link, wait for the head version's `status` to turn `PUBLISHED` (`practi log <owner>/<name>`) — until then anyone else sees “content unavailable”. If it turns `REJECTED`: the notification names only the category; fix the content and push again with `practi push <name> --amend`, or appeal with `practi appeal submit <owner>/<name> --root <head-hash> --reason "…"`.
 
-Write your own words only for what no subtree covers — notices, acceptance checks, case-specific judgment. When a shared step must diverge, include it verbatim first and vary a copy: variation is evolution material, but it belongs after the anchor.
+Write your own words only for what no subtree covers — the why of each step, acceptance checks, case-specific judgment. When a shared step must diverge, include it verbatim first and vary a copy: variation is evolution material, but it belongs after the anchor.
 
 ## E_ blocks, W_ only prompts
 
