@@ -1,4 +1,5 @@
 import {
+  identityKeyOf,
   isAccessTokenFresh,
   loadIdentity,
   loadLegacyCredentials,
@@ -126,10 +127,11 @@ function refreshTokenOf(id: ResolvedIdentity): string | null {
   return oauthOf(id)?.refresh_token ?? id.legacy?.refresh_token ?? null;
 }
 
-/** 401 竞态收口的重读：同一个账号的身份文件（或旧文件）里现在的 refresh_token；读不到 → null */
+/** 401 竞态收口的重读：同一份身份档案（按记录自己的键——userId / 归一账号名）里现在的
+ *  refresh_token；读不到 → null */
 function reloadedRefreshToken(dataDir: string, id: ResolvedIdentity): string | null {
   if (id.identity) {
-    const fresh = loadIdentity(dataDir, id.identity.username);
+    const fresh = loadIdentity(dataDir, identityKeyOf(id.identity));
     return fresh?.kind === 'oauth' ? fresh.refresh_token : null;
   }
   if (id.legacy) {

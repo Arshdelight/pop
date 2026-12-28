@@ -8,6 +8,7 @@ import { CliError, EXIT, UsageError, hubFailure } from '../cli/errors.js';
 import { HUB_HINTS, ALIAS_FAILURES } from '../cli/hub-hints.js';
 import { parsePublishPermissions, publishKindsOf } from '../cli/permissions.js';
 import { hint, printJson } from '../cli/output.js';
+import { identityKeyOf } from '../credentials.js';
 import { writeSignature } from '../signature.js';
 // 头像上传与账号头像同一条流水线（上限、MIME 表、multipart 拼法共用 account.ts 这一份，别复制）
 import { AVATAR_MIME, AVATAR_MAX_BYTES, BIO_MAX, buildMultipart } from './account.js';
@@ -252,22 +253,23 @@ export async function runAlias(opts: AliasOpts): Promise<number> {
     }
     case 'use': {
       const raw = opts.positional[0] ?? '';
-      // 需要一个可归键的身份：完全没有 → 未登录；PRACTI_TOKEN/旧单文件（username=null）
+      // 需要一个可归键的身份：完全没有 → 未登录；PRACTI_TOKEN/旧单文件（无身份档案）
       // 无法归键 → E_LOCAL
       if (!hasIdentity(dataDir)) throw new NotLoggedInError();
-      const username = requireIdentity(dataDir).username;
-      if (username === null) {
+      const record = requireIdentity(dataDir).identity;
+      if (record === undefined) {
         throw new CliError(
           'E_LOCAL',
           'cannot key a signature to an unnamed env identity — use a stored identity (`practi login`)',
           EXIT.FAILED,
         );
       }
-      const account = normalizeName(username);
+      // 署名键＝身份存储键（2026-12-28 起＝userId，v1 旧档＝归一账号名）；对外仍报账号名
+      const account = normalizeName(record.username);
       const target = normalizeName(raw);
       // 与当前身份账号名不分大小写相等 → 清空该账号的署名记录（回主名）；否则存为署名
       const signature = target === account ? null : target;
-      writeSignature(dataDir, account, signature);
+      writeSignature(dataDir, identityKeyOf(record), signature);
       printJson({ account, signature });
       hint('run `practi me` to confirm');
       return 0;

@@ -10,11 +10,14 @@ import { init, json, pop, restoreHubUrl, tempDataDir, useHubUrl, type PopResult 
 import { createLoopbackSession } from '../src/oauth.js';
 
 /**
- * practi login（2026-12-06 身份分账版）：默认非危险范围（2026-12-16 起含 org:manage）；申请超出登记范围时重新登记；
- * 登录成功凭据落在 accounts/<账号名>.json 并成为当前身份；旧的单文件凭据在登录时迁走。
- * 本地 mock hub 打桩 OAuth 端点 + GET /api/auth/me（按 Bearer 令牌认账号）；浏览器一步由
- * 测试扮演：从 --no-open 打到 stderr 的单行 JSON { authorize_url } 里取 redirect_uri 与
- * state，直打 CLI 自己起的 loopback 回调。登记数按“用例开始时快照 + 增量”断言，不靠等待。
+ * practi login（2026-12-06 身份分账版；2026-12-28 起档案按 hub 的 userId 归档）：
+ * 默认非危险范围（2026-12-16 起含 org:manage）；申请超出登记范围时重新登记；
+ * 登录成功凭据落在 accounts/<userId>.json（schema 2）并成为当前身份（指针 {user_id}），
+ * 同一账号按旧布局存的 v1 残档清掉；旧的单文件凭据在登录时迁走（同样落 v2）。
+ * 本地 mock hub 打桩 OAuth 端点 + GET /api/auth/me（按 Bearer 令牌认账号，应答带
+ * username 与不可变 userId——照真 hub）；浏览器一步由测试扮演：从 --no-open 打到 stderr
+ * 的单行 JSON { authorize_url } 里取 redirect_uri 与 state，直打 CLI 自己起的 loopback
+ * 回调。登记数按“用例开始时快照 + 增量”断言，不靠等待。
  */
 
 const require = createRequire(import.meta.url);
@@ -42,8 +45,8 @@ interface MockHub {
   clientScopes: Map<string, string[]>;
   /** client-info 认为存在的 id（register 发出的 + 测试手动种的老登记） */
   knownClients: Set<string>;
-  /** /api/auth/me：access_token → username */
-  meUsers: Map<string, string>;
+  /** /api/auth/me：access_token → 账号（username 与不可变 userId，照真 hub 的应答两键） */
+  meUsers: Map<string, { username: string; userId: string }>;
   /** 依次发给每次 token 交换的账号名（循环取） */
   accounts: string[];
   accountCursor: number;
@@ -108,7 +111,7 @@ function createMockHub(): Promise<MockHub> {
           hub.accountCursor += 1;
           hub.tokenCounter += 1;
           const access = `access-${hub.tokenCounter}`;
-          hub.meUsers.set(access, username);
+          hub.meUsers.set(access, { username, userId: `uid-${username}` });
           return respond(res, 200, {
             access_token: access,
             refresh_token: `refresh-${hub.tokenCounter}`,
@@ -119,9 +122,9 @@ function createMockHub(): Promise<MockHub> {
         if (req.method === 'GET' && p === '/api/auth/me') {
           const auth = req.headers.authorization ?? '';
           const token = auth.startsWith('Bearer ') ? auth.slice('Bearer '.length) : '';
-          const username = hub.meUsers.get(token);
-          if (username === undefined) return respond(res, 401, { error: 'invalid token' });
-          return respond(res, 200, { username });
+          const who = hub.meUsers.get(token);
+          if (who === undefined) return respond(res, 401, { error: 'invalid token' });
+          return respond(res, 200, { username: who.username, userId: who.userId });
         }
         if (req.method === 'POST' && p === '/api/auth/oauth/revoke') {
           await readBody(req);
@@ -215,17 +218,27 @@ function registryOf(home: string): { schema: number; clients: Record<string, { c
   return JSON.parse(fs.readFileSync(path.join(home, 'practi.client.json'), 'utf8'));
 }
 
+/** mock hub 的不可变 userId（按账号名确定性生成——同一账号多次登录落同一个文件） */
+function userIdOf(username: string): string {
+  return `uid-${username}`;
+}
+
 function identityPathOf(home: string, username: string): string {
-  return path.join(home, 'accounts', `${username}.json`);
+  return path.join(home, 'accounts', `${userIdOf(username)}.json`);
 }
 
 function identityOf(home: string, username: string): Record<string, any> {
   return JSON.parse(fs.readFileSync(identityPathOf(home, username), 'utf8'));
 }
 
+/** current.json 指针里的键（v2＝user_id；v1＝username） */
 function currentOf(home: string): string | null {
   try {
-    return (JSON.parse(fs.readFileSync(path.join(home, 'accounts', 'current.json'), 'utf8')) as { username?: string }).username ?? null;
+    const rec = JSON.parse(fs.readFileSync(path.join(home, 'accounts', 'current.json'), 'utf8')) as {
+      user_id?: string;
+      username?: string;
+    };
+    return rec.user_id ?? rec.username ?? null;
   } catch {
     return null;
   }
@@ -293,11 +306,13 @@ describe('practi login（身份分账版）', () => {
     const identity = identityOf(home, 'tester');
     expect(identity.client_id).toBe(clientId);
     expect(identity.kind).toBe('oauth');
+    expect(identity.schema).toBe(2);
+    expect(identity.user_id).toBe(userIdOf('tester'));
     expect(identity.username).toBe('tester');
     expect(identity.hub).toBe(hub.baseUrl);
     expect(identity.resource).toBe(`${hub.baseUrl}/cli`);
     expect(identity.access_token).toBe('access-1');
-    expect(currentOf(home)).toBe('tester');
+    expect(currentOf(home)).toBe(userIdOf('tester')); // 指针 {user_id}
     // stdout：只有登录结果一个 JSON（--no-open 的授权网址在 stderr）
     const result = json(rs.stdout);
     expect(result).toMatchObject({ username: 'tester', hub: hub.baseUrl });
@@ -306,6 +321,50 @@ describe('practi login（身份分账版）', () => {
     // 授权网址在 stderr 的一行 JSON 里
     const urlLine = rs.stderr.split('\n').find((l) => l.includes('"authorize_url"'));
     expect(urlLine).toBeDefined();
+  });
+
+  it('login 落盘即 v2 并清同账号的 v1 残档：旧布局档删掉、指针指 {user_id}、stdout identity_file 是新路径', async () => {
+    const home = freshHome(hub.baseUrl);
+    // 预置旧布局残档：同账号（tester）按名字归档的 v1 旧档 + 指针 {username}
+    fs.mkdirSync(path.join(home, 'accounts'), { recursive: true });
+    fs.writeFileSync(
+      path.join(home, 'accounts', 'tester.json'),
+      `${JSON.stringify(
+        {
+          schema: 1,
+          kind: 'oauth',
+          username: 'tester',
+          hub: hub.baseUrl,
+          client_id: 'old-client',
+          resource: `${hub.baseUrl}/cli`,
+          scope: 'practice:read',
+          access_token: 'stale-access',
+          refresh_token: 'stale-refresh',
+          expires_at: Date.now() + 3_600_000,
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    fs.writeFileSync(path.join(home, 'accounts', 'current.json'), `${JSON.stringify({ username: 'tester' }, null, 2)}\n`);
+
+    const rs = await driveLogin(home);
+
+    expect(rs.code, `stdout=${rs.stdout} stderr=${rs.stderr}`).toBe(0);
+    // 新档：accounts/<userId>.json，schema 2；旧布局档删掉
+    expect(fs.existsSync(path.join(home, 'accounts', 'tester.json'))).toBe(false);
+    const identity = identityOf(home, 'tester');
+    expect(identity).toMatchObject({
+      schema: 2,
+      kind: 'oauth',
+      user_id: userIdOf('tester'),
+      username: 'tester',
+      access_token: 'access-1',
+    });
+    // 指针换成 {user_id}
+    expect(currentOf(home)).toBe(userIdOf('tester'));
+    // stdout identity_file 是新路径
+    expect(json(rs.stdout).identity_file).toBe(identityPathOf(home, 'tester'));
   });
 
   it('登出后再登录与 --reauth：不再登记，授权与换令牌都带已存的 client_id', async () => {
@@ -438,7 +497,7 @@ describe('practi login（身份分账版）', () => {
     expect(second.code).toBe(0);
 
     expect(accountsOf(home)).toEqual(['amy', 'liz']);
-    expect(currentOf(home)).toBe('amy'); // 后登录的成为当前身份
+    expect(currentOf(home)).toBe(userIdOf('amy')); // 后登录的成为当前身份
 
     const asLiz = await pop(home, ['me', '--as', 'liz']);
     expect(asLiz.code).toBe(0);
@@ -470,7 +529,7 @@ describe('practi login（身份分账版）', () => {
     const before = hub.registrations.length;
     hub.knownClients.add('legacy-client-2007');
     hub.clientScopes.set('legacy-client-2007', SCOPES.split(/\s+/));
-    hub.meUsers.set('legacy-access', 'olduser');
+    hub.meUsers.set('legacy-access', { username: 'olduser', userId: userIdOf('olduser') });
     fs.writeFileSync(
       path.join(home, 'practi.auth.json'),
       JSON.stringify({
@@ -488,11 +547,13 @@ describe('practi login（身份分账版）', () => {
     const rs = await driveLogin(home); // 登录 tester
     expect(rs.code).toBe(0);
     expect(fs.existsSync(path.join(home, 'practi.auth.json'))).toBe(false); // 旧文件没了
-    expect(identityOf(home, 'olduser').client_id).toBe('legacy-client-2007'); // 迁成自己的身份
+    expect(identityOf(home, 'olduser').client_id).toBe('legacy-client-2007'); // 迁成自己的身份（v2）
+    expect(identityOf(home, 'olduser').schema).toBe(2);
+    expect(identityOf(home, 'olduser').user_id).toBe(userIdOf('olduser'));
     expect(identityOf(home, 'olduser').hub).toBe(hub.baseUrl);
     expect(identityOf(home, 'olduser').refresh_token).toBe('legacy-refresh');
     expect(identityOf(home, 'tester')).toBeTruthy();
-    expect(currentOf(home)).toBe('tester'); // 旧迁移不抢当前身份
+    expect(currentOf(home)).toBe(userIdOf('tester')); // 旧迁移不抢当前身份
     expect(hub.registrations).toHaveLength(before + 1); // 登记照常一条（新登录自己的）
 
     // 过期的旧文件：登录后旧文件没了、没有多出身份
@@ -513,7 +574,7 @@ describe('practi login（身份分账版）', () => {
     expect(rs2.code).toBe(0);
     expect(fs.existsSync(path.join(home2, 'practi.auth.json'))).toBe(false);
     expect(accountsOf(home2)).toEqual(['tester']);
-    expect(currentOf(home2)).toBe('tester');
+    expect(currentOf(home2)).toBe(userIdOf('tester'));
   });
 
   it('自动生成的账号名（u- 加 10 位随机）：stderr 提示改名命令与首次免费；普通名字不出这一行', async () => {

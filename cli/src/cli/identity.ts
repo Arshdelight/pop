@@ -3,9 +3,10 @@ import { EXIT } from './exit.js';
 import { hint } from './output.js';
 import { hubUrl } from './hub.js';
 import {
-  currentIdentityName,
+  currentIdentityRec,
+  listIdentities,
   listIdentityNames,
-  loadIdentity,
+  loadIdentityByName,
   loadLegacyCredentials,
   type Identity,
   type LegacyCredentials,
@@ -100,13 +101,14 @@ export function resolveIdentity(dataDir: string): ResolvedIdentity {
   }
 
   if (selectedAs !== undefined) {
-    const name = selectedAs.toLowerCase();
-    const id = loadIdentity(dataDir, name);
+    // 名字不再是文件名（2026-12-28 起档案按 userId 归档）：扫 accounts/ 按记录的 username 匹配
+    const id = loadIdentityByName(dataDir, selectedAs);
     if (id === null) {
       const stored = listIdentityNames(dataDir);
       if (stored.length > 0) {
         throw new NotLoggedInError(
-          `no stored identity for "${selectedAs}" — stored: ${stored.join(', ')} — run \`practi login\` to add one`,
+          `no stored identity for "${selectedAs}" — stored: ${stored.join(', ')} — run \`practi login\` to add one — ` +
+            'renamed on the hub recently? run `practi me` once to refresh stored names',
         );
       }
       throw new NotLoggedInError();
@@ -114,16 +116,13 @@ export function resolveIdentity(dataDir: string): ResolvedIdentity {
     return fromStoredIdentity('named', id, hub);
   }
 
-  const current = currentIdentityName(dataDir);
-  if (current !== null) {
-    const id = loadIdentity(dataDir, current);
-    if (id !== null) return fromStoredIdentity('current', id, hub);
-  }
+  const current = currentIdentityRec(dataDir);
+  if (current !== null) return fromStoredIdentity('current', current, hub);
 
-  const names = listIdentityNames(dataDir);
-  if (names.length === 1) {
-    const id = loadIdentity(dataDir, names[0]!);
-    if (id !== null) return fromStoredIdentity('only', id, hub);
+  const identities = listIdentities(dataDir);
+  const names = [...new Set(identities.map((rec) => rec.username))].sort();
+  if (identities.length === 1 && identities[0] !== undefined) {
+    return fromStoredIdentity('only', identities[0], hub);
   }
 
   const legacy = loadLegacyCredentials(dataDir);
@@ -163,5 +162,5 @@ export function hasIdentity(dataDir: string): boolean {
 /** 这台配置家从没登录过（没有身份文件、没有旧的单文件），也没用 --as 点名——只有这时读命令才降级成
  *  匿名请求（client.ts readFetch）。盘上有身份却解析不出可用的（要 --as、凭据已死）不算：那是登录了的事。 */
 export function neverLoggedIn(dataDir: string): boolean {
-  return listIdentityNames(dataDir).length === 0 && loadLegacyCredentials(dataDir) === null && selectedAs === undefined;
+  return listIdentities(dataDir).length === 0 && loadLegacyCredentials(dataDir) === null && selectedAs === undefined;
 }

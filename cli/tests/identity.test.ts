@@ -5,31 +5,59 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { init, json, pop, tempDataDir, useHubUrl, restoreHubUrl } from './helpers.js';
 import {
-  currentIdentityName,
+  currentIdentityKey,
+  currentIdentityRec,
   deleteIdentity,
   identityFilePath,
+  identityKeyOf,
   listIdentityNames,
   loadIdentity,
+  loadIdentityByName,
+  migrateIdentityToUserId,
+  migrateSignatureKey,
   renameIdentity,
   saveIdentity,
   setCurrentIdentity,
+  updateIdentityUsername,
   type Identity,
 } from '../src/credentials.js';
 import { hasIdentity, resolveIdentity, selectIdentity, NotLoggedInError } from '../src/cli/identity.js';
 import { isAccessTokenFresh } from '../src/credentials.js';
 
 /**
- * 身份解析（2026-12-06 身份分账）：PRACTI_TOKEN > --as > 当前身份 > 唯一身份 > 旧的单文件。
- * 解析函数是纯本地操作，直接调（不起子进程）；请求层（AK/裸令牌 401 不重试、oauth 过期续签
- * 回写）起子进程打本地假 hub。测试全程不联网。
+ * 身份解析（2026-12-06 身份分账；2026-12-28 起档案按 hub 的 userId 归档）：PRACTI_TOKEN >
+ * --as > 当前身份 > 唯一身份 > 旧的单文件。解析函数是纯本地操作，直接调（不起子进程）；
+ * 请求层（AK/裸令牌 401 不重试、oauth 过期续签回写）起子进程打本地假 hub。测试全程不联网。
  */
 
 const DEFAULT_HUB = 'https://practihub.com';
+/** 假 userId（uuid 形）——v2 档案的文件名与署名键 */
+const USER_ID = '0aa2b38e-1f55-4c32-9bb6-cc40120fd0ac';
 
-function oauthIdentity(hub: string, overrides: Partial<Extract<Identity, { kind: 'oauth' }>> = {}): Extract<Identity, { kind: 'oauth' }> {
+type OAuthRec = Extract<Identity, { kind: 'oauth' }>;
+
+function oauthIdentity(hub: string, overrides: Partial<OAuthRec> = {}): OAuthRec {
   return {
     schema: 1,
     kind: 'oauth',
+    username: 'liz',
+    hub,
+    client_id: 'c-1',
+    resource: `${hub}/cli`,
+    scope: 'practice:read practice:write',
+    client_name: 'practi cli',
+    access_token: 'access-1',
+    refresh_token: 'refresh-1',
+    expires_at: Date.now() + 3_600_000,
+    ...overrides,
+  };
+}
+
+function oauthIdentityV2(hub: string, overrides: Partial<Extract<Identity, { schema: 2 }>> = {}): Extract<Identity, { schema: 2 }> {
+  return {
+    schema: 2,
+    kind: 'oauth',
+    user_id: USER_ID,
     username: 'liz',
     hub,
     client_id: 'c-1',
@@ -47,6 +75,14 @@ function freshDir(): string {
   const dir = tempDataDir();
   init(dir);
   return dir;
+}
+
+function signatureFile(dir: string): { schema: number; signatures: Record<string, string> } {
+  return JSON.parse(fs.readFileSync(path.join(dir, 'accounts', 'signature.json'), 'utf8'));
+}
+
+function currentPointer(dir: string): { user_id?: string; username?: string } {
+  return JSON.parse(fs.readFileSync(path.join(dir, 'accounts', 'current.json'), 'utf8'));
 }
 
 describe('resolveIdentity（直接调函数）', () => {
@@ -96,23 +132,45 @@ describe('resolveIdentity（直接调函数）', () => {
     expect(hasIdentity(dir)).toBe(true);
   });
 
-  it('一个身份文件（无指针）→ only；有指针 → current', () => {
+  it('v2 档案（accounts/<userId>.json + 指针 {user_id}）：无指针 → only；有指针 → current', () => {
     const dir = freshDir();
-    saveIdentity(dir, oauthIdentity(DEFAULT_HUB));
+    saveIdentity(dir, oauthIdentityV2(DEFAULT_HUB));
+    expect(fs.existsSync(path.join(dir, 'accounts', `${USER_ID}.json`))).toBe(true);
     setCurrentIdentity(dir, null); // saveIdentity 顺手设了当前，清掉才是“无指针”态
     expect(resolveIdentity(dir).source).toBe('only');
-    setCurrentIdentity(dir, 'liz');
+    setCurrentIdentity(dir, oauthIdentityV2(DEFAULT_HUB));
+    expect(currentPointer(dir)).toEqual({ user_id: USER_ID }); // v2 指针写 {user_id}
     const id = resolveIdentity(dir);
     expect(id.source).toBe('current');
     expect(id.username).toBe('liz');
     expect(id.kind).toBe('oauth');
   });
 
-  it('--as 指到存在的 → named；指到不存在的 → 抛错且列出已有的', () => {
+  it('v1 旧档（<名>.json + 指针 {username}）：--as / 当前 / 唯一三条解析路径照常可用（兼容层）', () => {
     const dir = freshDir();
-    saveIdentity(dir, oauthIdentity(DEFAULT_HUB));
-    saveIdentity(dir, oauthIdentity(DEFAULT_HUB, { username: 'amy', client_id: 'c-2' }));
-    setCurrentIdentity(dir, 'liz');
+    // 手写旧布局：v1 档不经 saveIdentity，原样落盘
+    fs.mkdirSync(path.join(dir, 'accounts'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'accounts', 'liz.json'),
+      `${JSON.stringify(oauthIdentity(DEFAULT_HUB), null, 2)}\n`,
+    );
+    // 唯一身份（无指针）
+    expect(resolveIdentity(dir).source).toBe('only');
+    // 当前身份（指针 {username}）
+    fs.writeFileSync(path.join(dir, 'accounts', 'current.json'), `${JSON.stringify({ username: 'liz' }, null, 2)}\n`);
+    const current = resolveIdentity(dir);
+    expect(current.source).toBe('current');
+    expect(current.username).toBe('liz');
+    // --as（按记录的 username 匹配，不按文件名）
+    selectIdentity({ as: 'LIZ' });
+    expect(resolveIdentity(dir).source).toBe('named');
+  });
+
+  it('--as 指到存在的 → named；指到不存在的 → 抛错且列出已有的，带改名刷新提示句', () => {
+    const dir = freshDir();
+    saveIdentity(dir, oauthIdentityV2(DEFAULT_HUB));
+    saveIdentity(dir, oauthIdentityV2(DEFAULT_HUB, { user_id: 'bbb2b38e-1f55-4c32-9bb6-cc40120fd0ac', username: 'amy', client_id: 'c-2' }));
+    setCurrentIdentity(dir, oauthIdentityV2(DEFAULT_HUB));
 
     selectIdentity({ as: 'amy' });
     const id = resolveIdentity(dir);
@@ -127,14 +185,16 @@ describe('resolveIdentity（直接调函数）', () => {
       expect((e as NotLoggedInError).message).toContain('no stored identity for "ghost"');
       expect((e as NotLoggedInError).message).toContain('liz');
       expect((e as NotLoggedInError).message).toContain('amy');
+      // 2026-12-28 起：名字可能是 hub 侧改过的——报错里指路 `practi me` 刷新
+      expect((e as NotLoggedInError).message).toContain('renamed on the hub recently? run `practi me` once to refresh stored names');
     }
     expect(hasIdentity(dir)).toBe(false); // --as 点了不存在的名字算没有
   });
 
   it('PRACTI_TOKEN=prak_… → 退役错误（E_NOT_LOGGED_IN、退出 2、hint 含 practi login）；非 prak_ → static 照旧；static 压过 --as', () => {
     const dir = freshDir();
-    saveIdentity(dir, oauthIdentity(DEFAULT_HUB));
-    setCurrentIdentity(dir, 'liz');
+    saveIdentity(dir, oauthIdentityV2(DEFAULT_HUB));
+    setCurrentIdentity(dir, oauthIdentityV2(DEFAULT_HUB));
     selectIdentity({ as: 'liz' });
 
     // AK 退役（2026-12-11）：prak_ 令牌在身份解析处即拦下，确定性退出 2、零请求
@@ -161,7 +221,7 @@ describe('resolveIdentity（直接调函数）', () => {
 
   it('身份文件的 hub 与 PRACTI_HUB_URL 不等 → E_IDENTITY_HUB_MISMATCH（CLI 上退出码 2）', () => {
     const dir = freshDir();
-    saveIdentity(dir, oauthIdentity('https://else.example.com'));
+    saveIdentity(dir, oauthIdentityV2('https://else.example.com'));
     process.env.PRACTI_HUB_URL = 'http://127.0.0.1:1';
     try {
       resolveIdentity(dir);
@@ -171,7 +231,7 @@ describe('resolveIdentity（直接调函数）', () => {
     }
   });
 
-  it('账号名 con：文件名是 _con.json，读写得回', () => {
+  it('v1 账号名 con：文件名是 _con.json，读写得回（名字键的 Windows 保留名处理照旧）', () => {
     const dir = freshDir();
     saveIdentity(dir, oauthIdentity(DEFAULT_HUB, { username: 'con' }));
     expect(path.basename(identityFilePath(dir, 'con'))).toBe('_con.json');
@@ -182,8 +242,8 @@ describe('resolveIdentity（直接调函数）', () => {
 
   it('盘上有好几个身份却没有当前身份 → E_NOT_LOGGED_IN（退出码 2），列出已有的并提示用 --as', () => {
     const dir = freshDir();
-    saveIdentity(dir, oauthIdentity(DEFAULT_HUB, { username: 'liz' }));
-    saveIdentity(dir, oauthIdentity(DEFAULT_HUB, { username: 'amy', client_id: 'c-2' }));
+    saveIdentity(dir, oauthIdentityV2(DEFAULT_HUB));
+    saveIdentity(dir, oauthIdentityV2(DEFAULT_HUB, { user_id: 'bbb2b38e-1f55-4c32-9bb6-cc40120fd0ac', username: 'amy', client_id: 'c-2' }));
     setCurrentIdentity(dir, null);
     process.env.PRACTI_HUB_URL = DEFAULT_HUB;
     try {
@@ -204,64 +264,163 @@ describe('resolveIdentity（直接调函数）', () => {
 describe('saveIdentity / deleteIdentity / 指针', () => {
   it('saveIdentity 在指针为空时设当前；已有指针时不抢', () => {
     const dir = freshDir();
-    saveIdentity(dir, oauthIdentity(DEFAULT_HUB, { username: 'liz' }));
-    expect(currentIdentityName(dir)).toBe('liz'); // 指针为空 → 顺手设为当前
-    saveIdentity(dir, oauthIdentity(DEFAULT_HUB, { username: 'amy', client_id: 'c-2' }));
-    expect(currentIdentityName(dir)).toBe('liz'); // 已有指针 → 不抢
+    saveIdentity(dir, oauthIdentityV2(DEFAULT_HUB));
+    expect(currentIdentityKey(dir)).toBe(USER_ID); // 指针为空 → 顺手设为当前
+    saveIdentity(dir, oauthIdentityV2(DEFAULT_HUB, { user_id: 'bbb2b38e-1f55-4c32-9bb6-cc40120fd0ac', username: 'amy', client_id: 'c-2' }));
+    expect(currentIdentityKey(dir)).toBe(USER_ID); // 已有指针 → 不抢
   });
 
   it('deleteIdentity：删掉当前身份后剩一个就指那一个，一个不剩就清空指针', () => {
     const dir = freshDir();
-    saveIdentity(dir, oauthIdentity(DEFAULT_HUB, { username: 'liz' }));
-    saveIdentity(dir, oauthIdentity(DEFAULT_HUB, { username: 'amy', client_id: 'c-2' }));
-    saveIdentity(dir, oauthIdentity(DEFAULT_HUB, { username: 'bea', client_id: 'c-3' }));
-    setCurrentIdentity(dir, 'liz');
+    const liz = oauthIdentityV2(DEFAULT_HUB);
+    const amy = oauthIdentityV2(DEFAULT_HUB, { user_id: 'bbb2b38e-1f55-4c32-9bb6-cc40120fd0ac', username: 'amy', client_id: 'c-2' });
+    const bea = oauthIdentityV2(DEFAULT_HUB, { user_id: 'ccc2b38e-1f55-4c32-9bb6-cc40120fd0ac', username: 'bea', client_id: 'c-3' });
+    saveIdentity(dir, liz);
+    saveIdentity(dir, amy);
+    saveIdentity(dir, bea);
+    setCurrentIdentity(dir, liz);
 
-    deleteIdentity(dir, 'liz'); // 删的是当前身份，还剩两个 → 不指（指针清空）
-    expect(currentIdentityName(dir)).toBeNull();
+    deleteIdentity(dir, liz); // 删的是当前身份，还剩两个 → 不指（指针清空）
+    expect(currentIdentityRec(dir)).toBeNull();
 
-    setCurrentIdentity(dir, 'amy');
-    deleteIdentity(dir, 'amy'); // 剩 bea 一个 → 指过去
-    expect(currentIdentityName(dir)).toBe('bea');
+    setCurrentIdentity(dir, amy);
+    deleteIdentity(dir, amy); // 剩 bea 一个 → 指过去
+    expect(currentIdentityKey(dir)).toBe('ccc2b38e-1f55-4c32-9bb6-cc40120fd0ac');
 
-    deleteIdentity(dir, 'bea'); // 一个不剩 → 清空
-    expect(currentIdentityName(dir)).toBeNull();
+    deleteIdentity(dir, bea); // 一个不剩 → 清空
+    expect(currentIdentityRec(dir)).toBeNull();
     expect(listIdentityNames(dir)).toEqual([]);
+  });
+
+  it('v1 指针与 v2 指针并存：deleteIdentity 按记录自己的键比对，不误动指向别的布局的指针', () => {
+    const dir = freshDir();
+    const lizV1 = oauthIdentity(DEFAULT_HUB);
+    const amyV2 = oauthIdentityV2(DEFAULT_HUB, { user_id: 'bbb2b38e-1f55-4c32-9bb6-cc40120fd0ac', username: 'amy', client_id: 'c-2' });
+    saveIdentity(dir, lizV1);
+    saveIdentity(dir, amyV2);
+    setCurrentIdentity(dir, amyV2);
+    expect(currentPointer(dir)).toEqual({ user_id: 'bbb2b38e-1f55-4c32-9bb6-cc40120fd0ac' });
+
+    deleteIdentity(dir, lizV1); // 删的不是当前身份 → 指针不动
+    expect(currentIdentityKey(dir)).toBe('bbb2b38e-1f55-4c32-9bb6-cc40120fd0ac');
+    expect(listIdentityNames(dir)).toEqual(['amy']);
   });
 });
 
-describe('renameIdentity（账号改名后的本地迁移，直接调函数）', () => {
-  it('文件改名、记录里的 username 更新、旧文件不留', () => {
+describe('updateIdentityUsername（v2 改名：本地零事件）', () => {
+  it('username 原地更新：文件名（userId）、指针、署名表全不动', () => {
     const dir = freshDir();
-    saveIdentity(dir, oauthIdentity(DEFAULT_HUB, { username: 'liz' }));
+    const rec = oauthIdentityV2(DEFAULT_HUB);
+    saveIdentity(dir, rec);
+    setCurrentIdentity(dir, rec);
+    fs.mkdirSync(path.join(dir, 'accounts'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'accounts', 'signature.json'),
+      `${JSON.stringify({ schema: 1, signatures: { [USER_ID]: 'bot' } }, null, 2)}\n`,
+    );
+    const updated = updateIdentityUsername(dir, rec, 'Liz-2');
+    expect(updated.username).toBe('liz-2'); // 归一（小写）
+    expect(fs.existsSync(path.join(dir, 'accounts', `${USER_ID}.json`))).toBe(true);
+    expect(fs.existsSync(path.join(dir, 'accounts', 'liz-2.json'))).toBe(false); // 文件没挪
+    expect(loadIdentity(dir, USER_ID)?.username).toBe('liz-2');
+    expect(currentIdentityKey(dir)).toBe(USER_ID); // 指针没动
+    expect(signatureFile(dir).signatures[USER_ID]).toBe('bot'); // 署名表没动
+    expect(identityKeyOf(updated)).toBe(USER_ID);
+  });
+
+  it('v1 档案（无 user_id）不支持 → 抛错', () => {
+    const dir = freshDir();
+    expect(() => updateIdentityUsername(dir, oauthIdentity(DEFAULT_HUB), 'liz2')).toThrow(/v2/);
+  });
+});
+
+describe('renameIdentity（v1 档案改名迁移，直接调函数）', () => {
+  it('文件改名、记录里的 username 更新、旧文件不留、署名键跟着迁', () => {
+    const dir = freshDir();
+    const rec = oauthIdentity(DEFAULT_HUB);
+    saveIdentity(dir, rec);
+    fs.mkdirSync(path.join(dir, 'accounts'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'accounts', 'signature.json'),
+      `${JSON.stringify({ schema: 1, signatures: { liz: 'bot' } }, null, 2)}\n`,
+    );
     expect(renameIdentity(dir, 'liz', 'liz2')).toBe(true);
     expect(fs.existsSync(path.join(dir, 'accounts', 'liz.json'))).toBe(false);
     expect(loadIdentity(dir, 'liz')).toBeNull();
     const moved = loadIdentity(dir, 'liz2');
     expect(moved).toMatchObject({ kind: 'oauth', username: 'liz2', refresh_token: 'refresh-1' });
     expect(listIdentityNames(dir)).toEqual(['liz2']);
+    // 2026-12-28 补的潜伏 bug：署名键不迁的话，CLI 改名后当前署名静默回落主名
+    expect(signatureFile(dir).signatures).toEqual({ liz2: 'bot' });
   });
 
   it('指针指向旧名 → 跟到新名；指向别的身份 → 不动', () => {
     const dir = freshDir();
-    saveIdentity(dir, oauthIdentity(DEFAULT_HUB, { username: 'liz' }));
+    saveIdentity(dir, oauthIdentity(DEFAULT_HUB));
     saveIdentity(dir, oauthIdentity(DEFAULT_HUB, { username: 'amy', client_id: 'c-2' }));
 
-    setCurrentIdentity(dir, 'amy');
+    setCurrentIdentity(dir, oauthIdentity(DEFAULT_HUB, { username: 'amy', client_id: 'c-2' }));
     renameIdentity(dir, 'liz', 'liz2');
-    expect(currentIdentityName(dir)).toBe('amy'); // 指针不指旧名 → 不动
+    expect(currentIdentityKey(dir)).toBe('amy'); // 指针不指旧名 → 不动
 
-    setCurrentIdentity(dir, 'liz2');
+    setCurrentIdentity(dir, loadIdentity(dir, 'liz2'));
     renameIdentity(dir, 'liz2', 'liz3');
-    expect(currentIdentityName(dir)).toBe('liz3'); // 指针指旧名 → 跟过去
+    expect(currentIdentityKey(dir)).toBe('liz3'); // 指针指旧名 → 跟过去
   });
 
-  it('盘上没有旧名的身份文件 → 返回 false，什么都不动', () => {
+  it('盘上没有旧名的身份文件 → 返回 false，什么都不动；v2 档案也不按名字迁', () => {
     const dir = freshDir();
-    saveIdentity(dir, oauthIdentity(DEFAULT_HUB, { username: 'amy' }));
+    saveIdentity(dir, oauthIdentityV2(DEFAULT_HUB));
     expect(renameIdentity(dir, 'ghost', 'ghost2')).toBe(false);
-    expect(listIdentityNames(dir)).toEqual(['amy']);
-    expect(currentIdentityName(dir)).toBe('amy');
+    expect(renameIdentity(dir, 'liz', 'liz2')).toBe(false); // v2 档案无名字文件可迁
+    expect(listIdentityNames(dir)).toEqual(['liz']);
+    expect(currentIdentityKey(dir)).toBe(USER_ID);
+  });
+});
+
+describe('migrateIdentityToUserId / migrateSignatureKey（v1→v2 惰性迁移）', () => {
+  it('v1 档迁 v2：写到 <userId>.json、旧名档删除、指针换 {user_id}、署名键迁到 userId', () => {
+    const dir = freshDir();
+    const rec = oauthIdentity(DEFAULT_HUB);
+    saveIdentity(dir, rec);
+    setCurrentIdentity(dir, rec); // 指针 {username: 'liz'}
+    fs.mkdirSync(path.join(dir, 'accounts'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'accounts', 'signature.json'),
+      `${JSON.stringify({ schema: 1, signatures: { liz: 'bot' } }, null, 2)}\n`,
+    );
+
+    const migrated = migrateIdentityToUserId(dir, rec, USER_ID, 'liz2');
+
+    expect(migrated).toMatchObject({ schema: 2, kind: 'oauth', user_id: USER_ID, username: 'liz2' });
+    expect(fs.existsSync(path.join(dir, 'accounts', 'liz.json'))).toBe(false); // 旧档删了
+    expect(loadIdentity(dir, USER_ID)).toMatchObject({ schema: 2, username: 'liz2', refresh_token: 'refresh-1' });
+    expect(currentPointer(dir)).toEqual({ user_id: USER_ID }); // 指针跟到新键
+    expect(signatureFile(dir).signatures).toEqual({ [USER_ID]: 'bot' }); // 署名键跟着迁
+  });
+
+  it('指针不指旧档时不抢；署名键的目标已有记录时目标优先、丢弃源', () => {
+    const dir = freshDir();
+    const liz = oauthIdentity(DEFAULT_HUB);
+    saveIdentity(dir, liz);
+    const amy = oauthIdentityV2(DEFAULT_HUB, { user_id: 'bbb2b38e-1f55-4c32-9bb6-cc40120fd0ac', username: 'amy', client_id: 'c-2' });
+    saveIdentity(dir, amy);
+    setCurrentIdentity(dir, amy); // 指针指 amy，不指 liz
+
+    fs.mkdirSync(path.join(dir, 'accounts'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'accounts', 'signature.json'),
+      `${JSON.stringify({ schema: 1, signatures: { liz: 'old-alias', [USER_ID]: 'new-alias' } }, null, 2)}\n`,
+    );
+
+    migrateIdentityToUserId(dir, liz, USER_ID, 'liz2');
+    expect(currentIdentityKey(dir)).toBe('bbb2b38e-1f55-4c32-9bb6-cc40120fd0ac'); // 指针没被抢
+    // 目标键已有记录 → 目标优先（迁移不覆盖后来另设的署名）
+    expect(signatureFile(dir).signatures).toEqual({ [USER_ID]: 'new-alias' });
+
+    // migrateSignatureKey 直调：同名同义（from === to）是空操作
+    migrateSignatureKey(dir, USER_ID, USER_ID);
+    expect(signatureFile(dir).signatures).toEqual({ [USER_ID]: 'new-alias' });
   });
 });
 
@@ -379,14 +538,14 @@ describe('请求层：AK / 裸令牌 / oauth 续签', () => {
     expect(hub.requests.filter((q) => q.path === '/api/v1/instances')).toHaveLength(1);
   });
 
-  it('oauth 身份 access 过期 → 用 refresh 续签，新的一对回写该账号文件；另一账号文件一字不动', async () => {
+  it('oauth v2 身份 access 过期 → 用 refresh 续签，user_id 与文件路径不变地回写；旁边的 v1 档一字不动', async () => {
     const dir = freshDir();
-    const liz = oauthIdentity(hub.baseUrl, { access_token: 'stale', expires_at: Date.now() - 1_000, refresh_token: 'r-old' });
-    const amyBytes = JSON.stringify(oauthIdentity(hub.baseUrl, { username: 'amy', client_id: 'c-2', access_token: 'amy-access' }), null, 2);
+    const liz = oauthIdentityV2(hub.baseUrl, { access_token: 'stale', expires_at: Date.now() - 1_000, refresh_token: 'r-old' });
+    const amyBytes = `${JSON.stringify(oauthIdentity(hub.baseUrl, { username: 'amy', client_id: 'c-2', access_token: 'amy-access' }), null, 2)}\n`;
     fs.mkdirSync(path.join(dir, 'accounts'), { recursive: true });
-    fs.writeFileSync(path.join(dir, 'accounts', 'liz.json'), `${JSON.stringify(liz, null, 2)}\n`);
-    fs.writeFileSync(path.join(dir, 'accounts', 'amy.json'), `${amyBytes}\n`);
-    setCurrentIdentity(dir, 'liz');
+    fs.writeFileSync(path.join(dir, 'accounts', `${USER_ID}.json`), `${JSON.stringify(liz, null, 2)}\n`);
+    fs.writeFileSync(path.join(dir, 'accounts', 'amy.json'), amyBytes);
+    setCurrentIdentity(dir, liz); // 指针 {user_id}
 
     hub.instances401 = false;
     const r = await pop(dir, ['ls', 'me']); // authedFetch 路径：过期 → 续签 → 重发
@@ -395,14 +554,16 @@ describe('请求层：AK / 裸令牌 / oauth 续签', () => {
     expect(r.stderr).toContain('no practices on the hub yet');
     expect(hub.tokenRequests).toBe(1);
 
-    // 新的一对回写 liz 的身份文件
-    const next = JSON.parse(fs.readFileSync(path.join(dir, 'accounts', 'liz.json'), 'utf8')) as Record<string, unknown>;
+    // 新的一对回写同一份 v2 档案（user_id 与路径都不变）
+    const next = JSON.parse(fs.readFileSync(path.join(dir, 'accounts', `${USER_ID}.json`), 'utf8')) as Record<string, unknown>;
+    expect(next.user_id).toBe(USER_ID);
+    expect(next.schema).toBe(2);
     expect(next.access_token).toBe('access-2');
     expect(next.refresh_token).toBe('refresh-2');
     expect(isAccessTokenFresh({ access_token: next.access_token as string, expires_at: next.expires_at as number })).toBe(true);
     expect(next.client_id).toBe('c-1'); // 其余字段不变
-    // amy 的文件一字不动
-    expect(fs.readFileSync(path.join(dir, 'accounts', 'amy.json'), 'utf8')).toBe(`${amyBytes}\n`);
+    // amy 的 v1 档一字不动
+    expect(fs.readFileSync(path.join(dir, 'accounts', 'amy.json'), 'utf8')).toBe(amyBytes);
   });
 
   it('me：hub 字段=这次连的 hub，identity 带账号与 source，account 是 hub 应答', async () => {
