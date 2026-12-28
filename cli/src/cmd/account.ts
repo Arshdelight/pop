@@ -4,16 +4,21 @@ import { randomUUID } from 'node:crypto';
 import { authedFetch, authedRequest, grantedScopes, requireIdentity } from '../client.js';
 import { defaultDataDir } from '../state.js';
 import {
-  currentIdentityName,
+  currentIdentityKey,
   identityFilePath,
+  identityKeyOf,
+  listIdentities,
   listIdentityNames,
-  loadIdentity,
   renameIdentity,
   setCurrentIdentity,
+  updateIdentityUsername,
+  type Identity,
 } from '../credentials.js';
 import { CliError, EXIT, UsageError, hubFailure } from '../cli/errors.js';
 import { HUB_HINTS } from '../cli/hub-hints.js';
 import { hint, printJson } from '../cli/output.js';
+// account use 的名字匹配归一（trim→NFKC→小写；与身份存档里的 username 同源）
+import { normalizeName } from '@arshdelight/pop-sdk/names';
 
 export interface AccountRenameOpts {
   dataDir?: string;
@@ -52,8 +57,10 @@ async function accountRequest(
  * practi account rename <新名> [--code <验证码>]（2026-12-07 账号名可改）：改**当前身份**
  * 的账号名——主账户改自己，子账户改自己（码都发主账户手机）。两步：不带 --code 只发验证码
  * （agent 跑一次拿 phone、向人要码、再带 --code 跑）；带 --code 验码改名。改名不吊销任何
- * 凭据——令牌照旧可用；成功后把盘上旧名的身份文件迁到新名（PRACTI_TOKEN、旧单文件凭据
- * 没有文件可迁，identity_migrated 为 false）。
+ * 凭据——令牌照旧可用。本地收尾按档案布局分两路（2026-12-28 定案：档案按 userId 归档）：
+ * v2 档案只原地更新 username 字段（文件名＝userId 不动、署名表键不动）；v1 旧档走文件迁移
+ * （挪文件、重指指针、迁署名键）。PRACTI_TOKEN、旧单文件凭据没有档案可动，
+ * identity_migrated 为 false。
  */
 export async function runAccountRename(opts: AccountRenameOpts): Promise<number> {
   const dataDir = opts.dataDir ?? defaultDataDir();
@@ -83,23 +90,38 @@ export async function runAccountRename(opts: AccountRenameOpts): Promise<number>
     throw new CliError('E_HUB_ERROR', 'hub reply carries no account names — nothing to migrate locally', EXIT.FAILED);
   }
   // hub 改名成功后才动本地：迁移失败不能谎报改名失败——E_LOCAL 说清 hub 已改名、本地没挪成，
-  // 并给出手工修法（令牌并不受影响，重新 login 也能按新名归档）
+  // 并给出手工修法（令牌并不受影响；v2 档案再跑一次 `practi me` 就会把 username 补上）
+  const stored = requireIdentity(dataDir).identity;
+  // v2 档案（按 userId 归档）只改 username 字段；v1 旧档挪文件
+  const isV2 = stored !== undefined && 'user_id' in stored;
   let migrated: boolean;
+  let identityFile: string | undefined;
   try {
-    migrated = renameIdentity(dataDir, previousUsername, username);
+    if (stored !== undefined && 'user_id' in stored) {
+      const updated = updateIdentityUsername(dataDir, stored, username);
+      migrated = true;
+      identityFile = identityFilePath(dataDir, identityKeyOf(updated));
+    } else {
+      migrated = renameIdentity(dataDir, previousUsername, username);
+      identityFile = migrated ? identityFilePath(dataDir, username) : undefined;
+    }
   } catch (e) {
+    const reason = (e as Error).message;
     throw new CliError(
       'E_LOCAL',
-      `the account was renamed on the hub, but moving the local identity file failed (${(e as Error).message}) — ` +
-        `credentials still work; move ${identityFilePath(dataDir, previousUsername)} to ${identityFilePath(dataDir, username)} ` +
-        'by hand (update the "username" field inside), or run `practi login` to store the identity fresh',
+      isV2
+        ? `the account was renamed on the hub, but updating the local identity record failed (${reason}) — ` +
+          'credentials still work; run `practi me` to retry the local update (it files the record under the new name)'
+        : `the account was renamed on the hub, but moving the local identity file failed (${reason}) — ` +
+          `credentials still work; move ${identityFilePath(dataDir, previousUsername)} to ${identityFilePath(dataDir, username)} ` +
+          'by hand (update the "username" field inside), or run `practi login` to store the identity fresh',
       EXIT.FAILED,
     );
   }
   printJson({
     old_username: previousUsername,
     username,
-    ...(migrated ? { identity_file: identityFilePath(dataDir, username) } : {}),
+    ...(migrated && identityFile !== undefined ? { identity_file: identityFile } : {}),
     identity_migrated: migrated,
   });
   return 0;
@@ -253,12 +275,13 @@ export interface AccountListOpts {
  */
 export async function runAccountList(opts: AccountListOpts): Promise<number> {
   const dataDir = opts.dataDir ?? defaultDataDir();
-  const current = currentIdentityName(dataDir);
-  const identities = listIdentityNames(dataDir).flatMap((name) => {
-    const id = loadIdentity(dataDir, name);
-    if (id === null) return []; // 读不出来的文件跳过（不当身份）
-    return [{ username: id.username, kind: id.kind, hub: id.hub, current: id.username === current }];
-  });
+  const currentKey = currentIdentityKey(dataDir);
+  const identities = listIdentities(dataDir).map((id) => ({
+    username: id.username,
+    kind: id.kind,
+    hub: id.hub,
+    current: identityKeyOf(id) === currentKey,
+  }));
   printJson({ identities });
   return 0;
 }
@@ -279,9 +302,11 @@ const USE_USAGE = 'account use <name>';
 export async function runAccountUse(opts: AccountUseOpts): Promise<number> {
   const dataDir = opts.dataDir ?? defaultDataDir();
   const wanted = opts.positional[0]!;
-  const names = listIdentityNames(dataDir);
-  const matched = names.find((n) => n.toLowerCase() === wanted.toLowerCase());
+  // 名字不再是文件名（档案按 userId 归档）：扫记录按 username 匹配，指针写记录自己的键
+  const identities = listIdentities(dataDir);
+  const matched = identities.find((rec) => normalizeName(rec.username) === normalizeName(wanted));
   if (matched === undefined) {
+    const names = listIdentityNames(dataDir);
     throw new UsageError(
       names.length > 0
         ? `no stored identity called "${wanted}" — stored: ${names.join(', ')}`
@@ -290,7 +315,7 @@ export async function runAccountUse(opts: AccountUseOpts): Promise<number> {
     );
   }
   setCurrentIdentity(dataDir, matched);
-  printJson({ username: matched, current: true });
+  printJson({ username: matched.username, current: true });
   hint('run `practi me` to confirm');
   return 0;
 }
