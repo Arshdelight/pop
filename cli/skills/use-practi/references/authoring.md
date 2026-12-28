@@ -115,7 +115,7 @@ One document is one thing a reader pulls up and follows end-to-end for a single 
 
 ## Exemplars
 
-Five complete practices live in the skill's `examples/` directory (written in Chinese; the rules are language-neutral). Before writing a new practice, open the one closest in shape and match its level of detail:
+Five complete practices live in the skill's `examples/` directory (written in Chinese; the rules are language-neutral). All five are written the way **Voice** describes: `content` opens with the why, and a pitfall is the reason of the step it explains — the only two `notice` fields sit on a root, for a caveat no single step explains. Before writing a new practice, open the one closest in shape and match its level of detail:
 
 | File | Domain | Shape | What to learn from it |
 |---|---|---|---|
