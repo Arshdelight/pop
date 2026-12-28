@@ -7,7 +7,6 @@ import {
   type PNode, type PracticeNode,
 } from './model.js';
 import type { Workspace } from './store.js';
-import { saveNode } from './store.js';
 
 /** Document-form node fields (§1/§2). Anything else is rejected, not dropped (§8). */
 const NODE_FIELDS = [
@@ -256,7 +255,7 @@ export function plan(ctx: PlanCtx, raw: unknown, nodePath: string, depth = 0): P
  * not valid grammar (external bytes are mutable and unauditable); they fail here
  * like any other non-name target.
  */
-function resolveMediaRefs(p: Planned): void {
+export function resolveMediaRefs(p: Planned): void {
   if (!p.isPractice) {
     const names = new Set(p.attachments.map(a => a.name));
     for (const ref of extractMediaRefs(p.content)) {
@@ -334,7 +333,7 @@ export function buildPlannedNode(p: Planned): { node: PNode; hash: string } {
 const buildCache = new WeakMap<Planned, { node: PNode; hash: string }>();
 
 /** Collect the hashes of every node a planned tree will produce (inline-built and referenced alike) */
-function collectHashes(p: Planned, into: Set<string>): void {
+export function collectHashes(p: Planned, into: Set<string>): void {
   const { hash } = buildPlannedNode(p);
   into.add(hash);
   for (const c of p.children) {
@@ -344,7 +343,7 @@ function collectHashes(p: Planned, into: Set<string>): void {
 }
 
 /** Document-form from-labels: name → planned nodes (twins may legally share a name) */
-function indexNames(p: Planned, index: Map<string, Planned[]>): void {
+export function indexNames(p: Planned, index: Map<string, Planned[]>): void {
   const list = index.get(p.name) ?? [];
   list.push(p);
   index.set(p.name, list);
@@ -372,7 +371,7 @@ function producerNames(index: Map<string, Planned[]>, output: string): string[] 
  * fine); a label chain that closes a loop is a dataflow cycle and is rejected.
  * 查无此名／同名歧义时，报错按 producerNames 指认「谁产出这条输入」，hint 给出可照着修的写法。
  */
-function resolveLabels(
+export function resolveLabels(
   p: Planned,
   index: Map<string, Planned[]>,
   resolving: Set<Planned>,
@@ -426,7 +425,7 @@ function resolveLabels(
  * 对不上号的哈希多半是存量形态：生产步骤被编辑过，哈希就过期了——报错时按
  * producerNames 指认「谁产出这条输入」，hint 给出 "@<步骤名>" 的写法。
  */
-function resolveFroms(p: Planned, docHashes: Set<string>, ws: Workspace, index: Map<string, Planned[]>): void {
+export function resolveFroms(p: Planned, docHashes: Set<string>, ws: Workspace, index: Map<string, Planned[]>): void {
   for (const inp of p.inputs) {
     if (inp.from !== undefined && !docHashes.has(inp.from) && !ws.nodes.has(inp.from)) {
       const producers = producerNames(index, inp.name);
@@ -447,53 +446,6 @@ function resolveFroms(p: Planned, docHashes: Set<string>, ws: Workspace, index: 
   }
 }
 
-/** Persist a built tree; the parent is saved first, then inline children — order is irrelevant, each node is an independent content-addressed file */
-function persistTree(root: string, p: Planned, created: string[]): PNode {
-  const { node, hash } = buildPlannedNode(p);
-  saveNode(root, node); // recomputes the hash internally — same value, idempotent write
-  created.push(hash);
-  for (const c of p.children) {
-    if (c.kind === 'inline') persistTree(root, c.node, created);
-  }
-  return node;
-}
-
-/**
- * Import a document: parse → validate → build → persist; the whole tree lands
- * in the workspace, each node under its own hash. Returns the root hash and
- * the hashes of all created nodes.
- */
-export function createFromDoc(ws: Workspace, doc: unknown): { root: string; created: string[]; count: number } {
-  const ctx: PlanCtx = { ws };
-  const root = plan(ctx, doc, '$');
-
-  resolveMediaRefs(root);
-
-  // Authoring sugar first: labels become hashes before anything is hashed or persisted
-  const nameIndex = new Map<string, Planned[]>();
-  indexNames(root, nameIndex);
-  resolveLabels(root, nameIndex, new Set());
-
-  const docHashes = new Set<string>();
-  collectHashes(root, docHashes);
-  resolveFroms(root, docHashes, ws, nameIndex);
-
-  const created: string[] = [];
-  const rootNode = persistTree(ws.root, root, created);
-  return { root: computeNodeHash(rootNode), created, count: created.length };
-}
-
-/**
- * Pure import (no persistence): parse → validate → build, returning the tree,
- * its Merkle root hash, and every node's hash → node. For transports that keep
- * their own store (a hub), the document is imported without touching the
- * content-addressed workspace.
- *
- * Two transport-layer differences from createFromDoc:
- * - ChildRefs are E_DANGLING — the importing transport resolves them first
- *   (hub pattern: expand { hash } against its own store before parsing)
- * - inputs.from must be document-internal (self-contained, spec §9)
- */
 export function parseDocument(doc: unknown): ParsedDocument {
   const empty: Workspace = { root: '', config: { name: '', schema: 1 }, nodes: new Map(), parseIssues: [], texts: new Map() };
   const ctx: PlanCtx = { ws: empty };

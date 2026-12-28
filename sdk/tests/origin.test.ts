@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { createFromDoc, parseDocument } from '../src/doc.js';
+import { parseDocument } from '../src/doc.js';
+import { createFromDoc } from '../src/store.js';
 import { PracticeError } from '../src/errors.js';
 import { exportSubtree } from '../src/export.js';
 import { computeNodeHash, computeStrippedHash } from '../src/hash.js';

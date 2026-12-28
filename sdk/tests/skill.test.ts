@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { createFromDoc } from '../src/doc.js';
+import { createFromDoc } from '../src/store.js';
 import { initWorkspace, loadWorkspace, storeBlob } from '../src/store.js';
 import { SIDECAR_FILE, SKILL_FILE, exportSkill, importSkill } from '../src/skill.js';
 import { tempDir } from './helpers.js';

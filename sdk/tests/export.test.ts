@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { createFromDoc } from '../src/doc.js';
+import { createFromDoc } from '../src/store.js';
 import { runCreate, runInit, tempDir } from './helpers.js';
 
 import { exportSubtree } from '../src/export.js';

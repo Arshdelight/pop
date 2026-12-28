@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { aggregateView, type StandardView } from '../src/aggregate.js';
-import { createFromDoc } from '../src/doc.js';
+import { createFromDoc } from '../src/store.js';
 import { initWorkspace, loadWorkspace, resolveNodeRef } from '../src/store.js';
 import { validateWorkspace } from '../src/validate.js';
 import { afterAll } from 'vitest';
