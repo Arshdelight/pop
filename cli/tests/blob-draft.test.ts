@@ -148,7 +148,7 @@ describe('blob add：只暂存（不上网）', () => {
     const pdfOut = await pop(home, ['blob', 'add', pdf]);
     expect(pdfOut.code).toBe(0);
     expect(json(pdfOut.stdout)).toMatchObject({ mime: 'application/pdf', storage: 'local' });
-    expect(pdfOut.stderr).toMatch(/not one of png\/jpeg\/webp\/gif/);
+    expect(pdfOut.stderr).toMatch(/not an image \(png\/jpeg\/webp\/gif\) or a text file/);
     expect(pdfOut.stderr).not.toMatch(/10MB cap/);
 
     const big = path.join(tempDataDir(), 'big.png');
@@ -157,7 +157,45 @@ describe('blob add：只暂存（不上网）', () => {
     expect(bigOut.code).toBe(0);
     expect(json(bigOut.stdout)).toMatchObject({ size: 10 * 1024 * 1024 + 1 });
     expect(bigOut.stderr).toMatch(/over the 10MB cap/);
-    expect(bigOut.stderr).not.toMatch(/not one of png\/jpeg\/webp\/gif/);
+    expect(bigOut.stderr).not.toMatch(/not an image/);
+  });
+
+  it('文本附件：.py 当文本不提醒；.txt 超 50000 字符、含 NUL 各出提醒；.png 照旧无提醒', async () => {
+    const home = tempDataDir();
+
+    // 代码扩展名按 text/plain 收——合格文本，不出任何提醒
+    const script = path.join(tempDataDir(), 'deploy.py');
+    fs.writeFileSync(script, Buffer.from('print("hello")\n', 'utf8'));
+    const pyOut = await pop(home, ['blob', 'add', script]);
+    expect(pyOut.code).toBe(0);
+    expect(json(pyOut.stdout)).toMatchObject({ mime: 'text/plain', storage: 'local' });
+    expect(pyOut.stderr).not.toMatch(/note: the hub/);
+
+    // 小 .png 照旧合格：不出提醒
+    const png = path.join(tempDataDir(), 'fig.png');
+    fs.writeFileSync(png, BLOB_BYTES);
+    const pngOut = await pop(home, ['blob', 'add', png]);
+    expect(pngOut.code).toBe(0);
+    expect(pngOut.stderr).not.toMatch(/note: the hub/);
+
+    // 超 50,000 字符的 .txt → 字符上限提醒（不拦，条目照给）
+    const longTxt = path.join(tempDataDir(), 'long.txt');
+    fs.writeFileSync(longTxt, Buffer.from('a'.repeat(60_000), 'utf8'));
+    const longOut = await pop(home, ['blob', 'add', longTxt]);
+    expect(longOut.code).toBe(0);
+    expect(json(longOut.stdout)).toMatchObject({ mime: 'text/plain', size: 60_000 });
+    expect(longOut.stderr).toMatch(/text attachments are limited to 50000 characters on the hub/);
+    expect(longOut.stderr).not.toMatch(/10MB cap/);
+    expect(longOut.stderr).not.toMatch(/not an image/);
+
+    // 含 NUL 的 .txt → NUL 提醒（不拦，条目照给）
+    const nulTxt = path.join(tempDataDir(), 'nul.txt');
+    fs.writeFileSync(nulTxt, Buffer.from([0x61, 0x00, 0x62, 0x0a]));
+    const nulOut = await pop(home, ['blob', 'add', nulTxt]);
+    expect(nulOut.code).toBe(0);
+    expect(json(nulOut.stdout)).toMatchObject({ mime: 'text/plain' });
+    expect(nulOut.stderr).toMatch(/text contains NUL bytes/);
+    expect(nulOut.stderr).not.toMatch(/limited to 50000 characters/);
   });
 });
 

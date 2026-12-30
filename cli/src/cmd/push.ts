@@ -428,10 +428,10 @@ export async function runPush(opts: PushOpts): Promise<number> {
             res.status === 401 ? EXIT.NOT_LOGGED_IN : res.status === 403 ? EXIT.FORBIDDEN : EXIT.FAILED,
             undefined,
             res.status,
-            // 附件只收图片（hub 只收 png/jpeg/webp/gif）。E_BLOB_TYPE 有两种来由：不是图片（blob add
-            // 时只提醒不拦），或是过大的图片——两条出路都写到（卡点 4）
+            // 附件收图片与 UTF-8 文本。E_BLOB_TYPE 有两种来由：既不是图也不是文本（blob add
+            // 时只提醒不拦），或形状超标（图超 10MB、文本超 50,000 字符／含 NUL）——出路都写到
             code === 'E_BLOB_TYPE'
-              ? 'the hub accepts png/jpeg/webp/gif images only — a file that is not an image goes into the step\'s fenced code block (remove it from `attachments`); an oversized image has to be shrunk; then push again'
+              ? 'the hub accepts png/jpeg/webp/gif images up to 10MB and UTF-8 text files up to 50000 characters (no NUL bytes) — a file that fits neither goes into the step\'s fenced code block (remove it from `attachments`); an oversized one has to be shrunk or trimmed; then push again'
               : undefined,
           );
         }

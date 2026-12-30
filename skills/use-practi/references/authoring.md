@@ -67,7 +67,7 @@ A constant measured against a third-party service — a pixel box, a selector, a
 ### Code
 
 - Commands and code go in fenced code blocks, runnable as written, with the places to substitute marked (`<your-domain>`, `<你的电脑名>`). Never describe code in prose — a paragraph explaining what a script does cannot be run.
-- A script of up to a few hundred lines goes inline, whole, in the step that runs it — fenced code is outside the prose budget, so length is never a reason to shrink code into a description. Cut what the reader need not see or change (boilerplate, generated output); what remains and still will not fit is two steps. The hub takes attachments as png/jpeg/webp/gif images only: there is no code-attachment channel to fall back on.
+- A script of up to a few hundred lines goes inline, whole, in the step that runs it — fenced code is outside the prose budget, so length is never a reason to shrink code into a description. Cut what the reader need not see or change (boilerplate, generated output); what remains and still will not fit is two steps. The hub takes images and UTF-8 text files as attachments (`practi blob add <file> --at "<step name>"`): attach what is too long to read inline — a whole script, a config, several files the reader must run or copy — and point at it from `content` by file name.
 
 ### One practice stands alone
 

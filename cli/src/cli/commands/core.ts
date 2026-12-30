@@ -187,8 +187,9 @@ export const coreCommands: CommandSpec[] = [
         notes: [
           'bytes are stored under the config home (blobs/, content-addressed) and',
           'are uploaded by `practi push` — nothing goes to the hub here (fetching a',
-          'URL is the one exception); the hub only accepts png/jpeg/webp/gif up to',
-          '10MB per blob — other files are stored anyway and refused at push',
+          'URL is the one exception); the hub accepts png/jpeg/webp/gif up to 10MB',
+          'per blob and UTF-8 text files up to 50000 characters — other files are',
+          'stored anyway and refused at push',
           '',
           'with a <draft> the entry is recorded in the draft\'s pending_blobs;',
           '--at <node-name> also appends it to that node\'s "attachments" (the name',

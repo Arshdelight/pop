@@ -38,7 +38,7 @@ practi blob add <draft> <file-or-url> [--name <n>] [--at "<step name>"]   # stag
 ```
 
 - Staging copies the bytes into the config home (`blobs/`) — nothing is uploaded yet. `push` uploads what the document points at, together with the document.
-- The hub accepts **png, jpeg, webp and gif, up to 10 MB per file**; anything else is warned about at staging and refused at push.
+- The hub accepts **png, jpeg, webp and gif up to 10 MB per file, and UTF-8 text files up to 50,000 characters** (code, config, data — no NUL bytes); anything else is warned about at staging and refused at push. A text attachment is moderated like any other text on the hub.
 - `--at` needs a name that matches exactly one node of the draft (`E_DUP_NAME` lists the candidates otherwise) and an action node — attachments belong on steps, not on practices. Attachment names must be unique within a node (`E_BLOB_DUP_NAME`).
 - Reference the file from the step's `content` as `![caption](<name>)`; any media reference without a matching attachment is `E_MEDIA_REF`.
 - Pointers hash, bytes do not: changed bytes are a new pointer and a new node identity. Attachments are immutable content — the entry goes into the document before it is pushed, never mutated onto an existing node.
@@ -224,7 +224,7 @@ practi api POST /api/v1/feedback -f detail="…"
 practi api POST /api/v1/… --input payload.json   # raw body from a file or stdin ("-")
 ```
 
-`<path>` starts with `/` — full URLs are rejected. In Git Bash on Windows the shell rewrites a leading `/api/…` to `<Git install dir>/api/…`; practi recognizes that and calls `/api/…` as typed. `-f key=value` builds the query string (GET/HEAD) or a JSON body (other methods); quote a value to force a string. `-H name:value` adds headers. A 2xx body comes back byte-for-byte. What has no dedicated command and is worth knowing: `GET /api/v1/pop/<hash>/lineage` (the family tree of a node), `GET /api/v1/users/<name>/contributions`, feedback and reports. **Bytes sent through `api --input` leave the machine too — the Sanitized rules apply to them as much as to `push`.** A non-2xx answer is the usual error object, carrying the hub's `hint` when it sent one.
+`<path>` starts with `/` — full URLs are rejected. In Git Bash on Windows the shell rewrites a leading `/api/…` to `<Git install dir>/api/…`; practi recognizes that and calls `/api/…` as typed. `-f key=value` builds the query string (GET/HEAD) or a JSON body (other methods); quote a value to force a string. `-H name:value` adds headers. A 2xx body comes back byte-for-byte. What has no dedicated command and is worth knowing: `GET /api/v1/pop/<hash>/lineage` (the family tree of a node), `GET /api/v1/users/<name>/contributions`, feedback and reports. Feedback to the hub's maintainers is the passthrough above — `POST /api/v1/feedback` with `detail` (≤2000 characters, signed-in only); it is answered through notifications (`practi notifications`). A practice that did not work is an outcome (`practi outcome`), not feedback. **Bytes sent through `api --input` leave the machine too — the Sanitized rules apply to them as much as to `push`.** A non-2xx answer is the usual error object, carrying the hub's `hint` when it sent one.
 
 ## Error codes
 
