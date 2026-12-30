@@ -531,15 +531,18 @@ beforeAll(async () => {
             placed.add(next.root_hash);
           }
           const newRoots = new Set(ordered.map((c) => c.root_hash));
-          const head = ordered[ordered.length - 1]!.root_hash;
           const pointers = { ...((body.branches ?? {}) as Record<string, string | null>) };
           const dangling = Object.entries(pointers).find(([, r]) => r !== null && !newRoots.has(r));
           if (dangling) {
             respond(res, 400, { code: 'E_SCHEMA', message: `branch "${dangling[0]}" points at ${dangling[1]}, which is not on the new chain` });
             return;
           }
-          // 缺席的目标支（这条路径上的默认）落新链头
-          if (!(target in pointers)) pointers[target] = head;
+          // 缺席的目标支（这条路径上的默认）落新链头——practi 的改写计划恒带目标支指针，
+          // 这里只是 mock 的兜底（placements 的末位只在单链改写时恰好是新头）
+          if (!(target in pointers)) pointers[target] = ordered[ordered.length - 1]!.root_hash;
+          // 照真 hub 的 forceRewriteBranch：应答的 head＝目标支改写后的头（分支指针），不是
+          // placement 序的末位——别的支的历史接在 commits 后面时，末位不是目标支的头
+          const head = typeof pointers[target] === 'string' ? (pointers[target] as string) : ordered[ordered.length - 1]!.root_hash;
           for (const d of (body.documents as { root_hash: string; document: unknown }[] | undefined) ?? []) {
             docs.set(d.root_hash, d.document);
           }
@@ -1191,6 +1194,72 @@ describe('push：自动 origin（diff 在展开文档上做，回填内联节点
     expect(saved.origin).toEqual([rP]);
     // hub 侧展开后的根 = preflight 算出的根（stdout 的 root_hash）
     expect(json(out.stdout).root_hash).toBe(parseDocument(expandDoc({ ...saved })).rootHash);
+  });
+
+  it('引用子树不被写 origin、哈希不重算（2026-12-30 修）：children 仍是 {hash}，meta 记 hub 应答的根，再推不撞 E_HEAD_MOVED', async () => {
+    // 生产撞到的形状：基准版本里是同名内联副本（没有 license），工作稿换成带 license 的
+    // {hash} 引用并改了根的 content——同名 diff 会把引用子树判成「own fields 变了」，
+    // 给它们写 origin 并重算哈希，造出 hub 上不存在的根
+    const GOV_CHILD_A = {
+      type: 'action', name: 'Provision bucket', description: 'a governed step',
+      content: 'Create the bucket with versioning on and log the settings for the audit trail.',
+      license: 'CC-BY-4.0',
+      outputs: [{ name: 'bucket ready', spec: 'exists' }],
+    };
+    const GOV_CHILD_B = {
+      type: 'action', name: 'Attach policy', description: 'a governed step',
+      content: 'Attach the least-privilege policy and record the policy document id in the log.',
+      license: 'CC-BY-4.0',
+      outputs: [{ name: 'policy attached', spec: 'exists' }],
+    };
+    const GOV_BASE = {
+      type: 'practice', name: 'Jsonld governance', description: 'a governance practice', op: 'seq',
+      children: [
+        { type: 'action', name: 'Provision bucket', description: 'a governed step', content: 'Create the bucket with versioning on and log the settings for the audit trail.', outputs: [{ name: 'bucket ready', spec: 'exists' }] },
+        { type: 'action', name: 'Attach policy', description: 'a governed step', content: 'Attach the least-privilege policy and record the policy document id in the log.', outputs: [{ name: 'policy attached', spec: 'exists' }] },
+      ],
+    };
+    const rGovBase = parseDocument(GOV_BASE).rootHash;
+    const rA = parseDocument(GOV_CHILD_A).rootHash;
+    const rB = parseDocument(GOV_CHILD_B).rootHash;
+    resetHub();
+    seedInstance(`${OWNER}/gov`, [{ doc: GOV_BASE, message: 'first revision' }]);
+    docs.set(rA, GOV_CHILD_A);
+    docs.set(rB, GOV_CHILD_B);
+    const home = await hubHome();
+    await pop(home, ['new', 'gov', '--from', '-'], {
+      input: JSON.stringify({
+        type: 'practice', name: 'Jsonld governance', description: 'a governance practice', op: 'seq',
+        content: 'Wire the two governed steps and keep the license terms of the sources intact.',
+        children: [{ hash: rA }, { hash: rB }],
+      }),
+    });
+    writeMeta(home, 'gov', {
+      file_hash: hexOf(draftFile(home, 'gov')),
+      source: { kind: 'instance', owner: OWNER, name: 'gov', branch: 'main', seq: null },
+      base: { seq: 1, root_hash: rGovBase },
+    });
+    const out = await pop(home, ['push', 'gov']);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(out.stderr).toMatch(/origin written to 1 node\(s\)/); // 只有根——引用子树不写
+    const posted = revisionPosts[0]!.body.document as Record<string, unknown>;
+    expect(posted.children).toEqual([{ hash: rA }, { hash: rB }]); // 引用原样（没有重算过的新哈希）
+    expect(posted.origin).toEqual([rGovBase]); // origin 只落在根上
+    // meta 与 stdout 的根＝假 hub 存下来的根（展开文档 parseDocument 的根），不是本地重算的
+    const hubRoot = parseDocument(expandDoc(posted)).rootHash;
+    expect(json(out.stdout).root_hash).toBe(hubRoot);
+    expect(readMeta(home, 'gov').base).toEqual({ seq: 2, root_hash: hubRoot });
+    expect(readMeta(home, 'gov').last_push).toMatchObject({ seq: 2, root_hash: hubRoot });
+    // 紧接着再推一次（只改根 content）：基准对得上，不撞 E_HEAD_MOVED
+    editDraft(home, 'gov', {
+      type: 'practice', name: 'Jsonld governance', description: 'a governance practice', op: 'seq',
+      content: 'Rewired again with the same two governed steps and their license terms intact.',
+      children: [{ hash: rA }, { hash: rB }],
+    });
+    const again = await pop(home, ['push', 'gov']);
+    expect(again.code, `stdout=${again.stdout} stderr=${again.stderr}`).toBe(0);
+    expect(revisionPosts[1]!.body.parent_hash).toBe(hubRoot);
+    expect(revisionPosts[1]!.body.document.children).toEqual([{ hash: rA }, { hash: rB }]);
   });
 });
 

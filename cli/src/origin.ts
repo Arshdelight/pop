@@ -48,6 +48,12 @@ export interface AutoOriginOpts {
   newRoot: string;
   /** 本地 commit 传实例池目录（新节点落盘）；直推 commit 不传（纯计算） */
   persist?: string;
+  /** 作者文档 children 里 `{hash}` 钉死的子树根（可重复，全哈希）：这些子树是引用进来的，
+   *  作者改不了（哈希钉死，发出去的文档仍钉着原哈希）——不给它们写 origin，finalize 也
+   *  不重算它们的哈希。缺省＝整棵树都可改写。（2026-12-30：push 的直推文档带引用时，
+   *  本地重算出的根 hub 上不存在，meta 记错根、下一次 push 撞 E_HEAD_MOVED——根因就在
+   *  没把引用子树排除出改写范围） */
+  immutableSubtrees?: readonly string[];
 }
 
 interface TreeEntry {
@@ -163,6 +169,20 @@ export function autoOrigin(opts: AutoOriginOpts): AutoOriginResult {
     return { root: newRoot, written: 0, nodes: newNodes, writes: new Map() };
   }
 
+  // 引用钉死的子树：从 pin 根出发把整棵子树的哈希收进 immutable（展开文档把引用展开成了
+  // 同一份内容，newNodes 上可达）。写判定跳过它们，finalize 对它们原样返回
+  const immutable = new Set<string>();
+  for (const pin of opts.immutableSubtrees ?? []) {
+    const stack = [pin];
+    while (stack.length > 0) {
+      const h = stack.pop()!;
+      if (immutable.has(h)) continue;
+      immutable.add(h);
+      const n = newNodes.get(h) ?? baseNodes.get(h);
+      if (n !== undefined && n.type === 'practice') for (const c of n.children) stack.push(c.hash);
+    }
+  }
+
   const oldTree = indexTree(baseRoot, baseNodes);
   const newTree = indexTree(newRoot, newNodes);
 
@@ -172,6 +192,7 @@ export function autoOrigin(opts: AutoOriginOpts): AutoOriginResult {
   const lookup = (h: string): PNode | undefined => baseNodes.get(h) ?? newNodes.get(h);
   const writes = new Map<string, string[]>(); // 新节点哈希 → 要写的 origin（规范形）
   for (const ne of newTree.order) {
+    if (immutable.has(ne.hash)) continue; // 引用进来的子树：哈希钉死，作者改不了——不判、不写
     const named = oldTree.byName.get(ne.name);
     if (named === undefined || named.length !== 1) continue;
     const old = named[0]!;
@@ -191,6 +212,10 @@ export function autoOrigin(opts: AutoOriginOpts): AutoOriginResult {
   const finalize = (h: string): string => {
     const memo = finalHash.get(h);
     if (memo !== undefined) return memo;
+    if (immutable.has(h)) {
+      finalHash.set(h, h); // 引用钉死的子树：原样保留（与 finalize 对树外引用的处理同口径）
+      return h;
+    }
     const original = newNodes.get(h);
     if (original === undefined) return h; // 树外的引用（别的实践/池里的节点）：原样保留
     let node = original;
