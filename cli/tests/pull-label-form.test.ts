@@ -1,6 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parseDocument } from '@arshdelight/pop-sdk';
 import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl } from './helpers.js';
@@ -219,6 +220,51 @@ describe('practi pull：落盘成书写形式', () => {
     expect(fs.readFileSync(draftFile(home, NAME), 'utf8')).toBe(before); // 文件没被重写
   });
 
+  it('旧版 CLI 落的哈希接线稿（未改过、根未变）→ pull 把文件改写成 @标签：action 仍 unchanged、base 不变、file_hash 重记', async () => {
+    const home = await hubHome();
+    // 旧稿占位：哈希接线落盘，meta 记它的指纹（changed=false）、base 指向同一版
+    fs.mkdirSync(path.join(home, 'drafts'), { recursive: true });
+    fs.writeFileSync(draftFile(home, NAME), `${JSON.stringify(DOC_HASHED, null, 2)}\n`, 'utf8');
+    const oldFingerprint = createHash('sha256').update(fs.readFileSync(draftFile(home, NAME))).digest('hex');
+    fs.writeFileSync(
+      path.join(home, 'drafts', `${NAME}.meta.json`),
+      JSON.stringify(
+        {
+          version: 1,
+          name: NAME,
+          created_at: '2026-12-24T10:00:00.000Z',
+          file_hash: oldFingerprint,
+          source: { kind: 'instance', owner: OWNER, name: NAME, branch: 'main', seq: null },
+          base: { seq: 1, root_hash: rWired },
+          last_push: null,
+          pending_blobs: [],
+        },
+        null,
+        2,
+      ) + '\n',
+      'utf8',
+    );
+
+    const out = await pop(home, ['pull', `${OWNER}/${NAME}`]);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(json(out.stdout).action).toBe('unchanged'); // 内容没变，action 不升级成 updated
+    expect(json(out.stdout).base).toEqual({ seq: 1, root_hash: rWired }); // base 不动
+    const draft = readDraft(home, NAME);
+    expect(childFrom(draft, 1, 0)).toBe('@Boil water'); // 文件改写成了书写形式
+    expect(parseDocument(draft).rootHash).toBe(rWired); // 根哈希不变
+    const meta = JSON.parse(fs.readFileSync(path.join(home, 'drafts', `${NAME}.meta.json`), 'utf8')) as { file_hash: string | null; base: unknown };
+    expect(meta.base).toEqual({ seq: 1, root_hash: rWired });
+    expect(meta.file_hash).not.toBe(oldFingerprint); // 重记了
+    expect(meta.file_hash).toBe(createHash('sha256').update(fs.readFileSync(draftFile(home, NAME))).digest('hex'));
+
+    // 再 pull：已是新形式 → 文件不再动（改写收敛，不无限翻写）
+    const before = fs.readFileSync(draftFile(home, NAME), 'utf8');
+    const again = await pop(home, ['pull', `${OWNER}/${NAME}`]);
+    expect(again.code, `stdout=${again.stdout} stderr=${again.stderr}`).toBe(0);
+    expect(json(again.stdout).action).toBe('unchanged');
+    expect(fs.readFileSync(draftFile(home, NAME), 'utf8')).toBe(before);
+  });
+
   it('同名不同内容的两个节点：指向它们的接线保持哈希，名字唯一的照改', async () => {
     const home = await hubHome();
     const out = await pop(home, ['pull', `${OWNER}/${AMB_NAME}`]);
@@ -247,5 +293,91 @@ describe('practi new --from：落盘成书写形式', () => {
     const junk = await pop(home, ['new', 'broken', '--from', brokenSrc]);
     expect(junk.code, `stderr=${junk.stderr}`).toBe(0);
     expect(readDraft(home, 'broken')).toEqual(broken);
+  });
+});
+
+describe('practi pull：认出改名前 pull 的旧稿（2026-12-30）', () => {
+  /** 手摆一份旧 slug 稿：文件名 <slug>，meta.source 指向 tester/<name>（本机 set --name 搬过地址的形状） */
+  function writeOldSlugDraft(home: string, slug: string, doc: unknown, fileChanged = false): void {
+    fs.mkdirSync(path.join(home, 'drafts'), { recursive: true });
+    const file = draftFile(home, slug);
+    fs.writeFileSync(file, `${JSON.stringify(doc, null, 2)}\n`, 'utf8');
+    fs.writeFileSync(
+      path.join(home, 'drafts', `${slug}.meta.json`),
+      JSON.stringify(
+        {
+          version: 1,
+          name: slug,
+          created_at: '2026-12-30T10:00:00.000Z',
+          // 改动过的稿：指纹故意记旧字节——pull 会当它有本地改动
+          file_hash: fileChanged
+            ? createHash('sha256').update('stale bytes').digest('hex')
+            : createHash('sha256').update(fs.readFileSync(file)).digest('hex'),
+          source: { kind: 'instance', owner: OWNER, name: NAME, branch: 'main', seq: null },
+          base: { seq: 1, root_hash: rWired },
+          last_push: null,
+          pending_blobs: [],
+        },
+        null,
+        2,
+      ) + '\n',
+      'utf8',
+    );
+  }
+
+  it('旧 slug 稿 + 实例现在的名字 → pull 沿用旧稿（action unchanged、不建新文件），stderr 提示', async () => {
+    const home = await hubHome();
+    writeOldSlugDraft(home, 'esa-config', DOC_LABEL);
+    const out = await pop(home, ['pull', `${OWNER}/${NAME}`]);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(json(out.stdout).action).toBe('unchanged');
+    expect(json(out.stdout).draft).toBe('esa-config');
+    expect(fs.existsSync(draftFile(home, NAME))).toBe(false); // 没有按实例名再建一份
+    expect(out.stderr).toContain(
+      'draft "esa-config" already tracks this practice (it was pulled under a former name) — updated it instead of creating "wired"',
+    );
+
+    // 显式给了稿名 → 行为不变（照旧新建，不沿用旧稿）
+    const second = await pop(home, ['pull', `${OWNER}/${NAME}`, 'fresh-copy']);
+    expect(second.code, `stdout=${second.stdout} stderr=${second.stderr}`).toBe(0);
+    expect(json(second.stdout).action).toBe('created');
+    expect(fs.existsSync(draftFile(home, 'fresh-copy'))).toBe(true);
+  });
+
+  it('旧稿有本地改动 → E_DRAFT_EXISTS（不覆盖别人的改动）', async () => {
+    const home = await hubHome();
+    writeOldSlugDraft(home, 'esa-config', { ...DOC_LABEL, description: 'locally edited description' }, true);
+    const out = await pop(home, ['pull', `${OWNER}/${NAME}`]);
+    expect(out.code).toBe(1);
+    const body = json(out.stdout).error;
+    expect(body.code).toBe('E_DRAFT_EXISTS');
+    expect(body.message).toContain('esa-config');
+    expect(fs.existsSync(draftFile(home, NAME))).toBe(false);
+  });
+
+  it('没有指向同一实例的旧稿 → 照旧按实例名 created', async () => {
+    const home = await hubHome();
+    const out = await pop(home, ['pull', `${OWNER}/${NAME}`]);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(json(out.stdout).action).toBe('created');
+    expect(json(out.stdout).draft).toBe(NAME);
+    expect(fs.existsSync(draftFile(home, NAME))).toBe(true);
+    expect(out.stderr).not.toContain('already tracks this practice');
+  });
+
+  it('两份旧稿都指向同一实例且没有与实例名同名的 → E_DRAFT_EXISTS 列出候选、不猜', async () => {
+    const home = await hubHome();
+    writeOldSlugDraft(home, 'esa-config-a', DOC_LABEL);
+    writeOldSlugDraft(home, 'esa-config-b', DOC_LABEL);
+    const out = await pop(home, ['pull', `${OWNER}/${NAME}`]);
+    expect(out.code).toBe(1);
+    const body = json(out.stdout).error;
+    expect(body.code).toBe('E_DRAFT_EXISTS');
+    expect(body.message).toContain('esa-config-a');
+    expect(body.message).toContain('esa-config-b');
+    const details = body.details as { code: string; message: string }[];
+    expect(details).toHaveLength(2);
+    expect(details.map((d) => d.message).join('\n')).toContain('esa-config-a');
+    expect(details.map((d) => d.message).join('\n')).toContain('esa-config-b');
   });
 });

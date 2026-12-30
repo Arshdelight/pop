@@ -197,6 +197,22 @@ function sourceEquals(a: DraftSource | null, b: DraftSource): boolean {
   return false;
 }
 
+/** JSON 值的深度相等（键序不敏感）：unchanged 分支判断“磁盘上的书写形式要不要重写”只看值——
+ *  同一份文档的哈希接线与 @标签接线是不同的值，键序差异不算 */
+function jsonValuesEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const ka = Object.keys(a as Record<string, unknown>);
+  const kb = Object.keys(b as Record<string, unknown>);
+  if (ka.length !== kb.length) return false;
+  for (const k of ka) {
+    if (!(k in (b as Record<string, unknown>))) return false;
+    if (!jsonValuesEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])) return false;
+  }
+  return true;
+}
+
 function emitPull(outcome: PullOutcome): number {
   hint(`next: edit ${outcome.path}, practi lint ${outcome.draft}, then practi push ${outcome.draft}`);
   printJson({
@@ -241,8 +257,9 @@ export async function runDraftPull(opts: DraftPullOpts): Promise<number> {
       PULL_USAGE,
     );
   }
-  const draftName = resolveDraftName(parsed.name, opts.positional[1]);
-  return emitPull(await pullInstance(dataDir, remote, parsed, draftName, opts.rev));
+  // 显式稿名的名字规则预检留在联网之前（64、零请求）——pullInstance 里还会按同一规则再取一次
+  if (opts.positional[1] !== undefined) resolveDraftName(parsed.name, opts.positional[1]);
+  return emitPull(await pullInstance(dataDir, remote, parsed, opts.positional[1], opts.rev));
 }
 
 /** 缺省稿名：实例源取 <name>（匿名三段取 <名>）；显式给了就按给的（过名字规则） */
@@ -253,12 +270,47 @@ function resolveDraftName(defaultName: string, explicit: string | undefined): st
   return checked.name;
 }
 
+/**
+ * 改名前 pull 的旧稿（2026-12-30）：实例改过名时，本机往往已有一份改名前 pull 的稿——文件名
+ * 是旧 slug，meta.source 记的却是改名后的地址（本机 `set --name` 会带着稿一起搬）。缺省稿名
+ * （没显式给第二位置参数）且没有与实例名同名的稿时，先在本机草稿里找 meta.source 指向同一
+ * 实例的（kind=instance、owner/name 同为现在的值、branch 相同或两边都缺省 main）：恰好一份
+ * → 沿用它（对它走原有三态 settle），stderr 提示一行；找不到 → 照旧新建；多于一份 → 文件名
+ * 与实例名相同的那份优先，否则 E_DRAFT_EXISTS 列出候选、不猜。用户显式给了稿名时行为不变。
+ */
+function resolvePullDraftName(dataDir: string, owner: string, parsed: NonNullable<ReturnType<typeof parseCloneRef>>): string {
+  if (draftExists(dataDir, parsed.name)) return parsed.name;
+  const targetBranch = parsed.branch ?? 'main';
+  const candidates = listDrafts(dataDir).filter((n) => {
+    const s = loadDraftMeta(dataDir, n)?.source;
+    return s !== null && s !== undefined && s.kind === 'instance' && s.owner === owner && s.name === parsed.name && s.branch === targetBranch;
+  });
+  if (candidates.length === 0) return parsed.name;
+  const sameName = candidates.filter((n) => n === parsed.name); // 防御：走到这里说明同名稿不存在，理论上空
+  if (sameName.length === 1) return sameName[0]!;
+  if (candidates.length === 1) {
+    hint(
+      `draft "${candidates[0]!}" already tracks this practice (it was pulled under a former name) — ` +
+        `updated it instead of creating "${parsed.name}"`,
+    );
+    return candidates[0]!;
+  }
+  throw new CliError(
+    'E_DRAFT_EXISTS',
+    `several drafts on this machine track ${hubRefPath(owner, parsed.name, parsed.seq)} (${candidates.join(', ')}) — not guessing which one to update`,
+    EXIT.FAILED,
+    candidates.map((n) => ({ code: 'E_DRAFT_EXISTS', message: `draft "${n}" already tracks this practice` })),
+    undefined,
+    `update one of them directly: practi pull ${hubRefPath(owner, parsed.name, parsed.seq)} <draft-name>`,
+  );
+}
+
 /** 实例源：fetchDirectInstance 定位支与版本，再 fetchDirectRevision 取文档（带出处查询） */
 async function pullInstance(
   dataDir: string,
   remote: string,
   parsed: NonNullable<ReturnType<typeof parseCloneRef>>,
-  draftName: string,
+  explicitName: string | undefined,
   revOpt: string | undefined,
 ): Promise<PullOutcome> {
   const owner = parsed.owner ?? (await fetchMyUsername(dataDir, remote));
@@ -270,6 +322,8 @@ async function pullInstance(
     parsed.seq,
     parsed.branch,
   ).catch(withNotFoundHint);
+  const draftName =
+    explicitName !== undefined ? resolveDraftName(parsed.name, explicitName) : resolvePullDraftName(dataDir, owner, parsed);
   const address = hubRefPath(view.owner.account, view.name, parsed.seq);
   const ref = `${address}${parsed.branch !== undefined ? `@${parsed.branch}` : ''}`;
 
@@ -415,9 +469,23 @@ function settlePull(
       undefined,
       `this draft has changes of its own — pull under a new name: practi pull ${ref} ${draftName}-2`,
     );
-  // 未改过且这次取到的根就是基准根 → 内容已经一致（换过源也一样），不写
+  // 未改过且这次取到的根就是基准根 → 内容已经一致（换过源也一样）。但磁盘上的书写形式可能
+  // 是旧版 CLI 落的哈希接线：与这次的书写形式（settlePull 收到的 document 已是
+  // authoringForm(取回文档)）深度不等就把文件改写成新形式并重记 file_hash——典型是老 pull
+  // 留下的 "from": "<哈希>"，新版落成 "from": "@<步骤名>"。action 仍是 unchanged，meta.base 不动
   if (base !== null && !status.changed && meta.base !== null && meta.base.root_hash === base.root_hash) {
-    return { action: 'unchanged', draft: draftName, path: draftFile(dataDir, draftName), source, base };
+    const file = draftFile(dataDir, draftName);
+    let onDisk: unknown;
+    try {
+      onDisk = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch {
+      onDisk = undefined; // 解析不了的文件不比（照旧不动文件、不重记哈希）
+    }
+    if (onDisk !== undefined && !jsonValuesEqual(onDisk, document)) {
+      saveDraftDocument(dataDir, draftName, document);
+      saveDraftMeta(dataDir, { ...meta, file_hash: fileFingerprint(file) });
+    }
+    return { action: 'unchanged', draft: draftName, path: file, source, base };
   }
   if (status.changed || !sourceEquals(meta.source, source)) throw existsError();
   // 未改过、同源、支头往前走了 → 更新文档与来历（file_hash 是同步点，跟着重记）
