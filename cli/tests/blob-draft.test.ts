@@ -80,6 +80,12 @@ beforeAll(async () => {
       res.end(Buffer.from('plain text notes'));
       return;
     }
+    // 服务器不认得类型时给 octet-stream：CLI 要自己按内容判
+    if (req.url === '/deploy.cnf') {
+      res.writeHead(200, { 'content-type': 'application/octet-stream' });
+      res.end(Buffer.from('PORT=8080\n'));
+      return;
+    }
     res.writeHead(404);
     res.end();
   });
@@ -194,8 +200,55 @@ describe('blob add：只暂存（不上网）', () => {
     const nulOut = await pop(home, ['blob', 'add', nulTxt]);
     expect(nulOut.code).toBe(0);
     expect(json(nulOut.stdout)).toMatchObject({ mime: 'text/plain' });
-    expect(nulOut.stderr).toMatch(/text contains NUL bytes/);
+    expect(nulOut.stderr).toMatch(/text contains NUL or other control bytes/);
     expect(nulOut.stderr).not.toMatch(/limited to 50000 characters/);
+  });
+
+  it('表外扩展名按内容判：.css、.html、.zzz 的文本 → text/plain 不提醒；表外的二进制 → octet-stream 提醒；URL 给 octet-stream 的文本也按文本收', async () => {
+    const home = tempDataDir();
+    // 2026-12-30：.css、.html 漏在扩展名表外，被记成 octet-stream，阅读页把它们当图片渲染成了破图
+    const css = path.join(tempDataDir(), 'style.css');
+    fs.writeFileSync(css, Buffer.from(':root { color: #333; }\n', 'utf8'));
+    const cssOut = await pop(home, ['blob', 'add', css]);
+    expect(cssOut.code).toBe(0);
+    expect(json(cssOut.stdout)).toMatchObject({ name: 'style.css', mime: 'text/plain', storage: 'local' });
+    expect(cssOut.stderr).not.toMatch(/note: the hub/);
+
+    const html = path.join(tempDataDir(), 'index.html');
+    fs.writeFileSync(html, Buffer.from('<!doctype html>\n<title>页</title>\n', 'utf8'));
+    const htmlOut = await pop(home, ['blob', 'add', html]);
+    expect(json(htmlOut.stdout)).toMatchObject({ name: 'index.html', mime: 'text/plain' });
+
+    const odd = path.join(tempDataDir(), 'sheet.zzz');
+    fs.writeFileSync(odd, Buffer.from('a,b\n1,2\n', 'utf8'));
+    const oddOut = await pop(home, ['blob', 'add', odd]);
+    expect(json(oddOut.stdout)).toMatchObject({ name: 'sheet.zzz', mime: 'text/plain' });
+    expect(oddOut.stderr).not.toMatch(/note: the hub/);
+
+    // 表外 + 二进制字节：仍是 octet-stream，提醒“不是图也不是文本”
+    const bin = path.join(tempDataDir(), 'sheet.dat');
+    fs.writeFileSync(bin, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff]));
+    const binOut = await pop(home, ['blob', 'add', bin]);
+    expect(json(binOut.stdout)).toMatchObject({ name: 'sheet.dat', mime: 'application/octet-stream' });
+    expect(binOut.stderr).toMatch(/not an image \(png\/jpeg\/webp\/gif\) or a text file/);
+
+    // 表内认得的类型（pdf）不因内容像文本而改判
+    const pdf = path.join(tempDataDir(), 'plain.pdf');
+    fs.writeFileSync(pdf, Buffer.from('%PDF-1.4 tiny'));
+    const pdfOut = await pop(home, ['blob', 'add', pdf]);
+    expect(json(pdfOut.stdout)).toMatchObject({ mime: 'application/pdf' });
+
+    // 表内文本 + NUL 之外的控制字符（\x01）：hub 同样当二进制拒，这里要提醒
+    const ctl = path.join(tempDataDir(), 'ctl.txt');
+    fs.writeFileSync(ctl, Buffer.from([0x61, 0x01, 0x62]));
+    const ctlOut = await pop(home, ['blob', 'add', ctl]);
+    expect(json(ctlOut.stdout)).toMatchObject({ mime: 'text/plain' });
+    expect(ctlOut.stderr).toMatch(/text contains NUL or other control bytes/);
+
+    // URL：服务器给 octet-stream、扩展名表外（.cnf）→ 同样按内容判
+    const url = await pop(home, ['blob', 'add', `${baseUrl}/deploy.cnf`]);
+    expect(url.code).toBe(0);
+    expect(json(url.stdout)).toMatchObject({ name: 'deploy.cnf', mime: 'text/plain' });
   });
 });
 
