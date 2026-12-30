@@ -180,13 +180,24 @@ describe('practi issue list me：我名下实践上的讨论', () => {
     expect(mineQueries).toEqual([]);
   });
 
-  it('没有行 → stderr 一行 no open discussions on your practices', async () => {
+  it('没有行 → 空态提示按 state 说准查的是什么（open/closed 各说各的，all 说 no discussions）', async () => {
     const home = await hubHome();
     mineBody = { state: 'open', total: 0, openCount: 0, closedCount: 0, items: [] };
-    const r = await pop(home, ['issue', 'list', 'me']);
-    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    expect(r.stderr).toContain('no open discussions on your practices');
-    expect(r.stderr).not.toContain('open discussion(s) on your practices —');
+    const open = await pop(home, ['issue', 'list', 'me']);
+    expect(open.code, `stdout=${open.stdout} stderr=${open.stderr}`).toBe(0);
+    expect(open.stderr).toContain('no open discussions on your practices');
+    expect(open.stderr).not.toContain('open discussion(s) on your practices —');
+
+    const closed = await pop(home, ['issue', 'list', 'me', '--state', 'closed']);
+    expect(closed.code, `stdout=${closed.stdout} stderr=${closed.stderr}`).toBe(0);
+    expect(closed.stderr).toContain('no closed discussions on your practices');
+    expect(closed.stderr).not.toContain('no open discussions');
+
+    const all = await pop(home, ['issue', 'list', 'me', '--state', 'all']);
+    expect(all.code, `stdout=${all.stdout} stderr=${all.stderr}`).toBe(0);
+    expect(all.stderr).toContain('no discussions on your practices');
+    expect(all.stderr).not.toContain('no open discussions');
+    expect(all.stderr).not.toContain('no closed discussions');
   });
 
   it('items 少于 total → 再补一行截断说明（显示了几条、总数多少）', async () => {

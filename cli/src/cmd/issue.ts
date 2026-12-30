@@ -195,7 +195,8 @@ async function runIssueListMine(dataDir: string, state: string | undefined): Pro
   const total = typeof body.total === 'number' ? body.total : null;
   const effective = state ?? 'open';
   if (items.length === 0) {
-    hint('no open discussions on your practices');
+    // 空态按 state 说准查的是什么：open/closed 说 no <state> discussions，all 说 no discussions
+    hint(effective === 'all' ? 'no discussions on your practices' : `no ${effective} discussions on your practices`);
   } else if (effective === 'open' || effective === 'all') {
     const openShown = items.filter((i) => i.status === 'OPEN').length;
     hint(
