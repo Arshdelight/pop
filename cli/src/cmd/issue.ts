@@ -1,8 +1,8 @@
 import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
 import { authedFetch, fetchMyUsername, grantedScopes, hubRefPath } from '../client.js';
-import { UsageError, hubFailure } from '../cli/errors.js';
-import { printJson } from '../cli/output.js';
+import { CliError, EXIT, UsageError, hubFailure } from '../cli/errors.js';
+import { hint, printJson } from '../cli/output.js';
 import { parseCloneRef } from '../ref.js';
 
 /**
@@ -11,6 +11,8 @@ import { parseCloneRef } from '../ref.js';
  * 原样搬到 stdout（printJson）；必给项（--title、-m）缺了在本地用用法错拦下，不发请求；
  * 非 2xx 走统一错误出口（hubFailure）。ref 收实例地址（匿名三段、裸 <name>＝我自己的
  * 实例）；讨论不分支，ref 里的 @branch 段忽略。
+ * list 的 me 视角（2026-12-30）：`issue list me`（或等价的 --mine）跨名下全部实践列讨论——
+ * GET /api/v1/issues（hub 应答原样）；旧 hub 没有这条路由（404）→ E_HUB_ERROR，hint 叫人升级 hub。
  */
 
 export type IssueAction = 'list' | 'new' | 'show' | 'comment' | 'close' | 'reopen';
@@ -18,10 +20,12 @@ export type IssueAction = 'list' | 'new' | 'show' | 'comment' | 'close' | 'reope
 export interface IssueOpts {
   dataDir?: string;
   action: IssueAction;
-  /** 位置参数：list/new 是 <ref>，其余是 <ref> <编号> */
+  /** 位置参数：list/new 是 <ref>（list 还收保留名 me），其余是 <ref> <编号> */
   positional: string[];
-  /** list：--state open|closed */
+  /** list：<ref> 用 open|closed；me 视角另收 all */
   state?: string;
+  /** list：--mine（＝me 视角的等价别名） */
+  mine?: boolean;
   /** new：--title（必给） */
   title?: string;
   /** new：--body（可选正文） */
@@ -32,7 +36,7 @@ export interface IssueOpts {
   deleteId?: string;
 }
 
-const LIST_USAGE = 'issue list <ref> [--state open|closed]';
+const LIST_USAGE = 'issue list [<ref> | me] [--state open|closed|all] [--mine]';
 const NEW_USAGE = 'issue new <ref> --title "<t>" [--body "<b>"]';
 const SHOW_USAGE = 'issue show <ref> <number>';
 const COMMENT_USAGE = 'issue comment <ref> <number> -m "<text>"   |   issue comment <ref> <number> --delete <comment-id>';
@@ -60,6 +64,11 @@ export async function runIssue(opts: IssueOpts): Promise<number> {
   const dataDir = opts.dataDir ?? defaultDataDir();
   const usage = USAGES[opts.action];
   const rawRef = opts.positional[0];
+  // list 的 me 视角：--mine 旗标或位置参数 me（站内保留名，同 ls me）——在 ref 解析之前接走，
+  // 否则 me 会被当成“我自己名下叫 me 的实例”
+  if (opts.action === 'list' && (opts.mine === true || rawRef?.toLowerCase() === 'me')) {
+    return runIssueListMine(dataDir, opts.state);
+  }
   const parsed = parseCloneRef(rawRef ?? '');
   if (parsed === null) {
     throw new UsageError(`issue ${opts.action} takes a practice address — <owner>/<name>, anonymous/<name>/<seq>, or a bare <name> of your own, got "${rawRef ?? ''}"`, usage);
@@ -153,4 +162,49 @@ export async function runIssue(opts: IssueOpts): Promise<number> {
       return 0;
     }
   }
+}
+
+/**
+ * `issue list me`（--state open|closed|all）：我名下全部实践上的讨论——GET /api/v1/issues
+ * （实例视角的那条按 ref 走，这条是 owner 全量视角）。stdout＝hub 应答原样；stderr 提示：
+ * open/all 且有行时报 open 条数与读/回/关的命令，没行说没有，截断了（items < total）再补一句。
+ * 旧 hub 没有这条路由（404）→ E_HUB_ERROR：这是“hub 还没有这个接口”，不是地址查无，
+ * hint 叫人升级 hub。
+ */
+async function runIssueListMine(dataDir: string, state: string | undefined): Promise<number> {
+  if (state !== undefined && state !== 'open' && state !== 'closed' && state !== 'all') {
+    throw new UsageError(`--state expects open, closed or all — got "${state}"`, LIST_USAGE);
+  }
+  const qs = state !== undefined ? `?state=${state}` : '';
+  const res = await authedFetch(dataDir, `/api/v1/issues${qs}`);
+  if (res.status === 404) {
+    throw new CliError(
+      'E_HUB_ERROR',
+      'this hub does not have the cross-practice discussion list yet',
+      EXIT.FAILED,
+      undefined,
+      404,
+      'this hub version does not have GET /api/v1/issues yet — the hub needs an upgrade before discussions across your practices can be listed; ask whoever runs the hub to update practihub',
+    );
+  }
+  if (!res.ok) throw await hubFailure(res, undefined, grantedScopes(dataDir));
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  printJson(body);
+  // 给人看的提示走 stderr：state 缺省＝hub 的缺省 open
+  const items = Array.isArray(body.items) ? (body.items as Record<string, unknown>[]) : [];
+  const total = typeof body.total === 'number' ? body.total : null;
+  const effective = state ?? 'open';
+  if (items.length === 0) {
+    hint('no open discussions on your practices');
+  } else if (effective === 'open' || effective === 'all') {
+    const openShown = items.filter((i) => i.status === 'OPEN').length;
+    hint(
+      `${openShown} open discussion(s) on your practices — read with practi issue show <ref> <number>, ` +
+        'reply with issue comment, close with issue close',
+    );
+  }
+  if (items.length > 0 && total !== null && items.length < total) {
+    hint(`showing the first ${items.length} of ${total} — the rest stay on the hub`);
+  }
+  return 0;
 }

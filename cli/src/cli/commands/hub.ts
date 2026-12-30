@@ -79,6 +79,7 @@ const COLLABORATOR_OPTIONS = {
 /** issue 的选项袋：各子命令共用（分发器对整组并集解析） */
 const ISSUE_OPTIONS = {
   state: { type: 'string' as const },
+  mine: { type: 'boolean' as const },
   title: { type: 'string' as const },
   body: { type: 'string' as const },
   message: { type: 'string' as const, short: 'm' },
@@ -93,6 +94,7 @@ function issueRun(action: Parameters<typeof runIssue>[0]['action']) {
       action,
       positional: args.positionals,
       state: args.values.state as string | undefined,
+      mine: args.values.mine === true,
       title: args.values.title as string | undefined,
       body: args.values.body as string | undefined,
       message: args.values.message as string | undefined,
@@ -539,9 +541,12 @@ export const hubCommands: CommandSpec[] = [
     subcommands: [
       {
         name: 'list',
-        usage: ['issue list <ref> [--state open|closed]'],
-        summary: 'a practice\'s discussions (open by default)',
+        usage: ['issue list [<ref> | me] [--state open|closed|all] [--mine]'],
+        summary: 'a practice\'s discussions (open by default); me = across every practice you own',
         options: ISSUE_OPTIONS,
+        optionNotes: {
+          mine: 'same as the positional "me" — discussions across every practice you own',
+        },
         positionals: { max: 1 },
         run: issueRun('list'),
       },
