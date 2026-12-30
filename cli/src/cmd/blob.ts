@@ -97,7 +97,7 @@ function entryFromFile(target: string, name: string | undefined): { entry: BlobE
     throw new CliError('E_LOCAL', `cannot read ${target} (${(e as Error).message})`, EXIT.FAILED);
   }
   const base = path.basename(target);
-  return { entry: { name: name ?? base, hash: sha256(bytes), mime: mimeFromName(base), size: bytes.length }, bytes };
+  return { entry: { name: name ?? base, hash: sha256(bytes), mime: settleMime(mimeFromName(base), bytes), size: bytes.length }, bytes };
 }
 
 async function entryFromUrl(url: string, name: string | undefined): Promise<{ entry: BlobEntry; bytes: Buffer }> {
@@ -122,7 +122,7 @@ async function entryFromUrl(url: string, name: string | undefined): Promise<{ en
     entry: {
       name: name ?? (base && base !== '/' ? safeDecode(base) : 'attachment'),
       hash: sha256(bytes),
-      mime: contentType && contentType !== 'application/octet-stream' ? contentType : mimeExt,
+      mime: settleMime(contentType && contentType !== 'application/octet-stream' ? contentType : mimeExt, bytes),
       size: bytes.length,
     },
     bytes,
@@ -147,17 +147,36 @@ function warnIfUnfittable(entry: BlobEntry, bytes: Buffer): void {
   hint(`note: the hub accepts png/jpeg/webp/gif images up to 10MB per file and UTF-8 text files up to 50000 characters — ${parts.join(' and ')}; it may be refused at push`);
 }
 
-/** UTF-8 文本对 hub 口径的形状问题（不拦）：不是合法 UTF-8、含 NUL、超 50,000 字符；合格 → null */
-function textProblem(bytes: Buffer): string | null {
+/** 允许保留的 C0 控制字符——其余（含 NUL）＝二进制字节，不算文本；与 hub 上传路由同口径 */
+const TEXT_ALLOWED_C0 = new Set(['\t', '\n', '\r', '\f', '\v']);
+
+/** 按 hub 口径解文本：fatal 解码成功 + 不含 \t\n\r\f\v 之外的 C0 控制字符。解不出时带上原因（进 stderr 提醒） */
+function decodeText(bytes: Buffer): { text: string } | { problem: string } {
   let text: string;
   try {
     text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   } catch {
-    return 'bytes are not valid UTF-8 text';
+    return { problem: 'bytes are not valid UTF-8 text' };
   }
-  if (text.includes('\0')) return 'text contains NUL bytes';
-  if (text.length > HUB_TEXT_MAX_CHARS) return 'text attachments are limited to 50000 characters on the hub';
+  for (const ch of text) {
+    if (ch.charCodeAt(0) <= 0x1f && !TEXT_ALLOWED_C0.has(ch)) return { problem: 'text contains NUL or other control bytes' };
+  }
+  return { text };
+}
+
+/** UTF-8 文本对 hub 口径的形状问题（不拦）：不是合法 UTF-8、含 NUL 或其他控制字符、超 50,000 字符；合格 → null */
+function textProblem(bytes: Buffer): string | null {
+  const decoded = decodeText(bytes);
+  if ('problem' in decoded) return decoded.problem;
+  if (decoded.text.length > HUB_TEXT_MAX_CHARS) return 'text attachments are limited to 50000 characters on the hub';
   return null;
+}
+
+/** 表里没有的扩展名（.css、.html、.scss…）不靠枚举补：字节按 hub 口径能当文本就按 text/plain 收，
+ *  否则仍是 application/octet-stream。表里认得的类型（pdf、mp4…）不动。 */
+function settleMime(mime: string, bytes: Buffer): string {
+  if (mime !== 'application/octet-stream') return mime;
+  return 'text' in decodeText(bytes) ? 'text/plain' : mime;
 }
 
 /** 存进本地附件库（<配置家>/blobs/，storeBlob 自己拼内容寻址布局；幂等）；不联网上传 */
@@ -340,7 +359,8 @@ const MIME: Record<string, string> = {
   md: 'text/markdown', txt: 'text/plain', json: 'application/json',
   csv: 'text/csv', zip: 'application/zip', gz: 'application/gzip',
   yaml: 'text/yaml', yml: 'text/yaml', wasm: 'application/wasm',
-  // 代码/配置/数据一律按 text/plain（hub 按文本附件收，≤50,000 字符、无 NUL）
+  // 代码/配置/数据一律按 text/plain（hub 按文本附件收，≤50,000 字符、无 NUL）；
+  // 这里没列的扩展名由 settleMime 按内容判（2026-12-30：.css、.html 漏在表外，挂上去阅读页当成了图片）
   ps1: 'text/plain', ps: 'text/plain', cmd: 'text/plain', bat: 'text/plain', reg: 'text/plain',
   py: 'text/plain', js: 'text/plain', mjs: 'text/plain', cjs: 'text/plain',
   ts: 'text/plain', tsx: 'text/plain', jsx: 'text/plain',
