@@ -13,12 +13,12 @@ Check every document against these before committing it.
 | Root `name` | the result the reader gets — “煎出一块外焦里嫩的牛排” | a method chain (“X：A + B + C”), a topic (“关于牛排”) |
 | Root `description` | one sentence describing the whole practice more concretely than the name: where it starts, by what route, to what result. ≤ 50 Chinese characters / 25 English words | who it is for; a list of techniques; a paragraph |
 | Root `content` | optional — guidance for doing the practice, never a description of it: when it fits the reader's case and when it does not, where to start or skip, what to substitute. One or two lines | what the practice is or how it works (the `description` and the table of contents already say that); the *what you need / what you get* lists (they are derived — never restate them); time and level by default; dead-end analysis; background |
-| Root `notice` | a caveat that holds for the whole practice and explains no single step | a pitfall of a single step (that is the why in that step's `content`) |
+| Root `notice` | a caveat that holds for the whole practice and explains no single step | a pitfall of a single step (that belongs on that step's `notice`) |
 | Step `name` | verb + object — “擦干表面并撒盐” | a topic (“锅温”), a note (“提示词写法”), history (“已弃用”, “备用”, “v2”) |
-| Step `description` | the one-line summary shown in the table of contents. ≤ 25 Chinese characters / 15 English words | missing |
+| Step `description` | the one line shown in the table of contents: what the step is for, in plain words — read top to bottom, the contents explain the practice. ≤ 25 Chinese characters / 15 English words | missing; a label that only restates the name (“把冷藏的牛排放到室温”); parameter names |
 | Step `inputs` | everything the reader has to get: each material, tool, account, file and fact they are not presumed to already have, plus the products of earlier steps (`from`). This is where *what you need* comes from | a tool the reader has to get but the step does not declare; something the reader is presumed to have or thinks up on the spot; a list standing in for the things to get (see **Flows**) |
-| Step `content` | **why, then how** — the reason in a plain sentence (see **Voice**), then exact: values, commands, the names of buttons and menu items | the done-when check (that is `outputs`); restating inputs or outputs |
-| Step `notice` | a caveat about this step that is not the reason for any one instruction. Optional — most steps have none | the reason for an instruction (that is its why in `content`); instructions, encouragement, background; anything already in `content` |
+| Step `content` | **how**, exactly — values, commands, the names of buttons and menu items — including the variants and fallbacks a reader needs to do the step their way (no thermometer → minutes by thickness; in a hurry → warm water) | the done-when check (that is `outputs`); what the step is for (that is `description`); what to avoid (that is `notice`); restating inputs or outputs |
+| Step `notice` | the pitfalls of this step — what goes wrong otherwise, then what to do instead. Optional — most steps have none; ≤ 2 sentences | a way of doing the step (a variant, a fallback — that is `content`); the reason the step exists (that is `description`); instructions, encouragement, background; anything already in `content` |
 | Step `outputs` | what the step yields, with the done-when check as `spec` | missing (that is the CLI's `W_NO_VERIFY`) |
 | Structure | `seq` by default. `choice`, `loop`, `par` only where the reader's path branches, repeats, or truly does not care about order. Phases (nested practices) past 8 steps | a structure that mirrors the order *you* happened to try things |
 
@@ -29,24 +29,23 @@ Time and level are optional. Add a time only when it changes the reader's decisi
 ### Size budget
 
 - **3–8 top-level steps.** Fewer than 3 with no judgment in them is an action, not a practice. More than 8 needs grouping into phases. Depth ≤ 3.
-- **Step `content` ≤ 300 Chinese characters / 180 English words** of prose, the why included. A parameter-heavy step may run to 350; past that the step is doing more than one thing. Fenced code blocks and tables do not count — they are compact reference material, not prose to read. (A table past 8 rows is still a sign the step is doing too much.)
+- **Step `content` ≤ 300 Chinese characters / 180 English words** of prose, variants and fallbacks included. A parameter-heavy step may run to 350; past that the step is doing more than one thing. Fenced code blocks and tables do not count — they are compact reference material, not prose to read. (A table past 8 rows is still a sign the step is doing too much.)
 - **`notice` ≤ 2 sentences.** A caveat that needs a paragraph belongs in the discussion, not on the page.
 - **One action per step.** If you cannot write a single done-when check for the whole step, it is two steps.
 - The CLI's `W_CONTENT_LONG` fires at 2000 characters of prose. That is a floor for "several steps are sharing one node" — never a target.
 
 ### Voice — write it to be read
 
-No lint checks this. It is still a rule: the reader opens the page and reads `content` top to bottom, and a wall of parameters is not readable.
+No lint checks this. It is still a rule: the reader opens the page and reads `description`, the two lists and `content` top to bottom, and a wall of parameters is not readable.
 
-These rules are about **what comes before what** — the logic of the page. They are deliberately not rules about sentences. You already write well; what makes a page read mechanical is a template applied step after step (“因为……所以……”, “先……再……”, a dash in front of every reason). Never turn the logic below into a sentence pattern.
+These rules are about **what goes where** — which field carries which sentence — and about **what comes before what** inside a paragraph. They are deliberately not rules about sentences. You already write well; what makes a page read mechanical is a template applied step after step (“因为……所以……”, “先……再……”, a dash in front of every reason). Never turn the logic below into a sentence pattern.
 
-- **Why before how.** A person's tutorial first says why — what goes wrong, what makes something possible, what a thing is for — and only then what to do. Open each paragraph with that reason, then the action; inside a sentence the cause comes before the effect. An instruction followed by its justification reads like a datasheet.
-- **An action is one operation (工序).** One transform, one check, one install. When a step chains several transforms and one of its intermediate products has a done-when check of its own, is consumed on its own, or has a fallback branch, it is a practice: make each of those an action, wire them with `from`, and open the practice with the reason for the whole phase in one or two plain sentences. Transforms with no life of their own (upscale, blur, re-threshold) stay in one action.
-- **A pitfall is a reason, so it lives in `content`.** Where an instruction exists because something goes wrong otherwise, write that as its why — the consequence first, then what to do. `notice` is left for caveats that no single instruction explains (a licence term, a limit of the whole practice).
-- **The why is plain, the how is exact.** The reason is one or two sentences in everyday words, with no parameter names; the exact values follow it.
+- **Three fields, three jobs.** `description` says what the step is for; `content` says how to do it; `notice` says what goes wrong otherwise. The why is the `description` — shown under the title, before the lists and the how — so the reader still meets the reason before the action, and the table of contents reads as the logic of the practice. The pitfall is the `notice` — on the step where it bites, what happens otherwise, then what to do instead — so a reader (or an agent) can gather every `notice` into one list of what to watch for. POP records how a thing is done; what to avoid sits beside it, never inside it.
+- **A variant is how, not a pitfall.** A reader without the thermometer still has to do the step: the minutes-by-thickness timing is `content`, not `notice` — a how hidden at the bottom of the page is a how skipped. Test each sentence: *does the reader do what it says?* → `content`. *does the reader avoid what it describes?* → `notice`.
+- **An action is one operation (工序).** One transform, one check, one install. When a step chains several transforms and one of its intermediate products has a done-when check of its own, is consumed on its own, or has a fallback branch, it is a practice: make each of those an action, wire them with `from`, and give the practice a `description` that states the reason for the whole phase in one or two plain sentences. Transforms with no life of their own (upscale, blur, re-threshold) stay in one action.
+- **The description is plain, the content is exact.** The description is one sentence in everyday words, with no parameter names; the exact values live in `content`.
 - **One thing per paragraph.** Separate paragraphs with a blank line (`\n\n`), and put a blank line before a fenced code block — without it the block renders as inline code.
 - **Connectives: natural, varied, often absent.** The order of the sentences already carries the logic, so most paragraphs need none. Keep one where the turn is not obvious, and let it differ from the one before: the same word (“所以”) on every paragraph is a tic, a different conjunction on every paragraph is a performance. Read the page aloud once; whatever you would not say, rewrite.
-- A threshold that needs explaining gets a short clause where it stands (“容差 1.4，再大就会吃掉细节”) when it fits.
 
 ### Detail: keep vs cut
 
@@ -58,7 +57,7 @@ A constant measured against a third-party service — a pixel box, a selector, a
 
 **Cut:**
 
-- **A pitfall goes into `content` as the why** of the instruction it explains — what happens otherwise, then what to do (see **Voice**). A caveat that belongs to no single instruction (a licence term, a limit of the whole practice) goes in `notice`. Routes you tried and dropped, tool comparisons, post-mortems: out of the document altogether; POP has no place for them.
+- **A pitfall goes into `notice`** on the step where it bites — what happens otherwise, then what to do (see **Voice**); a variant or fallback of the how stays in `content`. Routes you tried and dropped, tool comparisons, post-mortems: out of the document altogether; POP has no place for them.
 - **Values that were only true for you**: one-off coordinates, your machine names and paths, timestamps, “本例” numbers nobody can reuse.
 - **Background, tool manuals, option lists, parameter sweeps.** The why under **Voice** is the one line of background a step gets — what the reader needs in order to do it, no more.
 - **History words**: 已弃用 / 备用 / 原方案 / v1 / deprecated / legacy. The document is the current route; history lives in the commit chain.
@@ -123,11 +122,11 @@ One document is one thing a reader pulls up and follows end-to-end for a single 
 
 ## Exemplars
 
-Five complete practices live in the skill's `examples/` directory (written in Chinese; the rules are language-neutral). All five are written the way **Voice** describes: `content` opens with the why, and a pitfall is the reason of the step it explains — the only two `notice` fields sit on a root, for a caveat no single step explains. Before writing a new practice, open the one closest in shape and match its level of detail:
+Five complete practices live in the skill's `examples/` directory (written in Chinese; the rules are language-neutral). All five are written the way **Voice** describes: each step's `description` says what the step is for, `content` is only how (variants and fallbacks included), and a `notice` carries only pitfalls. Before writing a new practice, open the one closest in shape and match its level of detail:
 
 | File | Domain | Shape | What to learn from it |
 |---|---|---|---|
-| `pan-seared-steak.json` | cooking | `seq` + `choice` | two branches yield one named product and the next step is wired to both; `content` opens with the why and every pitfall is written as the reason of the step it explains — no step has a `notice`; the root `description` describes the whole practice — means, object, result |
+| `pan-seared-steak.json` | cooking | `seq` + `choice` | two branches yield one named product and the next step is wired to both; each step's `description` says what it is for, the no-thermometer timings stay in `content`, and the three pitfalls (hot water, salting early, carry-over cooking) sit in `notice`; the root `description` describes the whole practice — means, object, result |
 | `first-5k-in-8-weeks.json` | fitness | `seq` + `loop` (count), with a `par` week | a repeating routine; a progression table in one step; a practice-wide `notice` on the root; a decision the reader makes is a step, and what they decided is that step's `output` |
 | `monthly-budget-routine.json` | personal finance | short `seq` | how short a complete practice can be — five steps, the root `content` is one line; amounts the reader works out are that step's `output`, never an input |
 | `daily-folder-backup.json` | computing | `seq` + `choice`, code blocks | one product wired forward through three steps; a dry run before the real command; a restore test; only what the reader has to get is declared — what they are presumed to have is simply used in `content` |
