@@ -91,7 +91,8 @@ This file carries the core path — read, author, publish. Two companions load o
 | `outputs` | action | what the step yields — `name` + `spec`, the done-when check (`from` not allowed) |
 | `attachments` | action | blob pointers (below) |
 | `origin` | both | rewrite lineage (POP 3.0.0): the node(s) this content was **changed from** — `string[]` of full `sha256:` hashes, ≥1. Participates in the hash; format-checked only, never existence-checked. **Verbatim reuse carries none** — a verbatim copy *is* the original node (same hash) |
-| `license` / `metadata` | both | reuse terms / vendor bag (`x-<vendor>-<name>` keys); never volatile data — no timestamps, counters or local paths (every metadata value is part of identity and will churn the hash on each write, `W_METADATA_VOLATILE`); declare tools and versions in a step's `inputs` instead |
+| `license` | both | reuse terms — `CC-BY-4.0` unless the user says otherwise (a public practice without it grants no reuse rights; the blank draft from `practi new` already carries it, a hand-written `doc.json` takes it at the root) |
+| `metadata` | both | vendor bag (`x-<vendor>-<name>` keys); never volatile data — no timestamps, counters or local paths (every metadata value is part of identity and will churn the hash on each write, `W_METADATA_VOLATILE`); declare tools and versions in a step's `inputs` instead |
 
 Documents carry **no history fields**: a document is a pure content snapshot. Versions live in the instance's chain on the hub (`practi log <owner>/<name>`), and "this practice improves that one" is instance metadata (`refines`, §9.1) — never document fields. Documents carrying the POP 1.x `revisions`/`refines` fields are rejected (`E_SCHEMA`); migrate them with `practi fix <file.json>` (`--dry-run` previews, the new hash is reported).
 

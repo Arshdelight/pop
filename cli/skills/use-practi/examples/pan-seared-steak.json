@@ -1,6 +1,7 @@
 {
   "name": "煎出一块外焦里嫩的牛排",
   "description": "用一口铸铁锅，把 2–3 厘米厚的牛排煎出焦脆外壳、粉红中心的三分熟。",
+  "license": "CC-BY-4.0",
   "content": "适用于西冷或眼肉。",
   "op": "seq",
   "children": [

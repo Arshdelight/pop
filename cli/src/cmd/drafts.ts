@@ -56,12 +56,21 @@ export interface DraftNewOpts {
 
 const NEW_USAGE = 'new <name> [--from <file|->] [--wip]   (create a working draft — no network)';
 
+/** 骨架默认带的复用条款（2026-12-30，Hub 公开内容审计后定）：POP 规定 license 空 ≡ 无、hub 没有默认——
+ *  公开实践不写就等于没授予任何复用权。骨架先替作者写上 CC-BY-4.0，作者看得见，不合适就改或删；
+ *  `--from` 的文件是作者写的，原样写入不替它补（skill 的字段表让作者自己写）。 */
+const DEFAULT_LICENSE = 'CC-BY-4.0';
+
+/** new 与空支 pull 的骨架：一个合法的动作节点——不写 children: []（带 children 就得至少有一个子节点） */
+function blankSkeleton(name: string): Record<string, unknown> {
+  return { name, description: '', license: DEFAULT_LICENSE };
+}
+
 /** --wip 的骨架：根是 practice（wip 只落在 practice 上），children 至少一步——给一个占位步骤，
  *  作者改写它；空 children 不合法（SDK 要求带 children 的节点至少有一个子节点） */
 function wipSkeleton(name: string): Record<string, unknown> {
   return {
-    name,
-    description: '',
+    ...blankSkeleton(name),
     op: 'seq',
     wip: true as const,
     children: [{ name: 'Step 1', description: '', content: '' }],
@@ -130,7 +139,7 @@ export async function runDraftNew(opts: DraftNewOpts): Promise<number> {
     // 骨架是一个合法的动作节点——不写 children: []（SDK 要求带 children 的节点至少有一个
     // 子节点，sdk/src/doc.ts）；作者加步骤时自然会写上 children。--wip 时骨架必须是
     // practice（wip 只落在 practice 上），见 wipSkeleton
-    doc = opts.wip === true ? wipSkeleton(name) : { name, description: '' };
+    doc = opts.wip === true ? wipSkeleton(name) : blankSkeleton(name);
   }
   saveDraftDocument(dataDir, name, doc);
   const meta = newDraftMeta(name);
@@ -290,7 +299,7 @@ async function pullInstance(
     if (head === null) {
       // 10.2 第 5 条：空支＝还没有版本的实践——给骨架工作稿（文档同 new），把它与这条支
       // 绑在一起：实例页的空态提示对空实践与非空实践是同一句 pull → 改 → push
-      const draftDoc = { name: draftName, description: '' };
+      const draftDoc = blankSkeleton(draftName);
       const skeletonSource: DraftSource = {
         kind: 'instance',
         owner: view.owner.account,

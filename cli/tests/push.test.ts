@@ -1374,7 +1374,7 @@ describe('push：3a 顺手修', () => {
     expect(pl.code, `stdout=${pl.stdout} stderr=${pl.stderr}`).toBe(0);
     expect(json(pl.stdout).action).toBe('created');
     expect(json(pl.stdout).base).toBeNull();
-    expect(readDraft(home, 'empty-practice')).toEqual({ name: 'empty-practice', description: '' });
+    expect(readDraft(home, 'empty-practice')).toEqual({ name: 'empty-practice', description: '', license: 'CC-BY-4.0' });
     expect(readMeta(home, 'empty-practice').source).toEqual({ kind: 'instance', owner: OWNER, name: 'empty-practice', branch: 'main', seq: null });
     expect(pl.stderr).toMatch(/this practice has no versions yet — the next practi push empty-practice lands here/);
 

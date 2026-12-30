@@ -54,6 +54,8 @@ These rules are about **what comes before what** — the logic of the page. They
 
 **Keep, exactly:** commands, paths, config keys and values, thresholds and timings, the names of buttons and menu items (quote them), required tools, versions and accounts, the done-when check — and one worked example of every value the reader must substitute, labelled as an example.
 
+A constant measured against a third-party service — a pixel box, a selector, a URL pattern — has a shelf life. Date it where it stands (`2026-12, 2816×1584 output`), keep the step that measures it on the path before the step that uses it, and never make your measurement the default the reader runs without measuring: the month the upstream changes, that default is wrong and the reader trusted it.
+
 **Cut:**
 
 - **A pitfall goes into `content` as the why** of the instruction it explains — what happens otherwise, then what to do (see **Voice**). A caveat that belongs to no single instruction (a licence term, a limit of the whole practice) goes in `notice`. Routes you tried and dropped, tool comparisons, post-mortems: out of the document altogether; POP has no place for them.
@@ -66,7 +68,7 @@ These rules are about **what comes before what** — the logic of the page. They
 ### Code
 
 - Commands and code go in fenced code blocks, runnable as written, with the places to substitute marked (`<your-domain>`, `<你的电脑名>`). Never describe code in prose — a paragraph explaining what a script does cannot be run.
-- Keep the block to the part the reader must see or change. A whole script belongs in the step's fenced code block; the hub accepts attachments as png/jpeg/webp/gif images only (`practi blob add`).
+- A script of up to a few hundred lines goes inline, whole, in the step that runs it — fenced code is outside the prose budget, so length is never a reason to shrink code into a description. Cut what the reader need not see or change (boilerplate, generated output); what remains and still will not fit is two steps. The hub takes attachments as png/jpeg/webp/gif images only: there is no code-attachment channel to fall back on.
 
 ### One practice stands alone
 
@@ -109,9 +111,15 @@ The version message is public surface too: the version list of a public practice
 
 An outcome's `--note` and `--ref` descriptions are public text too: the same rules apply. A failure reason tends to carry your own paths and machine names — generalize them before `practi outcome set`.
 
+### Licensed
+
+A public practice without a `license` grants no reuse rights (pop-spec: empty ≡ absent; the hub applies no default) — on a platform for circulation that is a defect, not a neutral choice. Write `CC-BY-4.0` unless the user says otherwise: the blank draft from `practi new` already carries it, and a hand-written `doc.json` takes it at the root. A private practice may leave it out.
+
 ### Bounded
 
 One document is one thing a reader pulls up and follows end-to-end for a single trigger. Sessions are time units; practices are structural ones — "record a session" means extracting the *practices* the session produced (zero, one, or several documents). Split when the parts would be invoked by different triggers or share few or no steps; if what remains has 1–2 steps and no judgment content, it was an action — don't manufacture a document around it.
+
+**One topic, many practices: compose, never copy.** Practices stay small; a topic grows by composition. When the reader would do several of yours in a row, the larger practice's children are `{ "hash": … }` references to the small ones — verbatim reuse keeps one identity, credit and `practi outdated` tracking, where a pasted copy is a second source of truth that drifts. Before writing a step an existing practice already covers, `practi search --node` and reference it.
 
 ## Exemplars
 

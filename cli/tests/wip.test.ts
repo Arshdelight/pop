@@ -297,6 +297,7 @@ describe('practi new --wip', () => {
     const root = JSON.parse(fs.readFileSync(file, 'utf8')) as Row;
     expect(root.wip).toBe(true);
     expect(root.op).toBe('seq');
+    expect(root.license).toBe('CC-BY-4.0'); // 与 new 的空骨架同一份默认条款
     expect(Array.isArray(root.children)).toBe(true);
     expect((root.children as unknown[]).length).toBe(1);
     const status = await pop(home, ['wip', 'tea']);
