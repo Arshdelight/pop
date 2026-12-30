@@ -22,13 +22,14 @@ practi lint <draft|file> [--choose <node-hash>:<branch-hash>…]   # check befor
 practi ls                              # your drafts, sorted by name
 ```
 
-- `pull` fetches exactly one version and records where it came from (`source`) and which version it is based on (`base`). Pulling the same ref again is safe: an **unchanged** draft is left alone, or updated when the head moved; a draft **with changes of its own is never overwritten** — you get `E_DRAFT_EXISTS` and a hint to pull under a new name. The draft is written in authoring form: an input produced inside the document is wired `"from": "@<step name>"`, so editing that step keeps the wire (a hash stays only where steps share a name or the source lives outside the document).
+- `pull` fetches exactly one version and records where it came from (`source`) and which version it is based on (`base`). Pulling the same ref again is safe: an **unchanged** draft is left alone — refreshed to the current authoring form when an older pull wrote it differently (a hash-wired file becomes `"@<step name>"`), or updated when the head moved; a draft **with changes of its own is never overwritten** — you get `E_DRAFT_EXISTS` and a hint to pull under a new name. Without an explicit draft name and no draft named after the instance, a draft pulled under a former name (its `source` still tracks the renamed instance) is picked up and settled in place instead of a second copy being created. The draft is written in authoring form: an input produced inside the document is wired `"from": "@<step name>"`, so editing that step keeps the wire (a hash stays only where steps share a name or the source lives outside the document).
 - A practice that has no versions yet answers `pull` with a skeleton draft bound to it — the next `push` lands there.
 - Default draft names: the instance's name, or the first 8 hex digits of a hash.
 - `edit` reports `changed` (the file differs from what practi last wrote), `valid` (`true` / `false` / `null` when the document carries `{ "hash": … }` references that only `lint` can resolve offline) and `root_hash` when it can be computed. An invalid file is reported, not refused — fix it and run `lint`.
 - `lint` takes a draft name or a document file. A file is the read-only check before it becomes a draft — nothing is created; `new --from` does not validate what it writes, so check a hand-written document there first (a JSON syntax error reports its line and column, an unknown field the node path and the allowed fields). Like `pull`, it rewrites in-document hash wires to `"@<step name>"`; a file that does not parse is written unchanged.
 - With a `choice` on the path the two derived lists stay empty until every branch is decided: `choices_needed` names what is missing, and `--choose <node-hash>:<branch-hash>` (repeatable) decides it — the lists are then computed along that selection.
 - `ls` rows: `name`, `path`, `source`, `base`, `changed`, `last_push` — the resume surface after a lost context. `ls me` and `ls <owner>` list practices on the hub instead (below).
+- `ls me` rows: `owner`, `name`, `ref`, `visibility`, `title`, `description`, `revisions`, the fork triple (`fork` / `forked_from` / `mirror`), `updated` — plus `open_issues`, how many discussions sit in the open state on that practice (the hub supplies it for your own practices; other people's listings leave it out).
 - Deleting a draft is deleting the two files; the practice on the hub is untouched.
 
 ## Attachments
@@ -110,7 +111,7 @@ practi delete <ref> --yes [--dry-run]    # permanently delete the instance and i
 
 A fork with no versions of its own can `--mirror` its upstream; committing your own version stops the mirroring. A deliberate refinement declares what it improves with `set --refines <hash>` (§9.1).
 
-Renaming (`set --name`) or re-signing (`set --alias`) moves the practice to a new address; drafts on this machine that still record the old one follow in the same command. If the practice was renamed elsewhere — on the web, from another machine — the next push answers `E_INSTANCE_NOT_FOUND`: find the current name with `practi ls me`, then `practi push <draft> --to <owner>/<new-name>` — the draft's recorded base still counts, and the draft follows the new address from then on.
+Renaming (`set --name`) or re-signing (`set --alias`) moves the practice to a new address; drafts on this machine that still record the old one follow in the same command. If the practice was renamed elsewhere — on the web, from another machine — the next push answers `E_INSTANCE_NOT_FOUND`: find the current name with `practi ls me`, then `practi push <draft> --to <owner>/<new-name>` — the draft's recorded base still counts, and the draft follows the new address from then on. Pulling the renamed practice by its current name recognizes the draft pulled under a former name (its `source` tracks the same instance) and updates that one in place — it does not create a second copy under the new name; when several drafts track the same instance it refuses with `E_DRAFT_EXISTS` and lists them instead of guessing.
 
 A rename also strands every **prose** mention of the old address: other practices that write `happy/<old-name>` (or a full `practihub.com/u/…` link) in `content` or `notice` keep the dead text — an address is not protocol, nothing tracks it. After renaming, search your other drafts for the old name and push the corrected mentions; where one practice is *part* of another, a `{ "hash": … }` child reference is the form that cannot go stale.
 
@@ -118,12 +119,15 @@ A rename also strands every **prose** mention of the old address: other practice
 
 ```bash
 practi issue list <ref> [--state open|closed]
+practi issue list me [--state open|closed|all]   # across every practice you own (alias: --mine)
 practi issue new <ref> --title "<title>" [--body "<text>"]
 practi issue show <ref> <number>       # the discussion with its comments (each comment carries its `id`)
 practi issue comment <ref> <number> -m "<text>"              # reply
 practi issue comment <ref> <number> --delete <comment-id>    # delete a reply — your own, or any if you manage the practice
 practi issue close <ref> <number> · practi issue reopen <ref> <number>   # you manage the practice, or you opened it
 ```
+
+`issue list me` (or `--mine`) lists discussions across every practice you own in one answer; the stderr hint counts the open ones and names the read/reply/close commands, so one command tells you what needs answering or closing on the whole hub. On a hub too old for that route the command answers `E_HUB_ERROR` with a hint saying the hub needs an upgrade.
 
 The hub reviews the text of a new discussion and of each comment.
 
