@@ -1126,7 +1126,7 @@ describe('push：附件先传再写', () => {
     expect(rejErr.message).toContain('rejected by the moderation gate');
     expect(revisionPosts).toHaveLength(0);
 
-    // hub 只收四种图片（不是图片、或图片过大都回 E_BLOB_TYPE）：hint 把两条出路都写到
+    // hub 只收图片与 UTF-8 文本（形状超标的都回 E_BLOB_TYPE）：hint 把出路都写到
     blobRejectCode = 'E_BLOB_TYPE';
     blobRejectOnce = 'Only png/jpeg/webp/gif images are accepted';
     const wrongType = await pop(home, ['push', 'tea', '--no-origin']);
@@ -1134,7 +1134,8 @@ describe('push：附件先传再写', () => {
     const typeErr = json(wrongType.stdout).error;
     expect(typeErr.code).toBe('E_BLOB_TYPE');
     expect(typeErr.hint).toMatch(/fenced code block/);
-    expect(typeErr.hint).toMatch(/oversized image has to be shrunk/);
+    expect(typeErr.hint).toMatch(/UTF-8 text files up to 50000 characters/);
+    expect(typeErr.hint).toMatch(/oversized one has to be shrunk/);
   });
 });
 

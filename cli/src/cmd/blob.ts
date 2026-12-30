@@ -39,16 +39,20 @@ const BLOB_USAGE = 'blob add [<draft>] <file-or-url> [--name <n>] [--at <node-na
 
 const MAX_URL_BYTES = 25 * 1024 * 1024;
 
-/** hub 只收这四种图、单件 10MB（blobs 正门）——暂存不拦，push 时 hub 会拒 */
+/** hub 只收这四种图与 UTF-8 文本（≤50,000 字符、无 NUL）、单件 10MB（blobs 正门）——暂存不拦，push 时 hub 会拒 */
 const HUB_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+/** hub 按文本收的 mime（文本附件上线）：≤50,000 字符、不许 NUL 字节 */
+const HUB_TEXT_MIMES = new Set(['text/plain', 'text/markdown', 'text/csv', 'text/yaml', 'application/json']);
 const HUB_BLOB_MAX = 10 * 1024 * 1024;
+/** 文本附件的字符上限（hub 按解码后的字符数计） */
+const HUB_TEXT_MAX_CHARS = 50_000;
 
 /**
  * practi blob add [<稿名>] <文件或URL> [--name <n>] [--at <节点名>]（practi 1.0，规格 2.5）：
  * 字节存进本地附件库（<配置家>/blobs/，内容寻址，所有工作稿共用）——不联网上传（URL 抓取
  * 除外）。两个位置参数且第一个是工作稿名＝挂接模式：条目记进 meta 的 pending_blobs（按哈希
  * 去重）；给了 --at 再把条目追加到那个节点的 attachments 并原子写回工作稿（不记 file_hash）。
- * mime 不是 png/jpeg/webp/gif、或超过 10MB → stderr 一行提醒，不拦。
+ * mime 不是图也不是文本、超过 10MB、文本解码失败或含 NUL、文本超 50,000 字符 → stderr 一行提醒，不拦。
  * stdout 只有一个 JSON 值：条目 + storage: local（挂接时多 draft 与 node）。
  */
 export async function runBlobAdd(opts: BlobOpts): Promise<number> {
@@ -68,12 +72,12 @@ export async function runBlobAdd(opts: BlobOpts): Promise<number> {
       throw new CliError('E_DRAFT_NOT_FOUND', `no draft named "${raw}"`, EXIT.FAILED, undefined, undefined, 'list drafts with practi ls');
     }
     const { entry, bytes } = await readTarget(target, opts.name);
-    warnIfUnfittable(entry);
+    warnIfUnfittable(entry, bytes);
     store(entry, bytes, dataDir);
     return attach(dataDir, checked.name, target, entry, opts.at);
   }
   const { entry, bytes } = await readTarget(target, opts.name);
-  warnIfUnfittable(entry);
+  warnIfUnfittable(entry, bytes);
   store(entry, bytes, dataDir);
   hint(`paste this object into an action's "attachments", or attach it with: practi blob add <draft> ${target} --at <node>`);
   printJson({ ...entry, storage: 'local' });
@@ -125,15 +129,35 @@ async function entryFromUrl(url: string, name: string | undefined): Promise<{ en
   };
 }
 
-/** hub 的形状提醒（不拦）：mime 不在四种图里、或超过 10MB，各占半句 */
-function warnIfUnfittable(entry: BlobEntry): void {
-  const badMime = !HUB_IMAGE_MIMES.has(entry.mime);
-  const tooBig = entry.size > HUB_BLOB_MAX;
-  if (!badMime && !tooBig) return;
+/**
+ * hub 的形状提醒（不拦）：mime 不是图也不是文本、超过 10MB、文本不是合法 UTF-8／含 NUL／
+ * 超 50,000 字符——各占半句，凑一行 stderr。
+ */
+function warnIfUnfittable(entry: BlobEntry, bytes: Buffer): void {
+  const isImage = HUB_IMAGE_MIMES.has(entry.mime);
+  const isText = HUB_TEXT_MIMES.has(entry.mime);
   const parts: string[] = [];
-  if (badMime) parts.push(`mime "${entry.mime}" is not one of png/jpeg/webp/gif`);
-  if (tooBig) parts.push(`${entry.size} bytes is over the 10MB cap`);
-  hint(`note: the hub only accepts png/jpeg/webp/gif blobs up to 10MB per file — ${parts.join(' and ')}; it may be refused at push`);
+  if (!isImage && !isText) parts.push(`mime "${entry.mime}" is not an image (png/jpeg/webp/gif) or a text file`);
+  if (entry.size > HUB_BLOB_MAX) parts.push(`${entry.size} bytes is over the 10MB cap`);
+  if (isText) {
+    const problem = textProblem(bytes);
+    if (problem !== null) parts.push(problem);
+  }
+  if (parts.length === 0) return;
+  hint(`note: the hub accepts png/jpeg/webp/gif images up to 10MB per file and UTF-8 text files up to 50000 characters — ${parts.join(' and ')}; it may be refused at push`);
+}
+
+/** UTF-8 文本对 hub 口径的形状问题（不拦）：不是合法 UTF-8、含 NUL、超 50,000 字符；合格 → null */
+function textProblem(bytes: Buffer): string | null {
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return 'bytes are not valid UTF-8 text';
+  }
+  if (text.includes('\0')) return 'text contains NUL bytes';
+  if (text.length > HUB_TEXT_MAX_CHARS) return 'text attachments are limited to 50000 characters on the hub';
+  return null;
 }
 
 /** 存进本地附件库（<配置家>/blobs/，storeBlob 自己拼内容寻址布局；幂等）；不联网上传 */
@@ -316,9 +340,29 @@ const MIME: Record<string, string> = {
   md: 'text/markdown', txt: 'text/plain', json: 'application/json',
   csv: 'text/csv', zip: 'application/zip', gz: 'application/gzip',
   yaml: 'text/yaml', yml: 'text/yaml', wasm: 'application/wasm',
+  // 代码/配置/数据一律按 text/plain（hub 按文本附件收，≤50,000 字符、无 NUL）
+  ps1: 'text/plain', ps: 'text/plain', cmd: 'text/plain', bat: 'text/plain', reg: 'text/plain',
+  py: 'text/plain', js: 'text/plain', mjs: 'text/plain', cjs: 'text/plain',
+  ts: 'text/plain', tsx: 'text/plain', jsx: 'text/plain',
+  sh: 'text/plain', bash: 'text/plain', zsh: 'text/plain',
+  c: 'text/plain', h: 'text/plain', cpp: 'text/plain', cc: 'text/plain', hpp: 'text/plain',
+  cs: 'text/plain', java: 'text/plain', go: 'text/plain', rs: 'text/plain', rb: 'text/plain',
+  php: 'text/plain', pl: 'text/plain', r: 'text/plain', lua: 'text/plain', vim: 'text/plain', el: 'text/plain',
+  sql: 'text/plain', toml: 'text/plain', ini: 'text/plain', cfg: 'text/plain', conf: 'text/plain',
+  env: 'text/plain', log: 'text/plain', mk: 'text/plain',
+  gitignore: 'text/plain', dockerfile: 'text/plain', makefile: 'text/plain',
+};
+
+/** 没有扩展名的常见文本文件（extname 为空：Dockerfile、Makefile、.gitignore、.env）按整名匹配 */
+const MIME_BASENAME: Record<string, string> = {
+  dockerfile: 'text/plain', makefile: 'text/plain', gitignore: 'text/plain', env: 'text/plain',
 };
 
 function mimeFromName(name: string): string {
-  const ext = path.extname(name).slice(1).toLowerCase();
+  const base = path.basename(name).toLowerCase();
+  const bare = base.startsWith('.') ? base.slice(1) : base;
+  const byName = MIME_BASENAME[bare];
+  if (byName !== undefined) return byName;
+  const ext = path.extname(base).slice(1).toLowerCase();
   return MIME[ext] ?? 'application/octet-stream';
 }
