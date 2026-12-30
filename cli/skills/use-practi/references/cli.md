@@ -6,6 +6,7 @@ The complete hub command surface, loaded on demand from the use-practi skill. Th
 
 - A **ref** is any of: `<owner>/<name>[@branch]`, the anonymous address `anonymous/<name>/<seq>`, a full hash `sha256:<64 hex>` (the `sha256:` prefix may be omitted on the command line — the CLI adds it back), or a bare `<name>` meaning one of your own instances (`fork` excepted — it copies someone else's practice, so it wants the full address).
 - Instance, branch and draft names are 1–40 code points: a letter or digit first, letters, digits, combining marks, hyphens and underscores inside. So a 64-hex string is never mistaken for a name.
+- An instance's `<name>` is written in the practice's language, as a short phrase taken from its title: `happy/组卷网抓题` for a Chinese practice, `liz/pan-seared-steak` for an English one (kebab-case), product names as they are spelled (`happy/Godot像素角色`). It is an address readers type and paste — keep it recognizable and permanent: no version, date, author or client in it, and `practi set <owner>/<name> --name <new-name>` renames the instance but leaves nothing behind, so the old address answers 404. Branch and draft names are yours to choose freely.
 - Hash **prefixes are not accepted**: there is no local node pool to resolve them against. Outputs always carry full hashes — copy them into the next command.
 - In a document, a child reference must carry the prefix: `{ "hash": "sha256:…" }`.
 
