@@ -541,3 +541,60 @@ describe('lint：pending_blobs 与 W_BLOB_UNATTACHED', () => {
     expect(body.pending_blobs).toHaveLength(1);
   });
 });
+
+describe('lint：W_ATTACH_UNREFERENCED（2026-12-30：附件要被本步骤的 content 引用）', () => {
+  const FIG = 'sha256:' + 'e'.repeat(64);
+  const attach = (extra: Record<string, unknown> = {}, attachments?: unknown[]): Record<string, unknown> => ({
+    type: 'action',
+    name: 'Step with attachment',
+    description: 'what this does, in one line',
+    content: 'An opening paragraph that explains the point of this practice.',
+    attachments: attachments ?? [{ name: 'a.png', hash: FIG, mime: 'image/png', size: 10 }],
+    ...extra,
+  });
+
+  it('附件没被引用 → 一条 W_ATTACH_UNREFERENCED（name/hash 是附件的，hint 给写法），stderr 打一行', async () => {
+    const home = await hubHome();
+    const doc = attach({ content: 'An opening paragraph that explains the point of this practice.' });
+    const out = await pop(home, ['lint', writeDoc(tempDataDir(), 'unref.json', doc)]);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    const body = json(out.stdout) as LintBody;
+    const w = body.warnings.filter((x) => x.code === 'W_ATTACH_UNREFERENCED');
+    expect(w).toHaveLength(1);
+    expect(w[0]).toMatchObject({ name: 'a.png', hash: FIG });
+    expect(w[0]!.message).toBe(`attachment "a.png" (${FIG}) is not referenced from this step's content`);
+    expect(w[0]!.hint).toBe('reference it where the reader should open it — ![a.png](a.png) in this step\'s content');
+    expect(out.stderr).toMatch(/W_ATTACH_UNREFERENCED/);
+    expect(out.stderr).toMatch(/a\.png/);
+  });
+
+  it('content 里引用了 → 不报；两个附件只引用一个 → 只报没引用的那个', async () => {
+    const home = await hubHome();
+    const FIG2 = 'sha256:' + 'f'.repeat(64);
+    const doc = attach(
+      { content: 'See ![chart](a.png) first; the follow-up notes are in the attached file.' },
+      [
+        { name: 'a.png', hash: FIG, mime: 'image/png', size: 10 },
+        { name: 'notes.md', hash: FIG2, mime: 'text/markdown', size: 20 },
+      ],
+    );
+    const out = await pop(home, ['lint', writeDoc(tempDataDir(), 'refd.json', doc)]);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    const body = json(out.stdout) as LintBody;
+    const w = body.warnings.filter((x) => x.code === 'W_ATTACH_UNREFERENCED');
+    expect(w).toHaveLength(1);
+    expect(w[0]).toMatchObject({ name: 'notes.md', hash: FIG2 });
+  });
+
+  it('代码围栏与行内代码里的 ![a.png](a.png) 不算引用（extractMediaRefs 的口径）→ 仍报警', async () => {
+    const home = await hubHome();
+    const doc = attach({
+      content:
+        'Copy the media syntax into your notes:\n\n```\n![a.png](a.png)\n```\n\nThe inline sample `![a.png](a.png)` is code the same way.',
+    });
+    const out = await pop(home, ['lint', writeDoc(tempDataDir(), 'fenced.json', doc)]);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    const body = json(out.stdout) as LintBody;
+    expect(body.warnings.filter((x) => x.code === 'W_ATTACH_UNREFERENCED')).toHaveLength(1);
+  });
+});

@@ -29,6 +29,7 @@ import { resolveSigning, type Signing } from '../signature.js';
 import { assertOrgLanding } from '../org.js';
 import { parseCloneRef } from '../ref.js';
 import {
+  collectChildRefs,
   draftExists,
   draftFile,
   fileFingerprint,
@@ -384,6 +385,10 @@ export async function runPush(opts: PushOpts): Promise<number> {
           baseRoot: baseParsed.rootHash,
           newNodes: newParsed.nodeHashes,
           newRoot: newParsed.rootHash,
+          // 作者文档里 {hash} 钉死的子树是引用进来的、作者改不了（发出去仍钉着原哈希）——
+          // 不给它们写 origin、不重算它们的哈希；否则本地重算出 hub 上不存在的根，
+          // meta 记错根、下一次 push 撞 E_HEAD_MOVED（2026-12-30 修）
+          immutableSubtrees: collectChildRefs(staged.document),
         });
         if (result.written === 0) return null;
         backfillOrigin(staged.document, newParsed, result.writes);
@@ -648,11 +653,13 @@ export async function runPush(opts: PushOpts): Promise<number> {
       });
       // 权限预检在 planRewrite 里——过了才传附件（不够权限时不白传字节）
       const uploaded = await uploadPending();
-      await sendRewrite(dataDir, target, plan, [{ root_hash: root, document: staged.document }]);
+      const rewritten = await sendRewrite(dataDir, target, plan, [{ root_hash: root, document: staged.document }]);
+      // hub 写应答里的新头是权威（本地算的根只用于发送前的比对与计划；应答没带才回落本地）
+      const hubRoot = typeof rewritten.head === 'string' && rewritten.head !== '' ? rewritten.head : root;
       // 成功后重取目标支视图：seq 取新头那条的实际编号（hub 重排过）
       const after = await fetchDirectInstance(dataDir, remote, owner, instName, landing.seq, branch);
-      const newSeq = after.revisions.find((r) => r.root_hash === plan.head)?.seq ?? headRev.seq;
-      return await finish({ root, action: 'amend', seq: newSeq, message: newMessage, uploaded });
+      const newSeq = after.revisions.find((r) => r.root_hash === hubRoot)?.seq ?? headRev.seq;
+      return await finish({ root: hubRoot, action: 'amend', seq: newSeq, message: newMessage, uploaded });
     }
 
     /* ── --force：这一份文档替换整条目标支链；别的支够得着的版本一律留下（10.2）。
@@ -667,10 +674,12 @@ export async function runPush(opts: PushOpts): Promise<number> {
       const uploaded = await uploadPending();
       const resBody = await sendRewrite(dataDir, target, plan, [{ root_hash: staged.root, document: staged.document }]);
       const dropped = typeof resBody.dropped === 'number' ? { dropped: resBody.dropped } : {};
+      // hub 写应答里的新头是权威（应答没带才回落本地算的）
+      const hubRoot = typeof resBody.head === 'string' && resBody.head !== '' ? resBody.head : staged.root;
       // 成功后重取目标支视图取实际编号：hub 按链序重排实例内的 seq，别的支的版本排在前面时新头不是 1
       const after = await fetchDirectInstance(dataDir, remote, owner, instName, landing.seq, branch);
-      const newSeq = after.revisions.find((r) => r.root_hash === plan.head)?.seq ?? 1;
-      return await finish({ root: staged.root, action: 'force', seq: newSeq, message, uploaded, extra: dropped });
+      const newSeq = after.revisions.find((r) => r.root_hash === hubRoot)?.seq ?? 1;
+      return await finish({ root: hubRoot, action: 'force', seq: newSeq, message, uploaded, extra: dropped });
     }
 
     /* ── 追加／新建首版（第 4 步起） ── */
@@ -738,7 +747,11 @@ export async function runPush(opts: PushOpts): Promise<number> {
     if (!res.ok) await failWrite(res, resBody);
     blockedBy = blockedByOf(resBody); // hub 判这一版排在被拒版本后面（2026-12-19），finish 里说清楚
     const seq = typeof resBody.seq === 'number' ? resBody.seq : (headRev?.seq ?? 0) + 1;
-    return await finish({ root, action: created ? 'create' : 'commit', seq, message, uploaded });
+    // meta 与 stdout 的根以 hub 写应答里的 root_hash 为准——hub 存的是展开后的树，引用
+    // 钉死的子树本地重算不可信（2026-12-30 修）；本地算的根只用于发送前的比对。应答没带
+    // （旧 hub）才回落本地算的根
+    const hubRoot = typeof resBody.root_hash === 'string' && resBody.root_hash !== '' ? resBody.root_hash : root;
+    return await finish({ root: hubRoot, action: created ? 'create' : 'commit', seq, message, uploaded });
   } finally {
     staged.dispose();
   }

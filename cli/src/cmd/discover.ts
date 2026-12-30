@@ -35,7 +35,9 @@ const key = (r: RemoteInstance): string => r.ref;
 /** 一行的机器形态。hub 给了 fork 三键才写 fork／forked_from／mirror——旧版 hub 不给
  *  （isFork 为 null）就不写，不知道 ≠ 不是 fork；给了 false 照写（确定不是 fork）。
  *  我的实例（owner 视角）恒给三键，所以 ls me 的形状不变。revisions 与 owner_kind
- *  同款“hub 给了才写”（2026-12-16 组织席位：owner_kind＝profile/org；组织实例行可能没有版本数） */
+ *  同款“hub 给了才写”（2026-12-16 组织席位：owner_kind＝profile/org；组织实例行可能没有版本数）。
+ *  open_issues 同款（2026-12-30，讨论清单的入口）：owner 视角行 hub 给了才写——公开面
+ *  （ls <owner>、search 的公开行）的行没有这个键，自然不带 */
 function jsonRow(r: RemoteInstance): Record<string, unknown> {
   const row: Record<string, unknown> = {
     owner: r.owner,
@@ -45,6 +47,7 @@ function jsonRow(r: RemoteInstance): Record<string, unknown> {
     title: r.title,
     description: r.excerpt,
     ...(r.revisions !== null ? { revisions: r.revisions } : {}),
+    ...(r.openIssues !== null ? { open_issues: r.openIssues } : {}),
   };
   if (r.isFork !== null) {
     row.fork = r.isFork;

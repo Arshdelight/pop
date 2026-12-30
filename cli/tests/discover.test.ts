@@ -350,6 +350,19 @@ describe('practi ls me：我在 hub 上的实践', () => {
     const rows = json(r.stdout) as { forked_from: { ref?: string } | null }[];
     expect(rows.find((x) => x.forked_from !== null && x.forked_from.ref === 'anonymous/origin/2')).toBeDefined();
   });
+
+  it('open_issues（2026-12-30）：owner 视角行 hub 给了才带，没给的行不带这个键', async () => {
+    const home = await hubHome();
+    myRows = [
+      mine('has-issues', 'PUBLIC', { head_name: 'Has open discussions', open_issues: 2 }),
+      mine('quiet-one', 'PRIVATE', { head_name: 'Quiet practice' }),
+    ];
+    const r = await pop(home, ['ls', 'me']);
+    expect(r.code, `stderr=${r.stderr}`).toBe(0);
+    const rows = json(r.stdout) as Record<string, unknown>[];
+    expect(rows.find((x) => x.name === 'has-issues')).toMatchObject({ open_issues: 2 });
+    expect(rows.find((x) => x.name === 'quiet-one')).not.toHaveProperty('open_issues');
+  });
 });
 
 describe('practi ls <owner>：某个账号的公开实践', () => {

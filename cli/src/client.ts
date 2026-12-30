@@ -435,6 +435,8 @@ export interface RemoteInstance {
   updatedAt: string | null;
   /** 落点种类："profile"＝账号、"org"＝组织；hub 没给=null（2026-12-16 组织席位起给） */
   ownerKind: string | null;
+  /** 名下 open 状态的讨论数（owner 视角行才带，2026-12-30）；hub 没给=null——行里不写，不补零 */
+  openIssues: number | null;
 }
 
 function text(v: unknown): string | null {
@@ -475,6 +477,8 @@ function toInstance(row: Record<string, unknown>, owner: string | null): RemoteI
     mirror: row.mirror_on === true ? true : row.mirror_on === false ? false : null,
     updatedAt: text(row.updated_at),
     ownerKind: text(row.owner_kind),
+    // 讨论数（owner 视角行才有）：键不在＝旧版 hub / 公开面行（不知道），null＝行里不写
+    openIssues: typeof row.open_issues === 'number' ? row.open_issues : null,
   };
 }
 
@@ -606,6 +610,7 @@ export async function fetchOrgInstances(home: string, remote: string, org: strin
         mirror: r.mirror_on === true ? true : r.mirror_on === false ? false : null,
         updatedAt: text(r.updated_at),
         ownerKind: text(r.owner_kind) ?? 'org',
+        openIssues: typeof r.open_issues === 'number' ? r.open_issues : null,
       },
     ];
   });

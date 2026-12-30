@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { aggregateView, qualityWarnings, type Workspace } from '@arshdelight/pop-sdk';
+import { aggregateView, extractMediaRefs, qualityWarnings, type Workspace } from '@arshdelight/pop-sdk';
 import { defaultDataDir } from '../state.js';
 import { printJson, hint } from '../cli/output.js';
 import { EXIT, UsageError } from '../cli/errors.js';
@@ -68,6 +68,13 @@ export async function runLint(opts: LintOpts): Promise<number> {
 
     const warnings: PreflightFinding[] = qualityFindings(ws, root);
 
+    // 本地提示：attachments 里有、本步骤自己的 content 没用 ![说明](<名字>) 引用到的附件
+    // （spec §5.1：附件表与正文引用是两笔账，挂上了不引用＝读者打不开）——每个附件一条 W_
+    for (const finding of unreferencedAttachments(staged.expanded)) {
+      warnings.push(finding);
+      hint(`W_ATTACH_UNREFERENCED  ${finding.message}`);
+    }
+
     // 本地提示：pending_blobs 里有、但展开后的文档任何节点都没引用的附件
     const attached = collectAttachmentHashes(staged.expanded);
     for (const blob of pending) {
@@ -120,4 +127,32 @@ export async function runLint(opts: LintOpts): Promise<number> {
 /** qualityWarnings 的 W_* → findings（QualityWarning 本来就带 hash 与节点名） */
 function qualityFindings(ws: Workspace, root: string): PreflightFinding[] {
   return qualityWarnings([root], ws.nodes).map((w) => ({ code: w.code, message: w.message, hash: w.hash, name: w.name }));
+}
+
+/** 展开文档的树走一遍：带 attachments 的节点（action——practice 不带附件表）里，本节点自己的
+ *  content 没引用到的附件各一条 W_ATTACH_UNREFERENCED（hash/name 是附件的）。引用提取用 SDK
+ *  的 extractMediaRefs——代码围栏与行内代码里的写法不算引用（不自己写正则）。同一附件的同一
+ *  条只报一次（DAG 共享的子树在展开文档里出现多份，message 去重把重复行收掉）。 */
+function unreferencedAttachments(node: unknown, out: PreflightFinding[] = [], seen: Set<string> = new Set()): PreflightFinding[] {
+  if (node === null || typeof node !== 'object') return out;
+  const n = node as { attachments?: { name?: unknown; hash?: unknown }[]; content?: unknown; children?: unknown[] };
+  if (Array.isArray(n.attachments) && typeof n.content === 'string') {
+    const refs = new Set(extractMediaRefs(n.content));
+    for (const a of n.attachments) {
+      if (typeof a.name !== 'string' || a.name === '' || typeof a.hash !== 'string' || a.hash === '') continue;
+      if (refs.has(a.name)) continue;
+      const finding: PreflightFinding = {
+        code: 'W_ATTACH_UNREFERENCED',
+        message: `attachment "${a.name}" (${a.hash}) is not referenced from this step's content`,
+        hash: a.hash,
+        name: a.name,
+        hint: `reference it where the reader should open it — ![${a.name}](${a.name}) in this step's content`,
+      };
+      if (seen.has(finding.message)) continue;
+      seen.add(finding.message);
+      out.push(finding);
+    }
+  }
+  for (const c of n.children ?? []) unreferencedAttachments(c, out, seen);
+  return out;
 }
