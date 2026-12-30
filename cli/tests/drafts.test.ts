@@ -241,8 +241,9 @@ describe('practi new：新建工作稿（不上网）', () => {
     expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
     const file = draftFile(home, 'tea');
     expect(json(out.stdout)).toEqual({ action: 'created', draft: 'tea', path: file });
-    // 骨架是一个合法的动作节点——不写 children: []（带 children 就得至少有一个子节点）
-    expect(readDraft(home, 'tea')).toEqual({ name: 'tea', description: '' });
+    // 骨架是一个合法的动作节点——不写 children: []（带 children 就得至少有一个子节点）；
+    // 默认带 CC-BY-4.0：公开实践没有 license 等于没授予复用权，作者看得见、可改可删
+    expect(readDraft(home, 'tea')).toEqual({ name: 'tea', description: '', license: 'CC-BY-4.0' });
     expect(parseDocument(readDraft(home, 'tea')).rootHash).toMatch(/^sha256:[0-9a-f]{64}$/);
     const meta = readMeta(home, 'tea');
     expect(meta).toMatchObject({ version: 1, name: 'tea', source: null, base: null, last_push: null, pending_blobs: [] });
@@ -260,6 +261,7 @@ describe('practi new：新建工作稿（不上网）', () => {
     const seeded = await pop(home, ['new', '抄来的', '--from', src]);
     expect(seeded.code, `stderr=${seeded.stderr}`).toBe(0);
     expect(json(seeded.stdout).draft).toBe('抄来的');
+    // --from 是作者写的文档：原样写入，空骨架的默认 license 不替它补
     expect(readDraft(home, '抄来的')).toEqual(DOC_VALID);
     expect(readMeta(home, '抄来的').file_hash).toBe(hexOf(draftFile(home, '抄来的')));
 
@@ -507,7 +509,7 @@ describe('practi pull：空实践（10.2 第 5 条）', () => {
       source: { kind: 'instance', owner: OWNER, name: 'blank', branch: 'main', seq: null },
       base: null,
     });
-    expect(readDraft(home, 'blank')).toEqual({ name: 'blank', description: '' });
+    expect(readDraft(home, 'blank')).toEqual({ name: 'blank', description: '', license: 'CC-BY-4.0' });
     expect(readMeta(home, 'blank').source).toEqual({ kind: 'instance', owner: OWNER, name: 'blank', branch: 'main', seq: null });
     expect(readMeta(home, 'blank').base).toBeNull();
     expect(readMeta(home, 'blank').file_hash).toBe(hexOf(draftFile(home, 'blank')));
@@ -538,7 +540,7 @@ describe('practi edit：交回路径与状态', () => {
       base: null,
       changed: false,
       valid: true,
-      root_hash: parseDocument({ name: 'tea', description: '' }).rootHash,
+      root_hash: parseDocument({ name: 'tea', description: '', license: 'CC-BY-4.0' }).rootHash,
       last_push: null,
     });
     expect(out.stderr).not.toMatch(/practi lint tea/); // 合法、无引用——不需要 lint 提示
