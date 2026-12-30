@@ -112,6 +112,8 @@ A fork with no versions of its own can `--mirror` its upstream; committing your 
 
 Renaming (`set --name`) or re-signing (`set --alias`) moves the practice to a new address; drafts on this machine that still record the old one follow in the same command. If the practice was renamed elsewhere — on the web, from another machine — the next push answers `E_INSTANCE_NOT_FOUND`: find the current name with `practi ls me`, then `practi push <draft> --to <owner>/<new-name>` — the draft's recorded base still counts, and the draft follows the new address from then on.
 
+A rename also strands every **prose** mention of the old address: other practices that write `happy/<old-name>` (or a full `practihub.com/u/…` link) in `content` or `notice` keep the dead text — an address is not protocol, nothing tracks it. After renaming, search your other drafts for the old name and push the corrected mentions; where one practice is *part* of another, a `{ "hash": … }` child reference is the form that cannot go stale.
+
 ## Discussions
 
 ```bash
