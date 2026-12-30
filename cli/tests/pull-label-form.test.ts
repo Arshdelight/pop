@@ -265,6 +265,38 @@ describe('practi pull：落盘成书写形式', () => {
     expect(fs.readFileSync(draftFile(home, NAME), 'utf8')).toBe(before);
   });
 
+  it('磁盘上的稿用 {hash} 引用组合（根未变）→ pull 不动文件：不把引用形式翻成展开后的内联副本', async () => {
+    const home = await hubHome();
+    // 引用形式与内联形式同一个根哈希：children 只贡献哈希（含引用的文档离线解析不了，根由 hub 给）
+    const pourHash = [...parseDocument(DOC_HASHED).nodeHashes.entries()].find(([, n]) => n.name === 'Pour')![0];
+    const docRefs = { type: 'practice', name: 'Wired tea', op: 'seq', children: [{ hash: boilHash }, { hash: pourHash }] };
+    fs.mkdirSync(path.join(home, 'drafts'), { recursive: true });
+    const text = `${JSON.stringify(docRefs, null, 2)}\n`;
+    fs.writeFileSync(draftFile(home, NAME), text, 'utf8');
+    fs.writeFileSync(
+      path.join(home, 'drafts', `${NAME}.meta.json`),
+      JSON.stringify(
+        {
+          version: 1,
+          name: NAME,
+          created_at: '2026-12-31T00:00:00.000Z',
+          file_hash: createHash('sha256').update(text).digest('hex'),
+          source: { kind: 'instance', owner: OWNER, name: NAME, branch: 'main', seq: null },
+          base: { seq: 1, root_hash: rWired },
+          last_push: null,
+          pending_blobs: [],
+        },
+        null,
+        2,
+      ) + '\n',
+      'utf8',
+    );
+    const out = await pop(home, ['pull', `${OWNER}/${NAME}`]);
+    expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
+    expect(json(out.stdout).action).toBe('unchanged');
+    expect(fs.readFileSync(draftFile(home, NAME), 'utf8')).toBe(text); // 引用形式原样保留
+  });
+
   it('同名不同内容的两个节点：指向它们的接线保持哈希，名字唯一的照改', async () => {
     const home = await hubHome();
     const out = await pop(home, ['pull', `${OWNER}/${AMB_NAME}`]);

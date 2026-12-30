@@ -20,6 +20,7 @@ import { parseCloneRef } from '../ref.js';
 import { CliError, EXIT, UsageError, hubErrorMessage } from '../cli/errors.js';
 import { hint, printJson } from '../cli/output.js';
 import {
+  collectChildRefs,
   draftExists,
   draftFile,
   draftNameMessage,
@@ -481,7 +482,9 @@ function settlePull(
     } catch {
       onDisk = undefined; // 解析不了的文件不比（照旧不动文件、不重记哈希）
     }
-    if (onDisk !== undefined && !jsonValuesEqual(onDisk, document)) {
+    // 留文件不动的第二种情况：磁盘上的稿用 {hash} 引用组合（hub 只存展开后的树，取回来的
+    // 是展开形）——内容没变就不该把作者的引用形式翻成内联副本
+    if (onDisk !== undefined && collectChildRefs(onDisk).length === 0 && !jsonValuesEqual(onDisk, document)) {
       saveDraftDocument(dataDir, draftName, document);
       saveDraftMeta(dataDir, { ...meta, file_hash: fileFingerprint(file) });
     }
