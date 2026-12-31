@@ -2,6 +2,7 @@ import { runSet } from '../../cmd/set.js';
 import { runFork } from '../../cmd/fork.js';
 import { runSource } from '../../cmd/source.js';
 import { runOutdated } from '../../cmd/outdated.js';
+import { runLineage } from '../../cmd/lineage.js';
 import { runBranch } from '../../cmd/branch.js';
 import { runHistory } from '../../cmd/history.js';
 import { runIssue } from '../../cmd/issue.js';
@@ -203,6 +204,33 @@ export const hubCommands: CommandSpec[] = [
       runOutdated({
         positional: args.positionals,
         choose: args.values.choose as string[] | undefined,
+        dataDir: str(args.values['data-dir']),
+      }),
+  },
+  {
+    name: 'lineage',
+    usage: ['lineage <hash> [back|forward|latest] [<n>]'],
+    summary: 'trace a node\'s lineage: ancestors n levels back, descendants at depth n, or all latest tips',
+    notes: [
+      'the hash is a full content hash (sha256:-prefixed or bare 64-hex;',
+      'short prefixes are not accepted)',
+      '',
+      'back n walks n levels of declared origins upward — when the chain is',
+      'shallower than n it stops at the deepest level (each row carries its',
+      'real depth, original, and reachable); forward n lists exactly level n',
+      'of descendants (shallower levels are not included); latest lists all',
+      'tip descendants (nodes with no public reachable children, newest first)',
+      '',
+      'n is a positive integer (default 1, no upper limit — a big step count',
+      'is cut off by the hub\'s node budget, flagged "truncated") and only',
+      'applies to back/forward; the output JSON',
+      'is { hash, query, nodes, truncated } — nodes are the hub rows as-is',
+      '(truncated = the hub\'s budget cut the result short)',
+    ],
+    positionals: { min: 1, max: 3 },
+    run: (args) =>
+      runLineage({
+        positional: args.positionals,
         dataDir: str(args.values['data-dir']),
       }),
   },
