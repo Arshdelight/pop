@@ -71,6 +71,7 @@ practi search <q> [--limit N]          # practices on the hub by name and descri
 practi search --node <query…>          # publicly readable steps with reuse counts — the prior-art probe
 practi outdated <ref|draft|hash> [--choose …]   # the leaves you reuse whose original author published newer versions
 practi source <hash>                   # which practice first registered this content
+practi lineage <hash> [back|forward|latest] [n]  # trace any node: ancestors n back / exact-depth descendants / all latest tips
 practi ls [<owner>] [--shared]         # no owner = your drafts; me = your practices incl. private; <owner> = theirs; --shared = collaborations
 ```
 
