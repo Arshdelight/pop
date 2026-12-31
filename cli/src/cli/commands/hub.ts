@@ -84,6 +84,7 @@ const ISSUE_OPTIONS = {
   body: { type: 'string' as const },
   message: { type: 'string' as const, short: 'm' },
   delete: { type: 'string' as const },
+  yes: { type: 'boolean' as const },
 } as const;
 
 /** issue 子命令共用：values → runIssue */
@@ -99,6 +100,7 @@ function issueRun(action: Parameters<typeof runIssue>[0]['action']) {
       body: args.values.body as string | undefined,
       message: args.values.message as string | undefined,
       deleteId: args.values.delete as string | undefined,
+      yes: args.values.yes === true,
     });
 }
 
@@ -601,6 +603,19 @@ export const hubCommands: CommandSpec[] = [
         options: ISSUE_OPTIONS,
         positionals: { min: 2, max: 2 },
         run: issueRun('reopen'),
+      },
+      {
+        name: 'delete',
+        usage: ['issue delete <ref> <number> --yes'],
+        summary: 'permanently delete a discussion and all of its replies',
+        notes: [
+          'only the practice owner can delete (an organization-owned practice:',
+          'owner/admin) — the discussion author can only close it, not delete;',
+          'deletion is permanent and takes the replies with it; --yes is required',
+        ],
+        options: ISSUE_OPTIONS,
+        positionals: { min: 2, max: 2 },
+        run: issueRun('delete'),
       },
     ],
   },

@@ -146,12 +146,13 @@ this credential has no practice:delete — sign in again with:
 | 命令 | 成功时的输出 |
 |---|---|
 | `issue list <ref> [--state open\|closed]` | `GET …/issues` 的 hub 应答原样 |
-| `issue list me [--state open\|closed\|all]`（等价别名 `--mine`，2026-12-30） | `GET /api/v1/issues?state=…` 的 hub 应答原样——我名下**全部实践**上的讨论（owner 全量视角；`--state` 缺省不发参数，hub 按 open 答）。`--state` 取值非法 → `E_USAGE`（64，零请求）；旧 hub 没有这条路由（404）→ `E_HUB_ERROR`（1），`hint` 说明这个 hub 版本还没有 `GET /api/v1/issues`、需要升级 hub。stderr 提示：state 为 open 或 all 且有行时一行 `N open discussion(s) on your practices — read with practi issue show <ref> <number>, reply with issue comment, close with issue close`（N＝items 里的 OPEN 条数）；没有行时 `no open discussions on your practices`；items 少于 total 时再一行 `showing the first <items 数> of <total> — the rest stay on the hub` |
+| `issue list me [--state open\|closed\|all]`（等价别名 `--mine`，2026-12-30） | `GET /api/v1/issues?state=…` 的 hub 应答原样——我名下**全部实践**上的讨论（owner 全量视角；`--state` 缺省不发参数，hub 按 open 答）。`--state` 取值非法 → `E_USAGE`（64，零请求）；旧 hub 没有这条路由（404）→ `E_HUB_ERROR`（1），`hint` 说明这个 hub 版本还没有 `GET /api/v1/issues`、需要升级 hub。stderr 提示：state 为 open 或 all 且有行时一行 `N open discussion(s) on your practices — read with practi issue show <ref> <number>, reply with issue comment, close with issue close, delete with issue delete <ref> <number> --yes`（N＝items 里的 OPEN 条数）；没有行时 `no open discussions on your practices`；items 少于 total 时再一行 `showing the first <items 数> of <total> — the rest stay on the hub` |
 | `issue new <ref> --title "<t>" [--body "<b>"]` | `POST …/issues` 的 hub 应答原样（201）。`--title` 必给（不给 → `E_USAGE`） |
 | `issue show <ref> <编号>` | `GET …/issues/<编号>` 的 hub 应答原样 |
 | `issue comment <ref> <编号> -m "<正文>"` | `POST …/issues/<编号>/comments` 的 hub 应答原样（201）。`-m` 必给 |
 | `issue comment <ref> <编号> --delete <回复 id>` | `DELETE …/issues/<编号>/comments/<回复 id>` 的 hub 应答原样（`{ deleted: true }`）。回复 id 在 `issue show` 的 `comments[].id`；与 `-m` 互斥、都不给 → `E_USAGE` |
 | `issue close <ref> <编号>` / `issue reopen <ref> <编号>` | `PATCH …/issues/<编号>` 的 hub 应答原样（`{ status }`）。实例主人（或组织管理员）与讨论作者才能改，其余 hub 回 403 `E_FORBIDDEN`（退出 3） |
+| `issue delete <ref> <编号> --yes` | `DELETE …/issues/<编号>` 的 hub 应答原样（`{ deleted: true, number }`）。永久删除：回帖一并删除；只有实例主人（组织行是 owner/admin）能删，讨论作者只能关闭不能删。`--yes` 缺失 → `E_USAGE`（64，零请求）；非主人 hub 回 403 `E_FORBIDDEN`（退出 3）；编号不存在或已删 hub 回 404 `E_NOT_FOUND`（退出 1） |
 | `notifications [-n N] [--since <日期>] [--until <日期>]` | 现状 |
 | `notifications read [--id <id>…]` | `POST /api/v1/notifications/read` 的 hub 应答原样。不给 `--id`＝全部标已读 |
 
