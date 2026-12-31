@@ -38,11 +38,20 @@ function expiredIdentityV2(hubUrl: string, overrides: Partial<OAuthRecV2> = {}):
   };
 }
 
-/** token 端点这一阵怎么答：状态、应答体、延迟毫秒（并发用例靠延迟制造真重叠） */
+/** token 端点这一阵怎么答：状态、应答体、延迟毫秒（并发用例靠延迟制造真重叠）；
+ *  onToken＝应答前的钩子（宽限窗用例在 hub 回 400 前模拟赢家把新对写回盘） */
 interface TokenPlan {
   status: number;
   body: Record<string, unknown>;
   delayMs: number;
+  onToken?: () => void;
+}
+
+/** 假 hub 收到的每一笔（断言 instances 那次带的 authorization 用） */
+interface MockRequest {
+  method: string;
+  path: string;
+  authorization: string | null;
 }
 
 const TOKEN_OK: TokenPlan = {
@@ -56,7 +65,13 @@ function sleep(ms: number): Promise<void> {
 }
 
 describe('续签的跨进程文件锁', () => {
-  let hub!: { server: http.Server; baseUrl: string; tokenRequests: number; tokenPlan: TokenPlan };
+  let hub!: {
+    server: http.Server;
+    baseUrl: string;
+    tokenRequests: number;
+    tokenPlan: TokenPlan;
+    requests: MockRequest[];
+  };
   const savedEnv: Record<string, string | undefined> = {};
 
   beforeAll(async () => {
@@ -66,10 +81,12 @@ describe('续签的跨进程文件锁', () => {
         baseUrl: '',
         tokenRequests: 0,
         tokenPlan: { ...TOKEN_OK },
+        requests: [],
       };
       const server = http.createServer((req, res) => {
         void (async () => {
           const u = new URL(req.url ?? '/', 'http://mock.local');
+          state.requests.push({ method: req.method ?? '', path: u.pathname, authorization: req.headers.authorization ?? null });
           if (u.pathname === '/api/v1/instances') {
             res.writeHead(200, { 'content-type': 'application/json' });
             res.end(JSON.stringify({ results: [] }));
@@ -79,6 +96,7 @@ describe('续签的跨进程文件锁', () => {
             state.tokenRequests += 1;
             const plan = state.tokenPlan;
             if (plan.delayMs > 0) await sleep(plan.delayMs);
+            plan.onToken?.();
             res.writeHead(plan.status, { 'content-type': 'application/json' });
             res.end(JSON.stringify(plan.body));
             return;
@@ -108,6 +126,7 @@ describe('续签的跨进程文件锁', () => {
     delete process.env.PRACTI_TOKEN;
     hub.tokenRequests = 0;
     hub.tokenPlan = { ...TOKEN_OK };
+    hub.requests = [];
     useHubUrl(hub.baseUrl);
   });
 
@@ -219,6 +238,53 @@ describe('续签的跨进程文件锁', () => {
     expect(body.message).toContain('practi login');
     expect(body.hint).toBe('practi login');
     expect(hub.tokenRequests).toBe(1); // 被拒不重试、不静默收口
+    expect(fs.existsSync(refreshLockPath(dir))).toBe(false);
+  });
+
+  it('hub 回宽限拒绝（rotated concurrently）且赢家已写回 → 直接用赢家的凭据', async () => {
+    const dir = freshDir();
+    seedExpired(dir);
+    hub.tokenPlan = {
+      status: 400,
+      body: { error: 'invalid_grant', error_description: 'refresh_token rotated concurrently; retry with the stored credentials' },
+      delayMs: 0,
+      // hub 回 400 前，赢家已把新鲜的一对写回盘（宽限窗的真形：令牌没被吊销）
+      onToken: () => {
+        saveIdentity(
+          dir,
+          expiredIdentityV2(hub.baseUrl, { access_token: 'winner-access', refresh_token: 'winner-refresh', expires_at: Date.now() + 3_600_000 }),
+        );
+      },
+    };
+
+    const r = await pop(dir, ['ls', 'me']);
+
+    expect(r.code).toBe(0);
+    expect(hub.tokenRequests).toBe(1);
+    const instances = hub.requests.filter((q) => q.path === '/api/v1/instances');
+    expect(instances).toHaveLength(1);
+    expect(instances[0]!.authorization).toBe('Bearer winner-access'); // 重读直接用了赢家的凭据
+    expect(fs.existsSync(refreshLockPath(dir))).toBe(false);
+  });
+
+  it('hub 回宽限拒绝（rotated concurrently）没人写回 → 退出 2、直说重试', async () => {
+    const dir = freshDir();
+    seedExpired(dir);
+    hub.tokenPlan = {
+      status: 400,
+      body: { error: 'invalid_grant', error_description: 'refresh_token rotated concurrently; retry with the stored credentials' },
+      delayMs: 0,
+    };
+
+    const r = await pop(dir, ['ls', 'me']);
+
+    expect(r.code).toBe(2);
+    const body = json(r.stdout).error;
+    expect(body.code).toBe('E_NOT_LOGGED_IN');
+    expect(body.message).toContain('run the command again');
+    expect(body.message).not.toContain('practi login'); // 凭据没死，不叫人重新登录
+    expect(body.hint).toBe('run the command again');
+    expect(hub.tokenRequests).toBe(1);
     expect(fs.existsSync(refreshLockPath(dir))).toBe(false);
   });
 

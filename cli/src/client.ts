@@ -155,6 +155,20 @@ async function refreshAndSave(dataDir: string, id: ResolvedIdentity): Promise<Re
     } catch (e) {
       const msg = (e as Error).message;
       if (/^token endpoint failed \(HTTP/.test(msg)) {
+        if (msg.includes('rotated concurrently')) {
+          // hub 的宽限窗（并发续签的输家）：锁没拦住，或别的进程没走锁。赢家若已把新对写回，
+          // 重读一次直接用它的；没写回就直说重试——这不是凭据死了，别让人去重新登录
+          const latest = reloadIdentity(dataDir, id);
+          if (latest !== null && identityFresh(latest)) return latest;
+          throw new CliError(
+            'E_NOT_LOGGED_IN',
+            'refreshed by another process at the same time — run the command again',
+            EXIT.NOT_LOGGED_IN,
+            undefined,
+            undefined,
+            'run the command again',
+          );
+        }
         if (msg.includes('reuse detected')) {
           // hub 判“重用”＝这族令牌已被吊销——并发进程拿同一个旧 refresh_token 各换过一次，
           // 或这份凭据被复制走了。赢家的凭据同样活不成，静默收口救不了：直说重新登录
