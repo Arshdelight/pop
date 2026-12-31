@@ -6,7 +6,8 @@ import path from 'node:path';
 import { afterAll, beforeAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { init, json, pop, tempDataDir, useHubUrl, restoreHubUrl } from './helpers.js';
 import { saveIdentity, setCurrentIdentity, type Identity } from '../src/credentials.js';
-import { refreshLockPath } from '../src/cli/refresh-lock.js';
+import { refreshLockPath, withRefreshLock } from '../src/cli/refresh-lock.js';
+import { validAccessToken } from '../src/client.js';
 
 /**
  * 续签的跨进程文件锁（cli/src/cli/refresh-lock.ts）：多进程共用一个配置家时各拿同一个旧
@@ -19,7 +20,7 @@ const USER_ID = '0aa2b38e-1f55-4c32-9bb6-cc40120fd0ac';
 
 type OAuthRecV2 = Extract<Identity, { schema: 2 }>;
 
-function expiredIdentityV2(hubUrl: string): OAuthRecV2 {
+function expiredIdentityV2(hubUrl: string, overrides: Partial<OAuthRecV2> = {}): OAuthRecV2 {
   return {
     schema: 2,
     kind: 'oauth',
@@ -33,6 +34,7 @@ function expiredIdentityV2(hubUrl: string): OAuthRecV2 {
     access_token: 'stale',
     refresh_token: 'refresh-1',
     expires_at: Date.now() - 1_000,
+    ...overrides,
   };
 }
 
@@ -133,7 +135,7 @@ describe('续签的跨进程文件锁', () => {
   it('并发续签只发一次刷新请求：一个换新，另一个锁内双检直接用赢家的凭据', async () => {
     const dir = freshDir();
     seedExpired(dir);
-    hub.tokenPlan = { ...TOKEN_OK, delayMs: 400 };
+    hub.tokenPlan = { ...TOKEN_OK, delayMs: 1500 }; // 两个子进程光启动就有出入，长延迟才保证真撞上锁
 
     const [a, b] = await Promise.all([pop(dir, ['ls', 'me']), pop(dir, ['ls', 'me'])]);
 
@@ -243,5 +245,48 @@ describe('续签的跨进程文件锁', () => {
     const r = await running;
     expect(r.code).toBe(0);
     expect(hub.tokenRequests).toBe(1);
+  });
+
+  it('被抢占的持有者释放时不删别人的锁', async () => {
+    const dir = freshDir();
+    let unblock!: () => void;
+    const gate = new Promise<void>((r) => { unblock = r; });
+    const holding = withRefreshLock(dir, async () => { await gate; });
+    await sleep(50); // 等它拿到锁
+    expect(fs.readFileSync(refreshLockPath(dir), 'utf8')).toBe(`${process.pid}\n`);
+    fs.writeFileSync(refreshLockPath(dir), '424242\n'); // 模拟被抢占：文件已是别人的
+    unblock();
+    await holding;
+    expect(fs.readFileSync(refreshLockPath(dir), 'utf8')).toBe('424242\n'); // 没被误删
+    fs.unlinkSync(refreshLockPath(dir));
+  });
+
+  it('锁内双检：赢家已把新对写回，后来者直接用赢家的凭据，一次刷新请求都不发', async () => {
+    const dir = freshDir();
+    seedExpired(dir);
+    const lockPath = refreshLockPath(dir);
+    fs.writeFileSync(lockPath, `${process.pid}\n`); // 活着的持有者：它得等，不能抢
+
+    const waiting = validAccessToken(dir);
+    waiting.catch(() => {}); // 失败路径兜底：别让没人等的拒绝变成 unhandled rejection
+    await sleep(150);
+    try {
+      expect(hub.tokenRequests).toBe(0); // 还在等锁
+      // “赢家”续签完把新的一对写回同一份身份文件
+      saveIdentity(
+        dir,
+        expiredIdentityV2(hub.baseUrl, { access_token: 'winner-access', refresh_token: 'winner-refresh', expires_at: Date.now() + 3_600_000 }),
+      );
+    } finally {
+      try {
+        fs.unlinkSync(lockPath); // 持有者释放；失败（不在了）也要放行
+      } catch {
+        // 锁已不在——那正是要抓的失败
+      }
+    }
+
+    const id = await waiting;
+    expect(id.accessToken).toBe('winner-access'); // 锁内重读直接拿到赢家的凭据
+    expect(hub.tokenRequests).toBe(0); // 双检生效：一次刷新请求都没发
   });
 });
