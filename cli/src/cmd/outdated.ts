@@ -50,9 +50,6 @@ interface TargetDoc {
   /** 自己实践修订史的节点哈希全集（裁决 25a）：地址形取自实例修订列表逐版收集，稿名形来自
    *  meta 的来源实例（≤基准版），哈希形没有——空集合＝不排除 */
   ownHistory: Set<string>;
-  /** 被检实践的主体账号（裁决 25b 的同主体判定键）：地址形＝ref 的 owner，稿名形＝meta 来源
-   *  实例的 owner，哈希形没有——null＝25b 不启用 */
-  ownOwnerAccount: string | null;
 }
 
 /** 文档树里的叶子（action）全集——更新观察的对象（2026-12-18 用户裁决：只看叶子） */
@@ -94,13 +91,11 @@ function collectLeaves(rootHash: string, nodes: Map<string, PNode>): Array<{ has
  * 25a 哈希成员——候选哈希落在自己实践修订史里（地址形按实例修订列表逐版取文档收集，seq
  *     降序封 50 版、单版取不到就跳过；稿名形用 meta 的来源实例、base.seq 圈基准版及更早；
  *     哈希形没有史）；
- * 25b 同主体且更早——候选出处主体＝被检实践的主体账号，且候选 created_at（节点行全局首存
- *     时间）早于叶子自身 ⇒ 自己更早的平行改写（自己在另一个实践先改了同一步、本实践后来又
- *     改：两条改写互为同来路同出处主体的 siblings，谁都不是对方的「上游更新」；来路闭包
- *     沿现稿 origin 展开、修订史也够不到另一个实践里的那版）。created_at 的全局首存语义
- *     保住正经场景：「抄了旧版、上游随后发新版」里叶子首存＝原版首存（更早），新版照报；
- *     别人作者的候选一律不受影响。叶子首存时间懒取（有候选行才取，每叶子一次）。与 hub
- *     提示条同一条规则。
+ * 25b 时间闸——候选 created_at（节点行全局首存时间）早于叶子自身 ⇒ 不是更新，不论谁写的：
+ *     比你早的另一版是平行改写的历史（按方法论，改写前本应先对齐 outdated；想看分支走
+ *     谱系 siblings）。叶子首存是全局时间：「抄了旧版、作者后来发新版」里叶子时间＝原版
+ *     首存（更早），新版照报。出处不再参与判定。叶子首存时间懒取（有候选行才按哈希读
+ *     一次信封）。与 hub 提示条同一条规则。
  * （实证：happy/json-ld实体分裂修复 的 改实体输出口径——修复 v1 原版 f091a6c8、v2 改成
  *   0f5d155f，另一实践 json-ld治理 更早改出 fe0371；旧逻辑把 fe0371 当更新推荐，换入等于
  *   内容回退。）
@@ -202,10 +197,10 @@ export async function runOutdated(opts: OutdatedOpts): Promise<number> {
       }
     }
     const seenLatest = new Set<string>();
-    // 同主体且早于叶子自身的候选＝自己更早的平行改写（裁决 25b）。叶子首存时间懒取：
-    // 有候选行才取、每叶子一次；读不到（null＝未公开的改写叶子）就跳过这条排除
+    // 早于叶子自身首存的候选＝历史不是更新（裁决 25b 时间闸，不限作者）。叶子首存时间
+    // 懒取：有候选行才取、每叶子一次；读不到（null＝未公开的改写叶子）就跳过这条排除
     let leafFirstStored: Date | null | undefined;
-    if (rows.length > 0 && target.ownOwnerAccount !== null) {
+    if (rows.length > 0) {
       leafFirstStored = await fetchPopCreatedAt(dataDir, remote, leaf.hash);
     }
     for (const { direction, row } of rows) {
@@ -214,13 +209,11 @@ export async function runOutdated(opts: OutdatedOpts): Promise<number> {
       if (
         leafFirstStored !== null &&
         leafFirstStored !== undefined &&
-        target.ownOwnerAccount !== null &&
-        row.source?.owner === target.ownOwnerAccount &&
         row.created_at !== undefined &&
         !Number.isNaN(Date.parse(row.created_at)) &&
         new Date(row.created_at) < leafFirstStored
       ) {
-        continue; // 同主体、早于叶子首存：自己更早的平行改写（裁决 25b）
+        continue; // 比叶子首存还早的另一版：历史，不是「上游更新」（裁决 25b）
       }
       if (row.upstream !== true) continue; // 只报正源更新；衍生行留给谱系探索
       // 同一步骤、只差接线或来路声明的不算更新（2026-12-19）：行与叶子的 content_hash 相同
@@ -285,48 +278,49 @@ async function collectHistoryHashes(
 }
 
 /** 稿名：预检（stageDoc，与 lint/push 共用）算出根哈希与展开树，再拿去查（{hash} 引用
- *  顺路解析；读不到/解析不了的错误原样上抛——与 lint 同一出口）。史集合（裁决 25）来自
+ *  顺路解析；读不到/解析不了的错误原样上抛——与 lint 同一出口）。史集合（裁决 25a）来自
  *  meta 的来源实例：base.seq 给了才圈（按裸哈希拉的稿 seq 缺、圈不了），来源实例读不到就
- *  空集合（维持旧行为，可能把自己的旧版报成更新）。 */
+ *  空集合（维持旧行为）。 */
 async function loadDraftTarget(dataDir: string, remote: string, name: string): Promise<TargetDoc> {
   if (!draftExists(dataDir, name)) {
     throw new CliError('E_DRAFT_NOT_FOUND', `no draft named "${name}"`, EXIT.FAILED, undefined, undefined, 'list drafts with practi ls');
   }
   const staged = await stageDoc(draftFile(dataDir, name), dataDir);
   let ownHistory = new Set<string>();
-  let ownOwnerAccount: string | null = null;
   try {
     const parsed = parseDocument(staged.expanded);
     const meta = loadDraftMeta(dataDir, name);
-    if (meta?.source?.kind === 'instance') {
-      ownOwnerAccount = meta.source.owner;
-      if (meta.source.branch !== undefined && meta.base !== null && typeof meta.base.seq === 'number') {
-        try {
-          const view = await fetchDirectInstance(
+    if (
+      meta?.source?.kind === 'instance' &&
+      meta.source.branch !== undefined &&
+      meta.base !== null &&
+      typeof meta.base.seq === 'number'
+    ) {
+      try {
+        const view = await fetchDirectInstance(
+          dataDir,
+          remote,
+          meta.source.owner,
+          meta.source.name,
+          meta.source.seq ?? undefined,
+          meta.source.branch,
+        );
+        if (view.branch_head_hash !== null) {
+          ownHistory = await collectHistoryHashes(
             dataDir,
             remote,
             meta.source.owner,
             meta.source.name,
             meta.source.seq ?? undefined,
-            meta.source.branch,
+            view.revisions ?? [],
+            meta.base.seq,
           );
-          if (view.branch_head_hash !== null) {
-            ownHistory = await collectHistoryHashes(
-              dataDir,
-              remote,
-              meta.source.owner,
-              meta.source.name,
-              meta.source.seq ?? undefined,
-              view.revisions ?? [],
-              meta.base.seq,
-            );
-          }
-        } catch {
-          // 来源实例读不到（删除/改名）：史集合留空
         }
+      } catch {
+        // 来源实例读不到（删除/改名）：史集合留空
       }
     }
-    return { label: name, rootHash: parsed.rootHash, nodes: parsed.nodeHashes, ownHistory, ownOwnerAccount };
+    return { label: name, rootHash: parsed.rootHash, nodes: parsed.nodeHashes, ownHistory };
   } finally {
     staged.dispose();
   }
@@ -355,7 +349,7 @@ async function loadAddressTarget(dataDir: string, remote: string, ref: string): 
     (view.revisions ?? []).filter((r) => r.root_hash !== head),
     null,
   );
-  return { label: view.ref, ...parsedTarget(fetched.document, head), ownHistory, ownOwnerAccount: owner };
+  return { label: view.ref, ...parsedTarget(fetched.document, head), ownHistory };
 }
 
 /** <hash>：按哈希读（GET /api/v1/pop/<hash> 的 document 字段）；直传端点要全哈希 */
@@ -368,7 +362,7 @@ async function loadHashTarget(dataDir: string, remote: string, ref: string): Pro
     );
   }
   const document = await fetchPopDocument(dataDir, remote, full);
-  return { label: full, ...parsedTarget(document, full), ownHistory: new Set(), ownOwnerAccount: null };
+  return { label: full, ...parsedTarget(document, full), ownHistory: new Set() };
 }
 
 /** 验根＋解析（hub 的应答哈希不符是数据完整性问题，拒绝使用） */

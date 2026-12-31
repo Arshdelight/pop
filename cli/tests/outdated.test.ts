@@ -812,7 +812,7 @@ describe('practi outdated：自己修订史排除（裁决 25，2026-12-31 线�
     mock.docs.clear();
   });
 
-  it('25b 同主体且早于叶子首存的候选排除；同主体更新的、别的主体的照报', async () => {
+  it('25b 时间闸：早于叶子首存的候选排除（不论出处主体）；不早于的照报', async () => {
     const home = await hubHome();
     const P = `sha256:${'aa'.repeat(32)}`;
     const docV2 = {
@@ -833,7 +833,7 @@ describe('practi outdated：自己修订史排除（裁决 25，2026-12-31 线�
     mock.docs.set(leaf, docV2.children[0]); // 叶子已公开：25b 要读它的首存时间
     mock.docs.set(sameNew, docSameNew);
     mock.docs.set(other, docOther);
-    // 叶子首存晚于同主体的旧候选、早于它的新候选
+    // 叶子首存晚于两个旧候选、早于同主体的新候选
     mock.created.set(leaf, '2026-12-22T06:54:46.829Z');
     mock.plan = new Map([
       [
@@ -852,7 +852,7 @@ describe('practi outdated：自己修订史排除（裁决 25，2026-12-31 线�
     const r = await pop(home, ['outdated', 'upstream/tea']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     const out = json(r.stdout) as { updates: Array<Record<string, unknown>> };
-    expect(out.updates.map((u) => u.latest_hash)).toEqual([sameNew, other]); // 同主体更早的 sameOld 不报
+    expect(out.updates.map((u) => u.latest_hash)).toEqual([sameNew]); // sameOld（自己）与 other（别人）都因更早被时间闸拦下
 
     addrHead = null;
     addrRevisions = null;
