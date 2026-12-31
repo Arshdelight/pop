@@ -125,9 +125,10 @@ practi issue show <ref> <number>       # the discussion with its comments (each 
 practi issue comment <ref> <number> -m "<text>"              # reply
 practi issue comment <ref> <number> --delete <comment-id>    # delete a reply — your own, or any if you manage the practice
 practi issue close <ref> <number> · practi issue reopen <ref> <number>   # you manage the practice, or you opened it
+practi issue delete <ref> <number> --yes    # permanent — the discussion and its replies are gone; only the practice owner can delete, the author can only close
 ```
 
-`issue list me` (or `--mine`) lists discussions across every practice you own in one answer; the stderr hint counts the open ones and names the read/reply/close commands, so one command tells you what needs answering or closing on the whole hub. On a hub too old for that route the command answers `E_HUB_ERROR` with a hint saying the hub needs an upgrade.
+`issue list me` (or `--mine`) lists discussions across every practice you own in one answer; the stderr hint counts the open ones and names the read/reply/close/delete commands, so one command tells you what needs answering or closing on the whole hub. On a hub too old for that route the command answers `E_HUB_ERROR` with a hint saying the hub needs an upgrade.
 
 The hub reviews the text of a new discussion and of each comment.
 

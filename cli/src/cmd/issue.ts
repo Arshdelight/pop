@@ -6,16 +6,18 @@ import { hint, printJson } from '../cli/output.js';
 import { parseCloneRef } from '../ref.js';
 
 /**
- * practi issue（practi 1.0 第 3b 步，规格 4.3）：实例讨论区的六个子命令——list / new /
- * show / comment / close / reopen。数据真相在 hub（…/issues… 六条路由），CLI 只是把应答体
- * 原样搬到 stdout（printJson）；必给项（--title、-m）缺了在本地用用法错拦下，不发请求；
- * 非 2xx 走统一错误出口（hubFailure）。ref 收实例地址（匿名三段、裸 <name>＝我自己的
+ * practi issue（practi 1.0 第 3b 步，规格 4.3）：实例讨论区的七个子命令——list / new /
+ * show / comment / close / reopen / delete。数据真相在 hub（…/issues… 七条路由），CLI 只是
+ * 把应答体原样搬到 stdout（printJson）；必给项（--title、-m、--yes）缺了在本地用用法错拦下，
+ * 不发请求；非 2xx 走统一错误出口（hubFailure）。ref 收实例地址（匿名三段、裸 <name>＝我自己的
  * 实例）；讨论不分支，ref 里的 @branch 段忽略。
+ * delete（2026-12-31）：永久删一条讨论（回帖一起删），只有实例主人能删（组织拥有的实践是
+ * owner/admin），讨论作者只能关闭不能删——必须 --yes 确认，缺了在本地拦下不发请求。
  * list 的 me 视角（2026-12-30）：`issue list me`（或等价的 --mine）跨名下全部实践列讨论——
  * GET /api/v1/issues（hub 应答原样）；旧 hub 没有这条路由（404）→ E_HUB_ERROR，hint 叫人升级 hub。
  */
 
-export type IssueAction = 'list' | 'new' | 'show' | 'comment' | 'close' | 'reopen';
+export type IssueAction = 'list' | 'new' | 'show' | 'comment' | 'close' | 'reopen' | 'delete';
 
 export interface IssueOpts {
   dataDir?: string;
@@ -34,6 +36,8 @@ export interface IssueOpts {
   message?: string;
   /** comment：--delete <回复 id>（删一条回复；与 -m 互斥） */
   deleteId?: string;
+  /** delete：--yes（永久删除的确认旗标，缺了本地用法错拦下） */
+  yes?: boolean;
 }
 
 const LIST_USAGE = 'issue list [<ref> | me] [--state open|closed|all] [--mine]';
@@ -42,6 +46,7 @@ const SHOW_USAGE = 'issue show <ref> <number>';
 const COMMENT_USAGE = 'issue comment <ref> <number> -m "<text>"   |   issue comment <ref> <number> --delete <comment-id>';
 const CLOSE_USAGE = 'issue close <ref> <number>';
 const REOPEN_USAGE = 'issue reopen <ref> <number>';
+const DELETE_USAGE = 'issue delete <ref> <number> --yes';
 
 const USAGES: Record<IssueAction, string> = {
   list: LIST_USAGE,
@@ -50,6 +55,7 @@ const USAGES: Record<IssueAction, string> = {
   comment: COMMENT_USAGE,
   close: CLOSE_USAGE,
   reopen: REOPEN_USAGE,
+  delete: DELETE_USAGE,
 };
 
 /** 编号的本地预检：正整数（hub 对非数字回 404，本地拦省一次往返） */
@@ -74,7 +80,8 @@ export async function runIssue(opts: IssueOpts): Promise<number> {
     throw new UsageError(`issue ${opts.action} takes a practice address — <owner>/<name>, anonymous/<name>/<seq>, or a bare <name> of your own, got "${rawRef ?? ''}"`, usage);
   }
   const owner = parsed.owner ?? (await fetchMyUsername(dataDir, hubUrl()));
-  const instBase = `/api/v1/instances/${hubRefPath(owner, parsed.name, parsed.seq)}`;
+  const instRef = hubRefPath(owner, parsed.name, parsed.seq);
+  const instBase = `/api/v1/instances/${instRef}`;
   // 非 2xx 的统一出口（应答体原样进错误对象；E_SCOPE 的重登 hint 由 hubFailure 生成）
   const replyJson = async (res: Awaited<ReturnType<typeof authedFetch>>): Promise<Record<string, unknown>> => {
     const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
@@ -161,13 +168,26 @@ export async function runIssue(opts: IssueOpts): Promise<number> {
       );
       return 0;
     }
+    case 'delete': {
+      // DELETE …/issues/<编号>：永久删（回帖一起删），只有实例主人能删，作者只能关——hub 判；
+      // --yes 缺了本地拦下，不发请求（照 delete.ts 的写法：说清后果、给出重跑的命令）
+      const number = takeNumber(opts.positional[1], usage);
+      if (opts.yes !== true) {
+        throw new UsageError(
+          `this permanently deletes discussion #${number} on ${instRef} and all of its replies.\nre-run with --yes to confirm.`,
+          usage,
+        );
+      }
+      printJson(await replyJson(await authedFetch(dataDir, `${instBase}/issues/${number}`, { method: 'DELETE' })));
+      return 0;
+    }
   }
 }
 
 /**
  * `issue list me`（--state open|closed|all）：我名下全部实践上的讨论——GET /api/v1/issues
  * （实例视角的那条按 ref 走，这条是 owner 全量视角）。stdout＝hub 应答原样；stderr 提示：
- * open/all 且有行时报 open 条数与读/回/关的命令，没行说没有，截断了（items < total）再补一句。
+ * open/all 且有行时报 open 条数与读/回/关/删的命令，没行说没有，截断了（items < total）再补一句。
  * 旧 hub 没有这条路由（404）→ E_HUB_ERROR：这是“hub 还没有这个接口”，不是地址查无，
  * hint 叫人升级 hub。
  */
@@ -201,7 +221,7 @@ async function runIssueListMine(dataDir: string, state: string | undefined): Pro
     const openShown = items.filter((i) => i.status === 'OPEN').length;
     hint(
       `${openShown} open discussion(s) on your practices — read with practi issue show <ref> <number>, ` +
-        'reply with issue comment, close with issue close',
+        'reply with issue comment, close with issue close, delete with issue delete <ref> <number> --yes',
     );
   }
   if (items.length > 0 && total !== null && items.length < total) {

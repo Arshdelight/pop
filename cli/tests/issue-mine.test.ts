@@ -136,7 +136,7 @@ describe('practi issue list me：我名下实践上的讨论', () => {
     expect(mineQueries).toEqual(['']); // --state 缺省不发参数（hub 缺省 open）
     expect(json(me.stdout)).toEqual(mineBody); // hub 应答原样
     expect(me.stderr).toContain(
-      '2 open discussion(s) on your practices — read with practi issue show <ref> <number>, reply with issue comment, close with issue close',
+      '2 open discussion(s) on your practices — read with practi issue show <ref> <number>, reply with issue comment, close with issue close, delete with issue delete <ref> <number> --yes',
     );
 
     mineQueries = [];

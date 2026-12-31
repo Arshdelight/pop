@@ -57,6 +57,8 @@ let issuePatchStatus: number;
 let issuePatchReply: Record<string, unknown>;
 let issueCommentDeleteStatus: number;
 let issueCommentDeleteReply: Record<string, unknown>;
+let issueDeleteStatus: number;
+let issueDeleteReply: Record<string, unknown>;
 
 const rev = (seq: number, root: string, parent: string | null, message: string): Rev => ({
   seq, root_hash: root, parent_hash: parent, message,
@@ -183,7 +185,7 @@ beforeAll(async () => {
       return;
     }
 
-    /* ── issues 六条（4.3：list／new／show／comment／PATCH 状态／删回复） ── */
+    /* ── issues 七条（4.3：list／new／show／comment／PATCH 状态／删回复／DELETE 讨论本体） ── */
     const issuesMatch = /^\/api\/v1\/instances\/([^/]+)\/([^/]+)\/issues(?:\/(\d+)(\/comments(?:\/([^/]+))?)?)?$/.exec(p);
     if (issuesMatch) {
       issueRequests.push({ method: req.method ?? '', path: p, query: url.search, body: {} });
@@ -207,6 +209,10 @@ beforeAll(async () => {
       if (req.method === 'PATCH' && num !== null && commentsSeg === undefined) {
         (issueRequests[issueRequests.length - 1]!).body = JSON.parse(await readBody(req)) as Record<string, unknown>;
         respond(res, issuePatchStatus, issuePatchReply);
+        return;
+      }
+      if (req.method === 'DELETE' && num !== null && commentsSeg === undefined) {
+        respond(res, issueDeleteStatus, issueDeleteReply);
         return;
       }
       if (req.method === 'POST' && num !== null && commentsSeg === '/comments') {
@@ -364,6 +370,8 @@ function resetHub(): void {
   issuePatchReply = { status: 'CLOSED' };
   issueCommentDeleteStatus = 200;
   issueCommentDeleteReply = { deleted: true };
+  issueDeleteStatus = 200;
+  issueDeleteReply = { deleted: true, number: 3 };
 }
 
 /** 主实例：main [v1, v2, v3] */
@@ -873,5 +881,56 @@ describe('issue：讨论区六条', () => {
     const missing = await pop(home, ['issue', 'comment', 'tea', '2', '--delete', 'cmt_nope']);
     expect(missing.code).toBe(1);
     expect(json(missing.stdout).error.code).toBe('E_NOT_FOUND');
+  });
+
+  it('delete：--yes 缺失 → 64 零请求；带 --yes DELETE、应答原样；hub 403／404 与 close／show 同出口；编号不是正整数 → 64', async () => {
+    resetHub();
+    seedTea();
+    const home = await hubHome();
+
+    const noYes = await pop(home, ['issue', 'delete', `${OWNER}/tea`, '3']);
+    expect(noYes.code).toBe(64);
+    const usageErr = json(noYes.stdout).error;
+    expect(usageErr.code).toBe('E_USAGE');
+    expect(usageErr.message).toMatch(/permanently deletes/);
+    expect(usageErr.message).toMatch(/replies/);
+    expect(usageErr.message).toMatch(/re-run with --yes/);
+    expect(usageErr.usage).toBe('practi issue delete <ref> <number> --yes');
+    expect(issueRequests).toHaveLength(0); // 用法错不发请求
+
+    const ok = await pop(home, ['issue', 'delete', `${OWNER}/tea`, '3', '--yes']);
+    expect(ok.code, `stdout=${ok.stdout} stderr=${ok.stderr}`).toBe(0);
+    expect(json(ok.stdout)).toEqual({ deleted: true, number: 3 }); // hub 应答原样
+    expect(issueRequests[0]).toMatchObject({ method: 'DELETE', path: `/api/v1/instances/${OWNER}/tea/issues/3` });
+
+    // hub 403（作者是普通人，只有主人能删）→ 与 issue close 被 403 时同一错误对象（同一 hubFailure 出口）
+    issuePatchStatus = 403;
+    issuePatchReply = { code: 'E_FORBIDDEN', message: 'only the practice owner can delete a discussion' };
+    const closeForbidden = await pop(home, ['issue', 'close', `${OWNER}/tea`, '3']);
+    expect(closeForbidden.code).toBe(3);
+    issueDeleteStatus = 403;
+    issueDeleteReply = { code: 'E_FORBIDDEN', message: 'only the practice owner can delete a discussion' };
+    const deleteForbidden = await pop(home, ['issue', 'delete', `${OWNER}/tea`, '3', '--yes']);
+    expect(deleteForbidden.code).toBe(3);
+    expect(json(deleteForbidden.stdout).error.code).toBe('E_FORBIDDEN');
+    expect(json(deleteForbidden.stdout).error).toEqual(json(closeForbidden.stdout).error);
+
+    // hub 404（编号不存在或已删）→ 与 issue show 查不到时一致（exit 1、message 带 hub 原话）
+    issueShowStatus = 404;
+    issueShowReply = { code: 'E_NOT_FOUND', message: 'Issue not found' };
+    const showMissing = await pop(home, ['issue', 'show', `${OWNER}/tea`, '99']);
+    expect(showMissing.code).toBe(1);
+    issueDeleteStatus = 404;
+    issueDeleteReply = { code: 'E_NOT_FOUND', message: 'Issue not found' };
+    const deleteMissing = await pop(home, ['issue', 'delete', `${OWNER}/tea`, '99', '--yes']);
+    expect(deleteMissing.code).toBe(1);
+    expect(json(deleteMissing.stdout).error.code).toBe('E_NOT_FOUND');
+    expect(json(deleteMissing.stdout).error).toEqual(json(showMissing.stdout).error);
+    expect(json(deleteMissing.stdout).error.message).toContain('hub returned HTTP 404');
+    expect(json(deleteMissing.stdout).error.message).toContain('Issue not found');
+
+    const bad = await pop(home, ['issue', 'delete', `${OWNER}/tea`, 'two']);
+    expect(bad.code).toBe(64);
+    expect(issueRequests).toHaveLength(5); // ok + close 403 + delete 403 + show 404 + delete 404；末尾用法错零请求
   });
 });

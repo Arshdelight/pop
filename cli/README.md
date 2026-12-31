@@ -137,7 +137,7 @@ practi fork <ref> [--name <n>] [--private] [--mirror] [--alias <n>] [--org <org>
 practi visibility <ref> public|private|anonymous      # the outward step — public needs a pushed version
 practi delete <ref> --yes [--dry-run] · practi transfer <ref> --to <org> --yes
 practi branch <ref> · practi branch <ref>[@<branch>] <branch> [--from <hash|vN>] · practi branch -d <ref> <branch>
-practi issue list <ref> · issue new <ref> --title "…" [--body "…"] · issue show <ref> <n> · issue comment <ref> <n> -m "…" · issue comment <ref> <n> --delete <id> · issue close|reopen <ref> <n>
+practi issue list <ref> · issue new <ref> --title "…" [--body "…"] · issue show <ref> <n> · issue comment <ref> <n> -m "…" · issue comment <ref> <n> --delete <id> · issue close|reopen <ref> <n> · issue delete <ref> <n> --yes
 practi notifications [-n N] [--since <date>] [--until <date>] · practi notifications read [--id <id>…]
 practi outcome set <hash> --state useful|not_useful · outcome unset <hash> · outcome list <hash> · outcome list --mine [--page <n>]   # how following a node worked (one outcome per account and node)
 practi collaborator list|invite|role|remove <ref> … · collaborator invitations · accept <id> · reject <id>
