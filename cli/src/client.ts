@@ -840,6 +840,16 @@ export async function fetchPopDocument(dataDir: string, remote: string, hash: st
   return body.document;
 }
 
+/** GET /api/v1/pop/<hash> 信封里的 created_at（节点行全局首存时间，裁决 25b 用）：
+ *  读不到（404＝未公开的改写叶子）或字段缺失/不成日期 → null，调用方跳过时间比较。 */
+export async function fetchPopCreatedAt(dataDir: string, remote: string, hash: string): Promise<Date | null> {
+  const res = await readFetch(dataDir, remote, `/api/v1/pop/${encodeURIComponent(hash)}`);
+  if (!res.ok) return null;
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  const c = body.created_at;
+  return typeof c === 'string' && !Number.isNaN(Date.parse(c)) ? new Date(c) : null;
+}
+
 /** lineage/check 的一行（children/siblings 行，POP 3.0.0 §5.3）。source 是出处实践
  *  （DocSourceView 同口径）：ref 缺省回落 `<owner>/<name>`；owner_kind hub 给了才带
  *  （null=没给）。content_hash hub 给了才带（步骤本体哈希，POP 3.0.0 §9.1 更新发现的
@@ -848,6 +858,9 @@ export async function fetchPopDocument(dataDir: string, remote: string, hash: st
 export interface LineageRow {
   hash: string;
   name: string;
+  /** 节点行全局首存时间（裁决 25b 的判定键：同主体候选早于叶子自身＝自己更早的平行改写）；
+   *  hub 一直发，旧 hub 可能没有 → 可选，缺了就跳过 25b 那条排除 */
+  created_at?: string;
   upstream: boolean;
   source: { ref: string; owner: string; owner_kind: string | null; name: string } | null;
   content_hash?: string;
@@ -889,6 +902,7 @@ function lineageRow(v: unknown): LineageRow | null {
         : null,
   };
   if (typeof raw.content_hash === 'string') row.content_hash = raw.content_hash; // 应答里是字符串才带上，没有就不出现这个键
+  if (typeof raw.created_at === 'string') row.created_at = raw.created_at; // 首存时间（裁决 25b 的判定键），没有就不出现这个键
   return row;
 }
 

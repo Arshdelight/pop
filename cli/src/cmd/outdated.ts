@@ -18,6 +18,7 @@ import {
   fetchDirectInstance,
   fetchDirectRevision,
   fetchMyUsername,
+  fetchPopCreatedAt,
   fetchPopDocument,
   normalizeHashRef,
   type LineageCheckResult,
@@ -27,7 +28,7 @@ import { CliError, EXIT, UsageError } from '../cli/errors.js';
 import { hint, printJson } from '../cli/output.js';
 import { parseCloneRef } from '../ref.js';
 import { parseChoosePairs, resolveInMap } from './show.js';
-import { draftExists, draftFile } from '../drafts.js';
+import { draftExists, draftFile, loadDraftMeta } from '../drafts.js';
 import { stageDoc } from '../preflight.js';
 
 export interface OutdatedOpts {
@@ -46,6 +47,12 @@ interface TargetDoc {
   label: string;
   rootHash: string;
   nodes: Map<string, PNode>;
+  /** 自己实践修订史的节点哈希全集（裁决 25a）：地址形取自实例修订列表逐版收集，稿名形来自
+   *  meta 的来源实例（≤基准版），哈希形没有——空集合＝不排除 */
+  ownHistory: Set<string>;
+  /** 被检实践的主体账号（裁决 25b 的同主体判定键）：地址形＝ref 的 owner，稿名形＝meta 来源
+   *  实例的 owner，哈希形没有——null＝25b 不启用 */
+  ownOwnerAccount: string | null;
 }
 
 /** 文档树里的叶子（action）全集——更新观察的对象（2026-12-18 用户裁决：只看叶子） */
@@ -83,6 +90,21 @@ function collectLeaves(rootHash: string, nodes: Map<string, PNode>): Array<{ has
  * 重算）与叶子的相同 ⇒ 跳过。只改接线不算改写（CLI 不为它写 origin），改写别的步骤时下游
  * 只跟着换接线、内容没变，旧接线版与新接线版互为「同来路的另一版」；被排除的行不占去重位。
  *
+ * 自己的平行改写也不是上游更新（裁决 25，2026-12-31 线上误报修复，两条互补的排除）：
+ * 25a 哈希成员——候选哈希落在自己实践修订史里（地址形按实例修订列表逐版取文档收集，seq
+ *     降序封 50 版、单版取不到就跳过；稿名形用 meta 的来源实例、base.seq 圈基准版及更早；
+ *     哈希形没有史）；
+ * 25b 同主体且更早——候选出处主体＝被检实践的主体账号，且候选 created_at（节点行全局首存
+ *     时间）早于叶子自身 ⇒ 自己更早的平行改写（自己在另一个实践先改了同一步、本实践后来又
+ *     改：两条改写互为同来路同出处主体的 siblings，谁都不是对方的「上游更新」；来路闭包
+ *     沿现稿 origin 展开、修订史也够不到另一个实践里的那版）。created_at 的全局首存语义
+ *     保住正经场景：「抄了旧版、上游随后发新版」里叶子首存＝原版首存（更早），新版照报；
+ *     别人作者的候选一律不受影响。叶子首存时间懒取（有候选行才取，每叶子一次）。与 hub
+ *     提示条同一条规则。
+ * （实证：happy/json-ld实体分裂修复 的 改实体输出口径——修复 v1 原版 f091a6c8、v2 改成
+ *   0f5d155f，另一实践 json-ld治理 更早改出 fe0371；旧逻辑把 fe0371 当更新推荐，换入等于
+ *   内容回退。）
+ *
  * interface_compatible 是提示不是硬闸，三态：客户端比旧叶子与新叶子各自的推导集
  * （externalInputs/finalOutputs 的 (name, spec) 集合）逐字全等 ⇒ true，不等 ⇒ false；
  * 新版含没被 --choose 覆盖的选择节点时无法自动判定 ⇒ 键不出现、该行附 choices_needed。
@@ -114,7 +136,7 @@ export async function runOutdated(opts: OutdatedOpts): Promise<number> {
       OUTDATED_USAGE,
     );
   } else {
-    target = await loadDraftTarget(dataDir, ref);
+    target = await loadDraftTarget(dataDir, remote, ref);
   }
 
   const leaves = collectLeaves(target.rootHash, target.nodes);
@@ -156,6 +178,8 @@ export async function runOutdated(opts: OutdatedOpts): Promise<number> {
     // 的版本会出现在它祖先的 children 里（同出处主体 → upstream=true）。三路都过这条排除，
     // 先于 upstream 筛选与去重
     const ownLineage = new Set(originClosure(target.nodes.get(leaf.hash)?.origin ?? [], (h) => target.nodes.get(h)));
+    // 自己实践修订史里的哈希不算上游更新（裁决 25）：改写自己旧版后，旧版会以同来路同出处
+    // 主体（upstream=true）出现在 siblings 里——闭包沿现稿 origin 展开够不到它，只有史集合兜得住
     // 叶子的步骤本体哈希（2026-12-19）：与行的 content_hash 相同＝同一个步骤、只差接线或来路。
     // 叶子节点取不到（池里没有）就算不出键，不排除任何行
     const leafNode = target.nodes.get(leaf.hash);
@@ -178,8 +202,26 @@ export async function runOutdated(opts: OutdatedOpts): Promise<number> {
       }
     }
     const seenLatest = new Set<string>();
+    // 同主体且早于叶子自身的候选＝自己更早的平行改写（裁决 25b）。叶子首存时间懒取：
+    // 有候选行才取、每叶子一次；读不到（null＝未公开的改写叶子）就跳过这条排除
+    let leafFirstStored: Date | null | undefined;
+    if (rows.length > 0 && target.ownOwnerAccount !== null) {
+      leafFirstStored = await fetchPopCreatedAt(dataDir, remote, leaf.hash);
+    }
     for (const { direction, row } of rows) {
       if (ownLineage.has(row.hash)) continue; // 自己的来路（含自己早先的版本）不是上游更新
+      if (target.ownHistory.has(row.hash)) continue; // 自己实践修订史里的行也不是上游更新（裁决 25a）
+      if (
+        leafFirstStored !== null &&
+        leafFirstStored !== undefined &&
+        target.ownOwnerAccount !== null &&
+        row.source?.owner === target.ownOwnerAccount &&
+        row.created_at !== undefined &&
+        !Number.isNaN(Date.parse(row.created_at)) &&
+        new Date(row.created_at) < leafFirstStored
+      ) {
+        continue; // 同主体、早于叶子首存：自己更早的平行改写（裁决 25b）
+      }
       if (row.upstream !== true) continue; // 只报正源更新；衍生行留给谱系探索
       // 同一步骤、只差接线或来路声明的不算更新（2026-12-19）：行与叶子的 content_hash 相同
       // 即排除；被排除的行不占去重位
@@ -212,22 +254,86 @@ export async function runOutdated(opts: OutdatedOpts): Promise<number> {
   return 0;
 }
 
+/** 修订史的节点哈希集合（裁决 25）：逐版取文档收集节点哈希。按 seq 降序封 50 版；stopSeq
+ *  给了就只取 ≤ 它的（稿名形按 meta 的 base.seq 圈基准版及更早）。单版取不到就跳过——史集合
+ *  是排除用的近似全集，缺一版只是少排除几个哈希，不该拖垮整条命令。 */
+const OWN_HISTORY_MAX_REVISIONS = 50;
+
+async function collectHistoryHashes(
+  dataDir: string,
+  remote: string,
+  owner: string,
+  name: string,
+  seq: number | undefined,
+  revisions: Array<{ seq: number; root_hash: string }>,
+  stopSeq: number | null,
+): Promise<Set<string>> {
+  const out = new Set<string>();
+  const picked = revisions
+    .filter((r) => stopSeq === null || r.seq <= stopSeq)
+    .sort((a, b) => b.seq - a.seq)
+    .slice(0, OWN_HISTORY_MAX_REVISIONS);
+  for (const rev of picked) {
+    try {
+      const fetched = await fetchDirectRevision(dataDir, remote, owner, name, seq, rev.root_hash);
+      for (const h of parseDocument(fetched.document).nodeHashes.keys()) out.add(h);
+    } catch {
+      // 版本读不到（取缔/删除等）：跳过这版，史集合少它一家
+    }
+  }
+  return out;
+}
+
 /** 稿名：预检（stageDoc，与 lint/push 共用）算出根哈希与展开树，再拿去查（{hash} 引用
- *  顺路解析；读不到/解析不了的错误原样上抛——与 lint 同一出口） */
-async function loadDraftTarget(dataDir: string, name: string): Promise<TargetDoc> {
+ *  顺路解析；读不到/解析不了的错误原样上抛——与 lint 同一出口）。史集合（裁决 25）来自
+ *  meta 的来源实例：base.seq 给了才圈（按裸哈希拉的稿 seq 缺、圈不了），来源实例读不到就
+ *  空集合（维持旧行为，可能把自己的旧版报成更新）。 */
+async function loadDraftTarget(dataDir: string, remote: string, name: string): Promise<TargetDoc> {
   if (!draftExists(dataDir, name)) {
     throw new CliError('E_DRAFT_NOT_FOUND', `no draft named "${name}"`, EXIT.FAILED, undefined, undefined, 'list drafts with practi ls');
   }
   const staged = await stageDoc(draftFile(dataDir, name), dataDir);
+  let ownHistory = new Set<string>();
+  let ownOwnerAccount: string | null = null;
   try {
     const parsed = parseDocument(staged.expanded);
-    return { label: name, rootHash: parsed.rootHash, nodes: parsed.nodeHashes };
+    const meta = loadDraftMeta(dataDir, name);
+    if (meta?.source?.kind === 'instance') {
+      ownOwnerAccount = meta.source.owner;
+      if (meta.source.branch !== undefined && meta.base !== null && typeof meta.base.seq === 'number') {
+        try {
+          const view = await fetchDirectInstance(
+            dataDir,
+            remote,
+            meta.source.owner,
+            meta.source.name,
+            meta.source.seq ?? undefined,
+            meta.source.branch,
+          );
+          if (view.branch_head_hash !== null) {
+            ownHistory = await collectHistoryHashes(
+              dataDir,
+              remote,
+              meta.source.owner,
+              meta.source.name,
+              meta.source.seq ?? undefined,
+              view.revisions ?? [],
+              meta.base.seq,
+            );
+          }
+        } catch {
+          // 来源实例读不到（删除/改名）：史集合留空
+        }
+      }
+    }
+    return { label: name, rootHash: parsed.rootHash, nodes: parsed.nodeHashes, ownHistory, ownOwnerAccount };
   } finally {
     staged.dispose();
   }
 }
 
-/** <owner>/<name>[@branch]：直读 hub 的支头文档（验根后解析）；裸名先补我的账号名 */
+/** <owner>/<name>[@branch]：直读 hub 的支头文档（验根后解析）；裸名先补我的账号名。
+ *  史集合（裁决 25）：实例修订列表去掉支头，逐版收集。 */
 async function loadAddressTarget(dataDir: string, remote: string, ref: string): Promise<TargetDoc> {
   const parsed = parseCloneRef(ref);
   if (!parsed) {
@@ -240,7 +346,16 @@ async function loadAddressTarget(dataDir: string, remote: string, ref: string): 
     throw new CliError('E_LOCAL', `${view.ref} has no revisions yet`, EXIT.FAILED);
   }
   const fetched = await fetchDirectRevision(dataDir, remote, owner, parsed.name, parsed.seq, head);
-  return { label: view.ref, ...parsedTarget(fetched.document, head) };
+  const ownHistory = await collectHistoryHashes(
+    dataDir,
+    remote,
+    owner,
+    parsed.name,
+    parsed.seq,
+    (view.revisions ?? []).filter((r) => r.root_hash !== head),
+    null,
+  );
+  return { label: view.ref, ...parsedTarget(fetched.document, head), ownHistory, ownOwnerAccount: owner };
 }
 
 /** <hash>：按哈希读（GET /api/v1/pop/<hash> 的 document 字段）；直传端点要全哈希 */
@@ -253,7 +368,7 @@ async function loadHashTarget(dataDir: string, remote: string, ref: string): Pro
     );
   }
   const document = await fetchPopDocument(dataDir, remote, full);
-  return { label: full, ...parsedTarget(document, full) };
+  return { label: full, ...parsedTarget(document, full), ownHistory: new Set(), ownOwnerAccount: null };
 }
 
 /** 验根＋解析（hub 的应答哈希不符是数据完整性问题，拒绝使用） */
