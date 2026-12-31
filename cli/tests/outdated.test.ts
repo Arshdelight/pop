@@ -826,7 +826,7 @@ describe('practi outdated：自己修订史排除（裁决 25，2026-12-31 线�
     mock.docs.clear();
   });
 
-  it('25b 时间闸：早于叶子首存的兄弟类候选排除（不论出处主体）；children 真后继豁免、缺时间的宁多报', async () => {
+  it('25b 时间闸只闸同主体：同主体更早排除；跨作者更早、children 真后继豁免、缺时间的照报', async () => {
     const home = await hubHome();
     const P = `sha256:${'aa'.repeat(32)}`;
     const docV2 = {
@@ -879,7 +879,7 @@ describe('practi outdated：自己修订史排除（裁决 25，2026-12-31 线�
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     const out = json(r.stdout) as { successors: Array<Record<string, unknown>>; siblingHints: Array<Record<string, unknown>> };
     expect(out.successors.map((u) => u.latest_hash)).toEqual([succ]); // children 方向不吃时间闸（D）：声明边本身就是「更新」的规范信号
-    expect(out.siblingHints.map((u) => u.latest_hash)).toEqual([sameNew, noTime]); // sameOld（自己）与 other（别人）都因更早被时间闸拦下；noTime 缺时间字段宁多报
+    expect(out.siblingHints.map((u) => u.latest_hash)).toEqual([sameNew, other, noTime]); // sameOld（同主体更早）拦下；other（别人更早，裁决 19 场景）与 noTime（缺时间宁多报）照报
 
     addrHead = null;
     addrRevisions = null;
