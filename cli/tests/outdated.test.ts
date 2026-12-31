@@ -45,15 +45,30 @@ interface MockState {
   plan: Map<string, CheckResult>;
   /** GET /api/v1/pop/<hash> 的文档表 */
   docs: Map<string, unknown>;
+  /** GET /api/v1/pop/<hash> 信封的 created_at（缺省给个早期时刻；裁决 25b 用例叶子给晚的） */
+  created: Map<string, string>;
   checkStatus: number;
   checkBodies: string[][];
   popCalls: string[];
+  /** GET /api/v1/instances/upstream/tea/revisions/<hash> 的取版记录（裁决 25 的史集合来源） */
+  revCalls: string[];
 }
 
-const mock: MockState = { plan: new Map(), docs: new Map(), checkStatus: 200, checkBodies: [], popCalls: [] };
+const mock: MockState = {
+  plan: new Map(),
+  docs: new Map(),
+  created: new Map(),
+  checkStatus: 200,
+  checkBodies: [],
+  popCalls: [],
+  revCalls: [],
+};
 
 let server: http.Server;
 let baseUrl: string;
+
+/** 地址形实例的修订列表（null=缺省只给支头一版；裁决 25 用例给多版） */
+let addrRevisions: Array<{ seq: number; root_hash: string }> | null = null;
 
 beforeAll(async () => {
   const port = await freePort();
@@ -98,7 +113,7 @@ beforeAll(async () => {
           respond(res, 404, { error: 'not found', code: 'E_NOT_FOUND' });
           return;
         }
-        respond(res, 200, { root_hash: hash, document: doc });
+        respond(res, 200, { root_hash: hash, document: doc, created_at: mock.created.get(hash) ?? '2026-12-18T00:00:00.000Z' });
         return;
       }
       if (req.method === 'GET' && p === '/api/v1/instances/upstream/tea') {
@@ -110,14 +125,27 @@ beforeAll(async () => {
           branch: 'main',
           branch_head_hash: addrHead,
           branches: [{ name: 'main', head_hash: addrHead, is_default: true }],
-          revisions: addrHead === null ? [] : [{ seq: 1, root_hash: addrHead, parent_hash: null, message: 'v1', created_at: '2026-12-18T00:00:00.000Z', status: 'APPROVED' }],
+          revisions:
+            addrHead === null
+              ? []
+              : (addrRevisions ?? [
+                  { seq: 1, root_hash: addrHead, parent_hash: null, message: 'v1', created_at: '2026-12-18T00:00:00.000Z', status: 'APPROVED' },
+                ]),
           fork: null,
           issues_enabled: true,
         });
         return;
       }
-      if (req.method === 'GET' && p.startsWith('/api/v1/instances/upstream/tea/revisions/') && addrHead !== null) {
-        respond(res, 200, { root_hash: addrHead, document: mock.docs.get(addrHead)!, status: 'APPROVED' });
+      const revMatch = /^\/api\/v1\/instances\/upstream\/tea\/revisions\/(sha256:[0-9a-f]{64})$/.exec(decodeURIComponent(p));
+      if (req.method === 'GET' && revMatch !== null) {
+        const rh = revMatch[1]!;
+        mock.revCalls.push(rh);
+        const doc = mock.docs.get(rh);
+        if (doc === undefined) {
+          respond(res, 404, { error: 'not found', code: 'E_NOT_FOUND' });
+          return;
+        }
+        respond(res, 200, { root_hash: rh, document: doc, status: 'APPROVED' });
         return;
       }
       respond(res, 404, { error: 'not found' });
@@ -661,5 +689,175 @@ describe('practi outdated：带接线的候选新版（2026-12-19，此前整条
     expect((json(bad.stdout) as { error: { code: string } }).error.code).toBe('E_HUB_ERROR');
     mock.plan = new Map();
     mock.docs.clear();
+  });
+});
+
+describe('practi outdated：自己修订史排除（裁决 25，2026-12-31 线上误报修复）', () => {
+  it('地址形：v1 旧叶子（在自己史里）不报，真上游新版照报；史来自逐版取文档', async () => {
+    const home = await hubHome();
+    const P = `sha256:${'aa'.repeat(32)}`;
+    const docV1 = {
+      name: 'History tea',
+      description: 'v1',
+      children: [{ name: 'Pour', content: 'first take along the wall.', origin: [P], outputs: [{ name: 'cup of tea' }] }],
+    };
+    const v1root = parseDocument(docV1).rootHash;
+    const oldLeaf = parseDocument(docV1.children[0] as Record<string, unknown>).rootHash;
+    const docV2 = {
+      name: 'History tea',
+      description: 'v2',
+      children: [{ name: 'Pour', content: 'second take with a warm cup.', origin: [P], outputs: [{ name: 'cup of tea' }] }],
+    };
+    addrHead = parseDocument(docV2).rootHash;
+    const leaf = parseDocument(docV2.children[0] as Record<string, unknown>).rootHash;
+    const docGenuine = { name: 'Pour', content: 'upstream improves the pour.', outputs: [{ name: 'cup of tea' }] };
+    const genuine = parseDocument(docGenuine).rootHash;
+    mock.docs.set(addrHead, docV2);
+    mock.docs.set(v1root, docV1);
+    mock.docs.set(genuine, docGenuine);
+    addrRevisions = [
+      { seq: 2, root_hash: addrHead },
+      { seq: 1, root_hash: v1root },
+    ];
+    mock.plan = new Map([
+      [
+        leaf,
+        {
+          siblings: [
+            { hash: oldLeaf, name: 'Pour', upstream: true, source: SRC },
+            { hash: genuine, name: 'Pour', upstream: true, source: SRC },
+          ],
+        },
+      ],
+      [P, {}],
+    ]);
+    mock.revCalls = [];
+
+    const r = await pop(home, ['outdated', 'upstream/tea']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    const out = json(r.stdout) as { updates: Array<Record<string, unknown>> };
+    expect(out.updates).toHaveLength(1); // 史里的 oldLeaf 不报（旧行为会报它并建议回退）
+    expect(out.updates[0]).toMatchObject({ leaf_hash: leaf, latest_hash: genuine, interface_compatible: true });
+    expect(mock.revCalls).toContain(v1root); // 历史确实来自逐版取文档
+
+    addrHead = null;
+    addrRevisions = null;
+    mock.plan = new Map();
+    mock.docs.clear();
+  });
+
+  it('稿名形：meta 的来源+基准圈史（≤基准版）；基准之后的版本不入史', async () => {
+    const home = await hubHome();
+    const P = `sha256:${'aa'.repeat(32)}`;
+    const docV1 = {
+      name: 'Pulled tea',
+      description: 'v1',
+      children: [
+        { name: 'Boil water', content: 'Fill the kettle and switch it on.', outputs: [{ name: 'boiling water', spec: '100C' }] },
+        { name: 'Pour', content: 'Pour along the wall.', origin: [P], inputs: [{ name: 'boiling water' }], outputs: [{ name: 'cup of tea' }] },
+      ],
+    };
+    const v1root = parseDocument(docV1).rootHash;
+    const v1boil = parseDocument(docV1.children[0] as Record<string, unknown>).rootHash;
+    const v1pour = parseDocument(docV1.children[1] as Record<string, unknown>).rootHash;
+    const docV3 = {
+      name: 'Pulled tea',
+      description: 'v3',
+      children: [{ name: 'Boil water', content: 'Fill the kettle at the sink.', outputs: [{ name: 'boiling water', spec: '100C' }] }],
+    };
+    addrHead = parseDocument(docV3).rootHash; // 来源实例的支头（基准之后）
+    addrRevisions = [
+      { seq: 3, root_hash: addrHead },
+      { seq: 2, root_hash: `sha256:${'dd'.repeat(32)}` }, // 取不到的中间版：跳过不炸
+      { seq: 1, root_hash: v1root },
+    ];
+    mock.docs.set(addrHead, docV3);
+    mock.docs.set(v1root, docV1);
+    const docGenuine = { name: 'Boil water', content: 'Boil at the sink, upstream edition.', outputs: [{ name: 'boiling water', spec: '100C' }] };
+    const genuine = parseDocument(docGenuine).rootHash;
+    mock.docs.set(genuine, docGenuine);
+    mock.plan = new Map([
+      [
+        v1boil,
+        {
+          siblings: [
+            { hash: v1pour, name: 'Pour', upstream: true, source: SRC }, // 在史里（v1 树）→ 不报
+            { hash: genuine, name: 'Boil water', upstream: true, source: SRC }, // 史外真新版 → 报
+          ],
+        },
+      ],
+      [P, {}],
+    ]);
+    // 拉来的稿：文档=v1 全文，meta 记来源与基准（base.seq=1）
+    writeDoc(path.join(home, 'drafts'), 'tea-pull.json', docV1);
+    fs.writeFileSync(path.join(home, 'drafts', 'tea-pull.meta.json'), `${JSON.stringify({
+      version: 1,
+      name: 'tea-pull',
+      source: { kind: 'instance', owner: 'upstream', name: 'tea', branch: 'main', seq: null },
+      base: { seq: 1, root_hash: v1root },
+    }, null, 2)}\n`);
+    mock.revCalls = [];
+
+    const r = await pop(home, ['outdated', 'tea-pull']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    const out = json(r.stdout) as { updates: Array<Record<string, unknown>> };
+    expect(out.updates).toHaveLength(1);
+    expect(out.updates[0]).toMatchObject({ leaf_hash: v1boil, latest_hash: genuine });
+    expect(mock.revCalls).toContain(v1root); // 基准版入史
+    expect(mock.revCalls).not.toContain(addrHead); // 基准之后的版本不取
+
+    addrHead = null;
+    addrRevisions = null;
+    mock.plan = new Map();
+    mock.docs.clear();
+  });
+
+  it('25b 同主体且早于叶子首存的候选排除；同主体更新的、别的主体的照报', async () => {
+    const home = await hubHome();
+    const P = `sha256:${'aa'.repeat(32)}`;
+    const docV2 = {
+      name: 'Sibling tea',
+      description: 'v2',
+      children: [{ name: 'Pour', content: 'second take with a warm cup.', origin: [P], outputs: [{ name: 'cup of tea' }] }],
+    };
+    addrHead = parseDocument(docV2).rootHash;
+    const leaf = parseDocument(docV2.children[0] as Record<string, unknown>).rootHash;
+    // 三个候选：治理类（同主体、更早→排除）、同主体后来的新版（→报）、别人更早的版本（→报）
+    const docSameOld = { name: 'Pour', content: 'same owner earlier rewrite.', outputs: [{ name: 'cup of tea' }] };
+    const sameOld = parseDocument(docSameOld).rootHash;
+    const docSameNew = { name: 'Pour', content: 'same owner later rewrite.', outputs: [{ name: 'cup of tea' }] };
+    const sameNew = parseDocument(docSameNew).rootHash;
+    const docOther = { name: 'Pour', content: 'other owner earlier rewrite.', outputs: [{ name: 'cup of tea' }] };
+    const other = parseDocument(docOther).rootHash;
+    mock.docs.set(addrHead, docV2);
+    mock.docs.set(leaf, docV2.children[0]); // 叶子已公开：25b 要读它的首存时间
+    mock.docs.set(sameNew, docSameNew);
+    mock.docs.set(other, docOther);
+    // 叶子首存晚于同主体的旧候选、早于它的新候选
+    mock.created.set(leaf, '2026-12-22T06:54:46.829Z');
+    mock.plan = new Map([
+      [
+        leaf,
+        {
+          siblings: [
+            { hash: sameOld, name: 'Pour', upstream: true, created_at: '2026-12-22T06:09:49.257Z', source: SRC },
+            { hash: sameNew, name: 'Pour', upstream: true, created_at: '2026-12-22T07:30:00.000Z', source: SRC },
+            { hash: other, name: 'Pour', upstream: true, created_at: '2026-12-22T06:09:49.257Z', source: { ref: 'someone/tea', owner: 'someone', owner_kind: 'profile', name: 'tea' } },
+          ],
+        },
+      ],
+      [P, {}],
+    ]);
+
+    const r = await pop(home, ['outdated', 'upstream/tea']);
+    expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
+    const out = json(r.stdout) as { updates: Array<Record<string, unknown>> };
+    expect(out.updates.map((u) => u.latest_hash)).toEqual([sameNew, other]); // 同主体更早的 sameOld 不报
+
+    addrHead = null;
+    addrRevisions = null;
+    mock.plan = new Map();
+    mock.docs.clear();
+    mock.created.clear();
   });
 });
