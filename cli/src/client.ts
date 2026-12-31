@@ -958,6 +958,51 @@ export async function checkLineage(dataDir: string, remote: string, hashes: stri
   });
 }
 
+/** GET /api/v1/pop/<hash>/lineage 的多跳应答（2026-12-31 老板定案的多跳追溯）：行内字段
+ *  hub 给什么就是什么（CLI 不解释），按方向取对应的数组（back→ancestors、forward→
+ *  descendants、latest→tips）。depth＝行所在层（祖先链比 n 浅时停在最深层），只 back/
+ *  forward 有；truncated＝预算截断、结果不全。 */
+export interface LineageTraceResult {
+  hash: string;
+  ancestors?: unknown[];
+  descendants?: unknown[];
+  tips?: unknown[];
+  depth?: number;
+  truncated: boolean;
+}
+
+/**
+ * GET /api/v1/pop/<hash>/lineage?dir=<parents|children>&depth=<n|latest>（多跳谱系）：
+ * dir=parents 回溯第 n 级祖先、dir=children 精确第 n 层后代、depth=latest 全部末端后代。
+ * 非 2xx 照读路径统一出口抛 HubApiError（404＝不可达，与按哈希读同门）。行原样透传——
+ * 行的解释归调用方；步数大由 hub 的节点预算截断（truncated）。
+ */
+export async function fetchLineageTrace(
+  dataDir: string,
+  remote: string,
+  hash: string,
+  dir: 'parents' | 'children',
+  depth: number | 'latest',
+): Promise<LineageTraceResult> {
+  const res = await readFetch(
+    dataDir,
+    remote,
+    `/api/v1/pop/${encodeURIComponent(hash)}/lineage?dir=${dir}&depth=${depth}`,
+  );
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) throw readFailure(res, body, grantedScopes(dataDir));
+  const rows = (v: unknown): unknown[] | undefined => (Array.isArray(v) ? v : undefined);
+  const d = body.depth;
+  return {
+    hash: text(body.hash) ?? hash,
+    ...(dir === 'parents' ? { ancestors: rows(body.ancestors) } : {}),
+    ...(dir === 'children' && depth !== 'latest' ? { descendants: rows(body.descendants) } : {}),
+    ...(dir === 'children' && depth === 'latest' ? { tips: rows(body.tips) } : {}),
+    ...(typeof d === 'number' ? { depth: d } : {}),
+    truncated: body.truncated === true,
+  };
+}
+
 // ── 直读面（带地址直接操作 hub，2026-11-27）：不落 workspace 的实例视图与修订读取 ──
 
 /** 实例视图的直读形态（GET /api/v1/instances/{o}/{n}?branch=）：比 InstanceChainView
