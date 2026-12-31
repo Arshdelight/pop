@@ -15,6 +15,7 @@ import { CliError, hubErrorMessage, hubFailure, missingScopesOf, scopeHint } fro
 import { ALIAS_FAILURES, MIN_HUB_POP3_VERSION, publishPermissionHint } from './cli/hub-hints.js';
 import { hint } from './cli/output.js';
 import { EXIT } from './cli/exit.js';
+import { withRefreshLock } from './cli/refresh-lock.js';
 import type { Signing } from './signature.js';
 
 // hubErrorMessage 的定义挪到了 cli/errors.ts（hubFailure 与错误出口共用）；cmd/collection.ts
@@ -24,7 +25,7 @@ export { hubErrorMessage };
 /** refresh 被服务端拒绝（token 端点有应答但 HTTP 报错）——凭据已死，需重新 login（退出 2） */
 export class RefreshRejectedError extends CliError {
   constructor(message: string) {
-    super('E_NOT_LOGGED_IN', message, EXIT.NOT_LOGGED_IN);
+    super('E_NOT_LOGGED_IN', message, EXIT.NOT_LOGGED_IN, undefined, undefined, 'practi login');
   }
 }
 /** token 端点不可达（网络/超时）——凭据生死未知，报"连不上"而非"已过期"（退出 1） */
@@ -88,7 +89,8 @@ function toReply(r: { ok: boolean; status: number; bytes: Buffer }): ApiReply {
  * 登录态之上的远程请求层：保证请求带有效 Bearer access token。基址取自已解析的身份
  * （resolveIdentity：PRACTI_TOKEN > --as > 当前身份 > 唯一身份 > 旧的单文件）。
  * - access token 已过期（仅 oauth）→ 用 refresh token 换新对（rotation），回写该账号的
- *   身份文件（或旧的单文件）
+ *   身份文件（或旧的单文件）。续签前先拿配置家的文件锁（refresh.lock，见 cli/refresh-lock.ts），
+ *   拿到后重读身份文件——别的进程刚续过就直接用它的凭据，不再发请求
  * - 401 且 oauth（token 被服务端撤销/aud 不符）→ 刷新一次并重试；ak/static 不重试，
  *   按“凭据已失效”抛 NotLoggedInError（退出码 2）
  * 刷新失败（refresh 也被撤销/过期）→ 抛错提示 `practi login`。
@@ -122,59 +124,70 @@ function identityFresh(id: ResolvedIdentity): boolean {
   return isAccessTokenFresh({ access_token: id.accessToken, expires_at: oauthOf(id)?.expires_at ?? id.legacy?.expires_at });
 }
 
-/** 这个身份的 refresh_token（续签与竞态重读对比用） */
-function refreshTokenOf(id: ResolvedIdentity): string | null {
-  return oauthOf(id)?.refresh_token ?? id.legacy?.refresh_token ?? null;
-}
-
-/** 401 竞态收口的重读：同一份身份档案（按记录自己的键——userId / 归一账号名）里现在的
- *  refresh_token；读不到 → null */
-function reloadedRefreshToken(dataDir: string, id: ResolvedIdentity): string | null {
+/** 锁内双检的重读：同一份身份档案（按记录自己的键——userId / 归一账号名）现在盘上的记录；
+ *  读不到或不再是 oauth → null（legacy 走旧的单文件） */
+function reloadIdentity(dataDir: string, id: ResolvedIdentity): ResolvedIdentity | null {
   if (id.identity) {
-    const fresh = loadIdentity(dataDir, identityKeyOf(id.identity));
-    return fresh?.kind === 'oauth' ? fresh.refresh_token : null;
+    const rec = loadIdentity(dataDir, identityKeyOf(id.identity));
+    return rec !== null && rec.kind === 'oauth' ? { ...id, accessToken: rec.access_token ?? '', identity: rec } : null;
   }
   if (id.legacy) {
-    return loadLegacyCredentials(dataDir)?.refresh_token ?? null;
+    const rec = loadLegacyCredentials(dataDir);
+    return rec !== null ? { ...id, accessToken: rec.access_token ?? '', legacy: rec } : null;
   }
   return null;
 }
 
 async function refreshAndSave(dataDir: string, id: ResolvedIdentity): Promise<ResolvedIdentity> {
-  const oauth = oauthOf(id);
-  const clientId = oauth?.client_id ?? id.legacy?.client_id ?? '';
-  const refreshToken = oauth?.refresh_token ?? id.legacy?.refresh_token ?? '';
-  let next: { access_token: string; refresh_token: string; expires_in: number; scope: string };
-  try {
-    next = await refreshAccessToken(id.hub, clientId, refreshToken);
-  } catch (e) {
-    const msg = (e as Error).message;
-    if (/^token endpoint failed \(HTTP/.test(msg)) {
-      throw new RefreshRejectedError(`session expired or revoked — run \`practi login\` again (${msg})`);
+  // 跨进程文件锁：几个进程共用一个配置家时，refresh_token 也是同一个——不加锁的话各拿旧
+  // token 去换，hub 的轮换把后到的判成“重用”，整族令牌连坐吊销。锁内先重读身份文件：
+  // 别的进程刚续过就直接用它的凭据，不发第二个请求。
+  return withRefreshLock(dataDir, async () => {
+    const latest = reloadIdentity(dataDir, id);
+    const base = latest ?? id;
+    if (latest !== null && identityFresh(latest)) return latest;
+    const oauth = oauthOf(base);
+    const clientId = oauth?.client_id ?? base.legacy?.client_id ?? '';
+    const refreshToken = oauth?.refresh_token ?? base.legacy?.refresh_token ?? '';
+    let next: { access_token: string; refresh_token: string; expires_in: number; scope: string };
+    try {
+      next = await refreshAccessToken(id.hub, clientId, refreshToken);
+    } catch (e) {
+      const msg = (e as Error).message;
+      if (/^token endpoint failed \(HTTP/.test(msg)) {
+        if (msg.includes('reuse detected')) {
+          // hub 判“重用”＝这族令牌已被吊销——并发进程拿同一个旧 refresh_token 各换过一次，
+          // 或这份凭据被复制走了。赢家的凭据同样活不成，静默收口救不了：直说重新登录
+          throw new RefreshRejectedError(
+            'sign-in was revoked — its refresh token was used twice (concurrent refresh or a stolen copy); run `practi login` again',
+          );
+        }
+        throw new RefreshRejectedError(`session expired or revoked — run \`practi login\` again (${msg})`);
+      }
+      throw new HubUnreachableError(`cannot reach ${id.hub} — is the hub running? (${msg})`);
     }
-    throw new HubUnreachableError(`cannot reach ${id.hub} — is the hub running? (${msg})`);
-  }
-  if (oauth) {
-    const updated: Extract<Identity, { kind: 'oauth' }> = {
-      ...oauth,
+    if (oauth) {
+      const updated: Extract<Identity, { kind: 'oauth' }> = {
+        ...oauth,
+        access_token: next.access_token,
+        refresh_token: next.refresh_token,
+        expires_at: Date.now() + next.expires_in * 1000,
+        scope: next.scope || oauth.scope,
+      };
+      // 回写该账号的身份文件；当前身份为空时 saveIdentity 会顺手指过去
+      saveIdentity(dataDir, updated);
+      return { ...id, accessToken: next.access_token, identity: updated };
+    }
+    const updated: LegacyCredentials = {
+      ...base.legacy!,
       access_token: next.access_token,
       refresh_token: next.refresh_token,
       expires_at: Date.now() + next.expires_in * 1000,
-      scope: next.scope || oauth.scope,
+      scope: next.scope || base.legacy!.scope,
     };
-    // 回写该账号的身份文件；当前身份为空时 saveIdentity 会顺手指过去
-    saveIdentity(dataDir, updated);
-    return { ...id, accessToken: next.access_token, identity: updated };
-  }
-  const updated: LegacyCredentials = {
-    ...id.legacy!,
-    access_token: next.access_token,
-    refresh_token: next.refresh_token,
-    expires_at: Date.now() + next.expires_in * 1000,
-    scope: next.scope || id.legacy!.scope,
-  };
-  saveLegacyCredentials(dataDir, updated);
-  return { ...id, accessToken: next.access_token, legacy: updated };
+    saveLegacyCredentials(dataDir, updated);
+    return { ...id, accessToken: next.access_token, legacy: updated };
+  });
 }
 
 /** 拿到一个可用的身份（oauth 且过期时自动刷新；ak/static 原样返回，不续签） */
@@ -214,25 +227,10 @@ export async function authedRequest(
     if (id.kind === 'static') {
       throw new NotLoggedInError('PRACTI_TOKEN was rejected by the hub (401) — it may have expired');
     }
-    try {
-      const refreshed = await refreshAndSave(dataDir, id);
-      res = await call(refreshed.accessToken);
-    } catch (e) {
-      // 轮换竞态的优雅收口（无锁）：两个并发进程同时 401 时，输家拿旧 refresh_token 去换会被拒。
-      // 被拒 ≠ 凭据死了——重读同一个账号的身份文件（或旧文件），refresh_token 变了说明
-      // 赢家刚轮换成功，改用新凭据重试。
-      if (e instanceof RefreshRejectedError) {
-        const reloaded = reloadedRefreshToken(dataDir, id);
-        if (reloaded !== null && reloaded !== refreshTokenOf(id)) {
-          const again = await validAccessToken(dataDir);
-          res = await call(again.accessToken);
-        } else {
-          throw e;
-        }
-      } else {
-        throw e;
-      }
-    }
+    // 并发续签的互斥在 refreshAndSave 里（文件锁 + 锁内双检）：这里刷新失败就直接往上抛，
+    // 不做静默收口——hub 判重用时整族令牌已吊销，赢家的凭据也救不回来
+    const refreshed = await refreshAndSave(dataDir, id);
+    res = await call(refreshed.accessToken);
   }
   return toAuthed(res);
 }
