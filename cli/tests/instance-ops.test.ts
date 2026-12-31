@@ -742,7 +742,7 @@ describe('branch', () => {
   });
 });
 
-describe('issue：讨论区六条', () => {
+describe('issue：讨论区七条', () => {
   it('list：应答体原样输出；--state closed 进查询串', async () => {
     resetHub();
     seedTea();
