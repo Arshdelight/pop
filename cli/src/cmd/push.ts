@@ -282,13 +282,15 @@ export async function runPush(opts: PushOpts): Promise<number> {
             undefined,
             e.status,
             opts.to === undefined
-              ? `it may have been renamed — find it with practi ls me, or push as a new practice: practi push ${name} --to <your-account>/${name}`
+              ? `it may have been deleted, or it may have stopped being anonymous (its anonymous address then stops resolving) — find it with practi ls me, or push as a new practice: practi push ${name} --to <your-account>/${name}`
               : `check the address (anonymous/<name>/<seq>), or push under your account: practi push ${name}`,
           );
         }
         if (landing.addressed && opts.to === undefined) {
-          // 没给 --to、地址来自 meta.source——实例不在场按「可能改名」报错（规格 2.6 第 3 步）。
-          // 旧名字在 hub 上不解析（改名或改署名之后）：出路是先找现用名，再 --to 推过去——
+          // 没给 --to、地址来自 meta.source——实例不在场按「不在场」报错（规格 2.6 第 3 步）。
+          // 改名不再走这里（2026-12-31 实例旧名表：改名后 hub 把旧地址解析到同一个实例，push 照常
+          // 成功）；剩下的是实例已删、旧地址已被同署名空间另一个实例认领而那个实例也已不在、
+          // 或这个凭据读不到它（hub 对不存在与不可读同一个 404）：先找现地址再 --to 推过去——
           // 稿子记的基准是那一版的话接得上（resolveBase）；真删了才当新实践推
           throw new CliError(
             e.code,
@@ -296,7 +298,7 @@ export async function runPush(opts: PushOpts): Promise<number> {
             EXIT.FAILED,
             undefined,
             e.status,
-            `it may have been renamed or moved under another name — find its current name with practi ls me, then push to it: practi push ${name} --to ${landing.owner}/<new-name>; if it was deleted, push it as a new practice: practi push ${name} --to ${landing.owner}/${name}`,
+            `it may have been deleted, or it is not readable by this credential (the hub answers 404 for both) — if you are sure it exists, find its current address with practi ls me (or practi ls --shared for practices others shared with you), then push to it: practi push ${name} --to ${landing.owner}/<new-name>; if it was deleted, push it as a new practice: practi push ${name} --to ${landing.owner}/${name}`,
           );
         }
         if (opts.amend === true || opts.force === true) {
@@ -476,8 +478,9 @@ export async function runPush(opts: PushOpts): Promise<number> {
         return rev.root_hash;
       }
       if (meta.base !== null) {
-        // 同源按**落点地址**比（10.2 第 7 条的前提）：账号改名之后 hub 把旧地址解析到同一个实例
-        // （视图的现用名不同），这条路必须走得通，meta.base 才用得上、「moved on the hub」的提示才有机会出
+        // 同源按**落点地址**比（10.2 第 7 条的前提）：账号改名（2026-12-31 起实例改名同）之后
+        // hub 把旧地址解析到同一个实例（视图的现用名不同），这条路必须走得通，meta.base 才用得上、
+        // 「moved on the hub」的提示才有机会出
         const sameAddress =
           meta.source !== null &&
           meta.source.kind === 'instance' &&

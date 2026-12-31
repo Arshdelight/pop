@@ -1563,7 +1563,7 @@ describe('push：3a 顺手修', () => {
     expect(err.code).toBe('E_INSTANCE_NOT_FOUND');
     expect(err.status).toBe(404);
     expect(err.hint).toBe(
-      'it may have been renamed or moved under another name — find its current name with practi ls me, then push to it: practi push tea --to tester/<new-name>; if it was deleted, push it as a new practice: practi push tea --to tester/tea',
+      'it may have been deleted, or it is not readable by this credential (the hub answers 404 for both) — if you are sure it exists, find its current address with practi ls me (or practi ls --shared for practices others shared with you), then push to it: practi push tea --to tester/<new-name>; if it was deleted, push it as a new practice: practi push tea --to tester/tea',
     );
     expect(requestLog).toEqual([]);
 

@@ -121,7 +121,7 @@ const MEMBERSHIP_HINTS: Record<string, string> = {
   E_COLLABORATOR_NOT_FOUND:
     'that account is not a collaborator on this instance — `practi collaborator list <owner>/<name>` lists who is',
   E_CONFIRM_MISMATCH:
-    'the confirm address did not match the instance\'s current address — run the command again with the practice\'s current <owner>/<name> (an account may have been renamed since the local copy was made)',
+    'the confirm address did not match the instance\'s current address — run the command again with the practice\'s current <owner>/<name> (an account or the practice may have been renamed since the local copy was made)',
   E_INSTANCE_ALREADY_IN_ORG:
     'the instance already belongs to an organization — only a personal practice can be transferred',
   E_ORG_GOVERNANCE_COOKIE_ONLY:
