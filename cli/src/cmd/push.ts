@@ -653,13 +653,14 @@ export async function runPush(opts: PushOpts): Promise<number> {
       });
       // 权限预检在 planRewrite 里——过了才传附件（不够权限时不白传字节）
       const uploaded = await uploadPending();
-      const rewritten = await sendRewrite(dataDir, target, plan, [{ root_hash: root, document: staged.document }]);
-      // hub 写应答里的新头是权威（本地算的根只用于发送前的比对与计划；应答没带才回落本地）
-      const hubRoot = typeof rewritten.head === 'string' && rewritten.head !== '' ? rewritten.head : root;
+      // 新头就是计划里目标支的头（＝声明出去的根）：hub 对重写带的文档做“声明根＝验算根”校验，
+      // 不一致直接 400。应答里的 head 不能当目标支的头——它是全部提交按链序排放后的最后一条，
+      // 别的支的历史排在后面时就是别的支的头（2026-12-31 真 CLI e2e 抓到，1.3.4 引入的回归）
+      await sendRewrite(dataDir, target, plan, [{ root_hash: root, document: staged.document }]);
       // 成功后重取目标支视图：seq 取新头那条的实际编号（hub 重排过）
       const after = await fetchDirectInstance(dataDir, remote, owner, instName, landing.seq, branch);
-      const newSeq = after.revisions.find((r) => r.root_hash === hubRoot)?.seq ?? headRev.seq;
-      return await finish({ root: hubRoot, action: 'amend', seq: newSeq, message: newMessage, uploaded });
+      const newSeq = after.revisions.find((r) => r.root_hash === plan.head)?.seq ?? headRev.seq;
+      return await finish({ root, action: 'amend', seq: newSeq, message: newMessage, uploaded });
     }
 
     /* ── --force：这一份文档替换整条目标支链；别的支够得着的版本一律留下（10.2）。
@@ -674,12 +675,11 @@ export async function runPush(opts: PushOpts): Promise<number> {
       const uploaded = await uploadPending();
       const resBody = await sendRewrite(dataDir, target, plan, [{ root_hash: staged.root, document: staged.document }]);
       const dropped = typeof resBody.dropped === 'number' ? { dropped: resBody.dropped } : {};
-      // hub 写应答里的新头是权威（应答没带才回落本地算的）
-      const hubRoot = typeof resBody.head === 'string' && resBody.head !== '' ? resBody.head : staged.root;
+      // 同 --amend：新头是声明出去的 staged.root，不用应答里的 head（可能是别的支的头）
       // 成功后重取目标支视图取实际编号：hub 按链序重排实例内的 seq，别的支的版本排在前面时新头不是 1
       const after = await fetchDirectInstance(dataDir, remote, owner, instName, landing.seq, branch);
-      const newSeq = after.revisions.find((r) => r.root_hash === hubRoot)?.seq ?? 1;
-      return await finish({ root: hubRoot, action: 'force', seq: newSeq, message, uploaded, extra: dropped });
+      const newSeq = after.revisions.find((r) => r.root_hash === plan.head)?.seq ?? 1;
+      return await finish({ root: staged.root, action: 'force', seq: newSeq, message, uploaded, extra: dropped });
     }
 
     /* ── 追加／新建首版（第 4 步起） ── */

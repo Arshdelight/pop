@@ -540,9 +540,10 @@ beforeAll(async () => {
           // 缺席的目标支（这条路径上的默认）落新链头——practi 的改写计划恒带目标支指针，
           // 这里只是 mock 的兜底（placements 的末位只在单链改写时恰好是新头）
           if (!(target in pointers)) pointers[target] = ordered[ordered.length - 1]!.root_hash;
-          // 照真 hub 的 forceRewriteBranch：应答的 head＝目标支改写后的头（分支指针），不是
-          // placement 序的末位——别的支的历史接在 commits 后面时，末位不是目标支的头
-          const head = typeof pointers[target] === 'string' ? (pointers[target] as string) : ordered[ordered.length - 1]!.root_hash;
+          // 照真 hub 的 forceRewriteBranch：应答的 head＝全部提交按链序排放后的最后一条（ordered 末位），
+          // 不是目标支的头——别的支的历史接在 commits 后面时，末位是别的支的头（2026-12-31 真 CLI e2e
+          // 抓到 practi 1.3.4 把它当目标支的头；此前 mock 把它写成目标支指针，和真 hub 不一致）
+          const head = ordered[ordered.length - 1]!.root_hash;
           for (const d of (body.documents as { root_hash: string; document: unknown }[] | undefined) ?? []) {
             docs.set(d.root_hash, d.document);
           }
@@ -1378,6 +1379,9 @@ describe('push：历史改写统一（3a）——别的支够得着的版本一�
     expect(state.get('main')!.map((r) => r.root_hash)).toEqual([r3]);
     expect(state.get('dev')!.map((r) => r.root_hash)).toEqual([r2, r1]); // dev 原样
     expect(json(out.stdout)).toMatchObject({ action: 'force', root_hash: r3, dropped: 0 });
+    // hub 应答的 head 是 ordered 末位＝dev 的头 r2（见 mock）：stdout 与草稿 base 都不能跟它走；seq 照 hub 的编号
+    expect(readMeta(home, 'tea').base.root_hash).toBe(r3);
+    expect(readMeta(home, 'tea').base.seq).toBe(json(out.stdout).seq);
   });
 
   it('空支上 --force 没有意义：走普通首版（不是 force 端点），照常出 commit', async () => {
