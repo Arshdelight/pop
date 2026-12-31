@@ -73,7 +73,8 @@ function collectLeaves(rootHash: string, nodes: Map<string, PNode>): Array<{ has
  * ref＝实例地址（<owner>/<name>[@branch]，取支头）、工作稿名（预检算根哈希）或完整哈希。
  *
  * 取文档的叶子哈希全集＋各叶子 origin 里的父哈希（去重，每批最多 50）调
- * POST /api/v1/pop/lineage/check；每个叶子从三路收集 upstream=true 行写进 updates——
+ * POST /api/v1/pop/lineage/check；每个叶子从三路收集 upstream=true 行，按方向拆两个数组输出
+ * （children→successors、siblings→siblingHints，2026-12-31 用户定）——
  * ① 自己 children（direction=children，原样引用的叶子有了新版）② 自己 siblings
  * （direction=siblings，改写叶子的上游对同一个父亲又发了新版）③ 各声明父的 children
  * 去掉叶子自身后的行（direction=siblings）：叶子还没公开（只在本地工作稿、或推到
@@ -95,7 +96,8 @@ function collectLeaves(rootHash: string, nodes: Map<string, PNode>): Array<{ has
  *     比你早的另一版是平行改写的历史（按方法论，改写前本应先对齐 outdated；想看分支走
  *     谱系 siblings）。叶子首存是全局时间：「抄了旧版、作者后来发新版」里叶子时间＝原版
  *     首存（更早），新版照报。出处不再参与判定。叶子首存时间懒取（有候选行才按哈希读
- *     一次信封）。与 hub 提示条同一条规则。
+ *     一次信封）。与 hub 提示条同一条规则。时间闸只管兄弟类；children 方向豁免（D）——
+ *     声明边直接指向叶子的候选是真后继，origin 可先于叶子首存存在（先推后继、后推叶子）。
  * （实证：happy/json-ld实体分裂修复 的 改实体输出口径——修复 v1 原版 f091a6c8、v2 改成
  *   0f5d155f，另一实践 json-ld治理 更早改出 fe0371；旧逻辑把 fe0371 当更新推荐，换入等于
  *   内容回退。）
@@ -105,8 +107,8 @@ function collectLeaves(rootHash: string, nodes: Map<string, PNode>): Array<{ has
  * 新版含没被 --choose 覆盖的选择节点时无法自动判定 ⇒ 键不出现、该行附 choices_needed。
  * 比较两侧传同一组 --choose（前缀在各新版文档里展开；不属于某棵子树的选择对它跳过）。
  *
- * stdout 恰一个 JSON：{ practice, action: "outdated", checked, updates, has_more }；
- * 无更新 updates=[]、退出 0；hub 没有检测接口 → E_HUB_UNSUPPORTED（hint 写最低版本）。
+ * stdout 恰一个 JSON：{ practice, action: "outdated", checked, successors, siblingHints,
+ * has_more }；无更新两数组皆 []、退出 0；hub 没有检测接口 → E_HUB_UNSUPPORTED（hint 写最低版本）。
  */
 export async function runOutdated(opts: OutdatedOpts): Promise<number> {
   const dataDir = opts.dataDir ?? defaultDataDir();
@@ -159,14 +161,18 @@ export async function runOutdated(opts: OutdatedOpts): Promise<number> {
   }
 
   // 结果按哈希建索引再查（叶子与父共用一张表，不在循环里反复线性找）；has_more 把
-  // 全部结果（含父的）都算进去，口径与 updates 三路无关
+  // 全部结果（含父的）都算进去，口径与 successors／siblingHints 三路无关
   const resultByHash = new Map<string, LineageCheckResult>();
   let hasMore = false;
   for (const r of results) {
     resultByHash.set(r.hash, r);
     hasMore = hasMore || r.childrenHasMore || r.siblingsHasMore;
   }
-  const updates: Record<string, unknown>[] = [];
+  // 输出按方向拆两数组（2026-12-31 用户定）：children＝声明边指向叶子的真后继（照报，建议
+  // 换入）；siblings＝兄弟类提示（建议先对齐谱系再动）。去重 seenLatest 单一集合、跨两数组
+  // ——children 路先处理、先到先得
+  const successors: Record<string, unknown>[] = [];
+  const siblingHints: Record<string, unknown>[] = [];
   const docCache = new Map<string, ParsedDocument>();
   for (const leaf of leaves) {
     // 自己来路里的哈希不算上游更新（2026-12-18 实施期裁决 §23）：来路累积后，叶子自己早先
@@ -197,8 +203,8 @@ export async function runOutdated(opts: OutdatedOpts): Promise<number> {
       }
     }
     const seenLatest = new Set<string>();
-    // 早于叶子自身首存的候选＝历史不是更新（裁决 25b 时间闸，不限作者）。叶子首存时间
-    // 懒取：有候选行才取、每叶子一次；读不到（null＝未公开的改写叶子）就跳过这条排除
+    // 时间闸只管兄弟类候选；children＝声明边指向叶子的真后继，不吃时间闸（裁决 25b 圆桌定案 D）。
+    // 叶子首存时间懒取：有候选行才取、每叶子一次；读不到（null＝未公开的改写叶子）就跳过这条排除
     let leafFirstStored: Date | null | undefined;
     if (rows.length > 0) {
       leafFirstStored = await fetchPopCreatedAt(dataDir, remote, leaf.hash);
@@ -207,13 +213,14 @@ export async function runOutdated(opts: OutdatedOpts): Promise<number> {
       if (ownLineage.has(row.hash)) continue; // 自己的来路（含自己早先的版本）不是上游更新
       if (target.ownHistory.has(row.hash)) continue; // 自己实践修订史里的行也不是上游更新（裁决 25a）
       if (
+        direction === 'siblings' &&
         leafFirstStored !== null &&
         leafFirstStored !== undefined &&
         row.created_at !== undefined &&
         !Number.isNaN(Date.parse(row.created_at)) &&
         new Date(row.created_at) < leafFirstStored
       ) {
-        continue; // 比叶子首存还早的另一版：历史，不是「上游更新」（裁决 25b）
+        continue; // 比叶子首存还早的另一版：历史，不是「上游更新」（裁决 25b，仅兄弟类）
       }
       if (row.upstream !== true) continue; // 只报正源更新；衍生行留给谱系探索
       // 同一步骤、只差接线或来路声明的不算更新（2026-12-19）：行与叶子的 content_hash 相同
@@ -230,20 +237,20 @@ export async function runOutdated(opts: OutdatedOpts): Promise<number> {
         ...(row.source !== null ? { source: row.source } : {}),
         ...(await interfaceVerdict(dataDir, remote, target, leaf.hash, row.hash, opts.choose, docCache)),
       };
-      updates.push(entry);
+      (direction === 'children' ? successors : siblingHints).push(entry);
     }
   }
 
-  if (updates.length === 0) {
+  if (successors.length === 0 && siblingHints.length === 0) {
     hint(`no upstream updates (checked ${inputs.length} hash(es))`);
   } else {
-    const leafCount = new Set(updates.map((u) => u.leaf_hash)).size;
+    const leafCount = new Set([...successors, ...siblingHints].map((u) => u.leaf_hash)).size;
     hint(
-      `${leafCount} leaf(s) have upstream updates (checked ${inputs.length} hash(es)) — ` +
+      `${successors.length} successor(s), ${siblingHints.length} sibling hint(s) across ${leafCount} leaf(s) (checked ${inputs.length} hash(es)) — ` +
         'fetch each latest_hash (GET /api/v1/pop/<latest_hash>), paste it over the leaf in the draft, then push',
     );
   }
-  printJson({ practice: target.label, action: 'outdated', checked: inputs.length, updates, has_more: hasMore });
+  printJson({ practice: target.label, action: 'outdated', checked: inputs.length, successors, siblingHints, has_more: hasMore });
   return 0;
 }
 

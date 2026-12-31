@@ -13,7 +13,8 @@ import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl, write
  * 按 latest_hash 去重、interface_compatible 三态、E_HUB_UNSUPPORTED（旧 hub 404）、
  * 无更新、哈希形/地址形/稿名形（1.0：稿名走 lint 同款预检算根哈希；进文件夹的用法已退役）、
  * --choose 的前缀展开与坏选择、content_hash 排除（2026-12-19：行与叶子的步骤本体哈希相同＝
- * 只差接线或来路，不报）。
+ * 只差接线或来路，不报）、输出拆 successors／siblingHints 两数组（2026-12-31；children 方向
+ * 豁免 25b 时间闸＝圆桌定案 D，缺 created_at 的宁多报）。
  */
 
 const ME = { username: 'tester' };
@@ -205,7 +206,7 @@ async function seedDraft(home: string): Promise<{ leaves: { hash: string; name: 
 
 const SRC = { owner: 'upstream', name: 'tea', ref: 'upstream/tea', owner_kind: 'profile' };
 
-describe('practi outdated：检测输入与 updates 产出', () => {
+describe('practi outdated：检测输入与两数组产出', () => {
   it('叶子+父哈希发出（checked）、direction 按数组映射、只取 upstream=true、三态按推导集现算', async () => {
     const home = await hubHome();
     const { leaves, parents } = await seedDraft(home);
@@ -235,14 +236,16 @@ describe('practi outdated：检测输入与 updates 产出', () => {
       action: string;
       checked: number;
       has_more: boolean;
-      updates: Array<Record<string, unknown>>;
+      successors: Array<Record<string, unknown>>;
+      siblingHints: Array<Record<string, unknown>>;
     };
     expect(out.practice).toBe('tea-local');
     expect(out.action).toBe('outdated');
     expect(out.checked).toBe(3);
     expect(out.has_more).toBe(true);
-    expect(out.updates).toHaveLength(2); // upstream=false 的行（自身 children 与父 P 的 children 两路）都不产 updates
-    expect(out.updates[0]).toMatchObject({
+    expect(out.successors).toHaveLength(1); // upstream=false 的行（自身 children 与父 P 的 children 两路）都不产出行
+    expect(out.siblingHints).toHaveLength(1);
+    expect(out.successors[0]).toMatchObject({
       leaf_hash: L1!.hash,
       leaf_name: 'Boil water',
       direction: 'children',
@@ -251,7 +254,7 @@ describe('practi outdated：检测输入与 updates 产出', () => {
       source: SRC,
       interface_compatible: true,
     });
-    expect(out.updates[1]).toMatchObject({
+    expect(out.siblingHints[0]).toMatchObject({
       leaf_hash: L2!.hash,
       leaf_name: 'Pour',
       direction: 'siblings',
@@ -259,20 +262,21 @@ describe('practi outdated：检测输入与 updates 产出', () => {
       latest_name: 'Pour',
       interface_compatible: false,
     });
-    expect(Object.keys(out.updates[1]!)).toContain('source');
-    expect(r.stderr).toContain('2 leaf(s) have upstream updates');
+    expect(Object.keys(out.siblingHints[0]!)).toContain('source');
+    expect(r.stderr).toContain('1 successor(s), 1 sibling hint(s) across 2 leaf(s)');
     mock.plan = new Map();
     mock.docs.clear();
   });
 
-  it('无更新：updates=[]、退出 0，stderr 一行摘要', async () => {
+  it('无更新：两数组皆 []、退出 0，stderr 一行摘要', async () => {
     const home = await hubHome();
     await seedDraft(home);
     mock.plan = new Map();
     const r = await pop(home, ['outdated', 'tea-local']);
     expect(r.code).toBe(0);
-    const out = json(r.stdout) as { updates: unknown[]; has_more: boolean };
-    expect(out.updates).toEqual([]);
+    const out = json(r.stdout) as { successors: unknown[]; siblingHints: unknown[]; has_more: boolean };
+    expect(out.successors).toEqual([]);
+    expect(out.siblingHints).toEqual([]);
     expect(out.has_more).toBe(false);
     expect(r.stderr).toContain('no upstream updates');
   });
@@ -326,9 +330,10 @@ describe('practi outdated：检测输入与 updates 产出', () => {
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     expect(mock.popCalls).toEqual([root]);
     expect(mock.checkBodies).toEqual([[leaf]]); // 输入=叶子（不是根）
-    const out = json(r.stdout) as { practice: string; updates: unknown[] };
+    const out = json(r.stdout) as { practice: string; successors: unknown[]; siblingHints: unknown[] };
     expect(out.practice).toBe(root);
-    expect(out.updates).toEqual([]);
+    expect(out.successors).toEqual([]);
+    expect(out.siblingHints).toEqual([]);
 
     const bad = await pop(home, ['outdated', root.slice(0, 19)]);
     expect(bad.code).toBe(64);
@@ -359,8 +364,8 @@ describe('practi outdated：检测输入与 updates 产出', () => {
   });
 });
 
-describe('practi outdated：未公开改写叶子由父路补 updates 与 latest_hash 去重', () => {
-  it('未公开的改写叶子：N 回空形状，父 P 的 children 里 upstream=true 行补进 updates（direction=siblings）', async () => {
+describe('practi outdated：未公开改写叶子由父路补 siblingHints 与 latest_hash 去重', () => {
+  it('未公开的改写叶子：N 回空形状，父 P 的 children 里 upstream=true 行补进 siblingHints（direction=siblings）', async () => {
     const home = await hubHome();
     const { leaves, parents } = await seedDraft(home);
     const L2 = leaves[1]!;
@@ -379,11 +384,12 @@ describe('practi outdated：未公开改写叶子由父路补 updates 与 latest
     const r = await pop(home, ['outdated', 'tea-local']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     expect(mock.checkBodies).toEqual([[leaves[0]!.hash, L2.hash, P]]);
-    const out = json(r.stdout) as { checked: number; has_more: boolean; updates: Array<Record<string, unknown>> };
+    const out = json(r.stdout) as { checked: number; has_more: boolean; successors: unknown[]; siblingHints: Array<Record<string, unknown>> };
     expect(out.checked).toBe(3);
     expect(out.has_more).toBe(true); // 父结果的 has_more 照算（口径不变）
-    expect(out.updates).toHaveLength(1); // 父路 upstream=false 的 N4 不进 updates
-    expect(out.updates[0]).toMatchObject({
+    expect(out.successors).toHaveLength(0);
+    expect(out.siblingHints).toHaveLength(1); // 父路 upstream=false 的 N4 不进 siblingHints
+    expect(out.siblingHints[0]).toMatchObject({
       leaf_hash: L2.hash,
       leaf_name: 'Pour',
       direction: 'siblings',
@@ -415,15 +421,16 @@ describe('practi outdated：未公开改写叶子由父路补 updates 与 latest
 
     const r = await pop(home, ['outdated', 'tea-local']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    const out = json(r.stdout) as { updates: Array<Record<string, unknown>> };
-    expect(out.updates).toHaveLength(2); // NX 三路重合只报一次；自 siblings 路 upstream=false 的行不进 updates
-    expect(out.updates[0]).toMatchObject({ leaf_hash: L2.hash, direction: 'children', latest_hash: NX, interface_compatible: true }); // NX 也在父的 children 里，direction 仍以自己的数组为准（①优先于③）
-    expect(out.updates[1]).toMatchObject({ leaf_hash: L2.hash, direction: 'siblings', latest_hash: NY, interface_compatible: false });
+    const out = json(r.stdout) as { successors: Array<Record<string, unknown>>; siblingHints: Array<Record<string, unknown>> };
+    expect(out.successors).toHaveLength(1); // NX 三路重合只报一次；自 siblings 路 upstream=false 的行不进 siblingHints
+    expect(out.siblingHints).toHaveLength(1);
+    expect(out.successors[0]).toMatchObject({ leaf_hash: L2.hash, direction: 'children', latest_hash: NX, interface_compatible: true }); // NX 也在父的 children 里，direction 仍以自己的数组为准（①优先于③）
+    expect(out.siblingHints[0]).toMatchObject({ leaf_hash: L2.hash, direction: 'siblings', latest_hash: NY, interface_compatible: false });
     mock.plan = new Map();
     mock.docs.clear();
   });
 
-  it('父 P 的 children 里出现 N 自身：不进 N 自己的 updates', async () => {
+  it('父 P 的 children 里出现 N 自身：不进 N 自己的输出', async () => {
     const home = await hubHome();
     const { leaves, parents } = await seedDraft(home);
     const L2 = leaves[1]!;
@@ -439,9 +446,10 @@ describe('practi outdated：未公开改写叶子由父路补 updates 与 latest
 
     const r = await pop(home, ['outdated', 'tea-local']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    const out = json(r.stdout) as { updates: Array<Record<string, unknown>> };
-    expect(out.updates).toHaveLength(1);
-    expect(out.updates[0]).toMatchObject({ leaf_hash: L2.hash, direction: 'siblings', latest_hash: N3 });
+    const out = json(r.stdout) as { successors: unknown[]; siblingHints: Array<Record<string, unknown>> };
+    expect(out.successors).toHaveLength(0);
+    expect(out.siblingHints).toHaveLength(1);
+    expect(out.siblingHints[0]).toMatchObject({ leaf_hash: L2.hash, direction: 'siblings', latest_hash: N3 });
     mock.plan = new Map();
     mock.docs.clear();
   });
@@ -484,10 +492,11 @@ describe('practi outdated：interface_compatible 三态与 --choose', () => {
     // 不带 --choose：无法自动判定
     const r0 = await pop(home, ['outdated', 'plain']);
     expect(r0.code, r0.stderr).toBe(0);
-    const out0 = json(r0.stdout) as { updates: Array<Record<string, unknown>> };
-    expect(out0.updates).toHaveLength(1);
-    expect(out0.updates[0]!.interface_compatible).toBeUndefined();
-    const needed = out0.updates[0]!.choices_needed as Array<{ nodeHash: string; branches: { branchHash: string }[] }>;
+    const out0 = json(r0.stdout) as { successors: Array<Record<string, unknown>>; siblingHints: unknown[] };
+    expect(out0.successors).toHaveLength(1);
+    expect(out0.siblingHints).toHaveLength(0);
+    expect(out0.successors[0]!.interface_compatible).toBeUndefined();
+    const needed = out0.successors[0]!.choices_needed as Array<{ nodeHash: string; branches: { branchHash: string }[] }>;
     expect(needed).toHaveLength(1);
     expect(needed[0]!.nodeHash).toBe(choiceHash);
     expect(needed[0]!.branches.map((b) => b.branchHash).sort()).toEqual([b1, b2].sort());
@@ -495,15 +504,15 @@ describe('practi outdated：interface_compatible 三态与 --choose', () => {
     // --choose（≥4 位前缀）选 B1：声明逐字同 → true
     const r1 = await pop(home, ['outdated', 'plain', '--choose', `${choiceHash.slice(7, 15)}:${b1.slice(7, 15)}`]);
     expect(r1.code, r1.stderr).toBe(0);
-    const out1 = json(r1.stdout) as { updates: Array<Record<string, unknown>> };
-    expect(out1.updates[0]!.interface_compatible).toBe(true);
-    expect(out1.updates[0]!.choices_needed).toBeUndefined();
+    const out1 = json(r1.stdout) as { successors: Array<Record<string, unknown>> };
+    expect(out1.successors[0]!.interface_compatible).toBe(true);
+    expect(out1.successors[0]!.choices_needed).toBeUndefined();
 
     // 选 B2：声明不同 → false
     const r2 = await pop(home, ['outdated', 'plain', '--choose', `${choiceHash.slice(7, 15)}:${b2.slice(7, 15)}`]);
     expect(r2.code, r2.stderr).toBe(0);
-    const out2 = json(r2.stdout) as { updates: Array<Record<string, unknown>> };
-    expect(out2.updates[0]!.interface_compatible).toBe(false);
+    const out2 = json(r2.stdout) as { successors: Array<Record<string, unknown>> };
+    expect(out2.successors[0]!.interface_compatible).toBe(false);
 
     // 坏选择：分支解析得出但不是该 choice 的直接子节点（这里=choice 自己）→ E_NO_SUCH_BRANCH
     const bad = await pop(home, ['outdated', 'plain', '--choose', `${choiceHash.slice(7, 15)}:${choiceHash.slice(7, 15)}`]);
@@ -530,8 +539,8 @@ describe('practi outdated：interface_compatible 三态与 --choose', () => {
     const other = `sha256:${'cd'.repeat(32)}`;
     const r = await pop(home, ['outdated', 'plain', '--choose', `${other.slice(7, 15)}:${other.slice(7, 25)}`]);
     expect(r.code, r.stderr).toBe(0);
-    const out = json(r.stdout) as { updates: Array<Record<string, unknown>> };
-    expect(out.updates[0]!.interface_compatible).toBe(true);
+    const out = json(r.stdout) as { successors: Array<Record<string, unknown>> };
+    expect(out.successors[0]!.interface_compatible).toBe(true);
 
     mock.plan = new Map();
     mock.docs.clear();
@@ -566,7 +575,7 @@ describe('practi outdated：来路闭包排除（自己的来路不是上游更�
     return { L1: rootNode.children[0]!.hash, L2: rootNode.children[1]!.hash, P, Q, R };
   }
 
-  it('闭包里的哈希在 children／siblings／父的 children 里以 upstream=true 出现也不进 updates；闭包外的上游新版照报', async () => {
+  it('闭包里的哈希在 children／siblings／父的 children 里以 upstream=true 出现也不进输出；闭包外的上游新版照报', async () => {
     const home = await hubHome();
     const { L1, L2, P, Q, R } = await seedClosure(home);
     const docNX = { name: 'Boil water', content: 'Fill the kettle at the sink and switch it on.', outputs: [{ name: 'boiling water', spec: '100C' }] };
@@ -591,23 +600,24 @@ describe('practi outdated：来路闭包排除（自己的来路不是上游更�
     // 输入=叶子全集（Steep、Warm cup 也是叶子）+各叶子声明的父，去重保序——L2 的 origin
     // 在叶子 Q、R 入队之前处理，两个父按规范形排序插在中间
     expect(mock.checkBodies).toEqual([[L1, L2, ...canonicalOrigin([P, Q]), R]]);
-    const out = json(r.stdout) as { checked: number; updates: Array<Record<string, unknown>> };
+    const out = json(r.stdout) as { checked: number; successors: Array<Record<string, unknown>>; siblingHints: Array<Record<string, unknown>> };
     expect(out.checked).toBe(5);
-    expect(out.updates).toHaveLength(3); // 闭包成员 P、R 都不进 updates
-    expect(out.updates[0]).toMatchObject({ leaf_hash: L1, direction: 'children', latest_hash: NX, interface_compatible: true });
+    expect(out.successors).toHaveLength(2); // 闭包成员 P、R 都不进输出
+    expect(out.siblingHints).toHaveLength(1);
+    expect(out.successors[0]).toMatchObject({ leaf_hash: L1, direction: 'children', latest_hash: NX, interface_compatible: true });
     // L2 的三路：P 在 ①children ②siblings 里、R 在 ③Q 的 children 里，都以 upstream=true 出现——全是
     // L2 的来路（闭包 {P, Q, R}），跳过；闭包外的 NY（Q 的上游新版）照报。NY（Steep）与 Pour 推导集
     // 不同 → false——排除只看闭包，兼容判定照常
-    expect(out.updates[1]).toMatchObject({ leaf_hash: L2, direction: 'siblings', latest_hash: NY, interface_compatible: false });
+    expect(out.siblingHints[0]).toMatchObject({ leaf_hash: L2, direction: 'siblings', latest_hash: NY, interface_compatible: false });
     // Steep 自己作为叶子：R 也在它的闭包里（它声明 origin=[R]），同样从它的 children 里跳过
-    expect(out.updates[2]).toMatchObject({ leaf_hash: Q, direction: 'children', latest_hash: NY, interface_compatible: true });
+    expect(out.successors[1]).toMatchObject({ leaf_hash: Q, direction: 'children', latest_hash: NY, interface_compatible: true });
     mock.plan = new Map();
     mock.docs.clear();
   });
 });
 
 describe('practi outdated：content_hash 排除（2026-12-19，同一步骤只差接线或来路的不算更新）', () => {
-  it('行带与叶子相同的 content_hash → 不进 updates 且不占去重位；没有或不同 → 照旧进', async () => {
+  it('行带与叶子相同的 content_hash → 不进输出且不占去重位；没有或不同 → 照旧进', async () => {
     const home = await hubHome();
     const { leaves, parents } = await seedDraft(home);
     const [L1, L2] = leaves;
@@ -629,7 +639,7 @@ describe('practi outdated：content_hash 排除（2026-12-19，同一步骤只�
     mock.docs.set(NY, docNY);
     mock.plan = new Map([
       // 同一个 NX 两行：先带与叶子相同的 content_hash（排除，且不占去重位——否则第二行会被去重掉），
-      // 后一行不带 content_hash（照旧进 updates）
+      // 后一行不带 content_hash（照旧进输出）
       [L1!.hash, { children: [
         { hash: NX, name: 'Boil water', upstream: true, content_hash: l1Key, source: SRC },
         { hash: NX, name: 'Boil water', upstream: true, source: SRC },
@@ -642,11 +652,12 @@ describe('practi outdated：content_hash 排除（2026-12-19，同一步骤只�
 
     const r = await pop(home, ['outdated', 'tea-local']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    const out = json(r.stdout) as { checked: number; updates: Array<Record<string, unknown>> };
+    const out = json(r.stdout) as { checked: number; successors: Array<Record<string, unknown>>; siblingHints: Array<Record<string, unknown>> };
     expect(out.checked).toBe(3);
-    expect(out.updates).toHaveLength(2); // 排除的行不报、也不占位
-    expect(out.updates[0]).toMatchObject({ leaf_hash: L1!.hash, direction: 'children', latest_hash: NX });
-    expect(out.updates[1]).toMatchObject({ leaf_hash: L2!.hash, direction: 'siblings', latest_hash: NY, interface_compatible: true });
+    expect(out.successors).toHaveLength(1); // 排除的行不报、也不占位
+    expect(out.siblingHints).toHaveLength(1);
+    expect(out.successors[0]).toMatchObject({ leaf_hash: L1!.hash, direction: 'children', latest_hash: NX });
+    expect(out.siblingHints[0]).toMatchObject({ leaf_hash: L2!.hash, direction: 'siblings', latest_hash: NY, interface_compatible: true });
     mock.plan = new Map();
     mock.docs.clear();
   });
@@ -676,10 +687,11 @@ describe('practi outdated：带接线的候选新版（2026-12-19，此前整条
 
     const r = await pop(home, ['outdated', 'tea-local']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    const out = json(r.stdout) as { updates: Array<Record<string, unknown>> };
-    expect(out.updates).toHaveLength(1);
+    const out = json(r.stdout) as { successors: unknown[]; siblingHints: Array<Record<string, unknown>> };
+    expect(out.successors).toHaveLength(0);
+    expect(out.siblingHints).toHaveLength(1);
     // 旧叶子的输入／产出与候选逐字相同 → 可直接替换；候选带 from 的输入按子树口径算对外输入
-    expect(out.updates[0]).toMatchObject({ leaf_hash: L2.hash, latest_hash: N, interface_compatible: true });
+    expect(out.siblingHints[0]).toMatchObject({ leaf_hash: L2.hash, latest_hash: N, interface_compatible: true });
     expect(mock.popCalls).toContain(N);
 
     // 完整性：hub 回的文档与它声称的哈希不符 → 照旧拒用（E_HUB_ERROR）
@@ -735,9 +747,10 @@ describe('practi outdated：自己修订史排除（裁决 25，2026-12-31 线�
 
     const r = await pop(home, ['outdated', 'upstream/tea']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    const out = json(r.stdout) as { updates: Array<Record<string, unknown>> };
-    expect(out.updates).toHaveLength(1); // 史里的 oldLeaf 不报（旧行为会报它并建议回退）
-    expect(out.updates[0]).toMatchObject({ leaf_hash: leaf, latest_hash: genuine, interface_compatible: true });
+    const out = json(r.stdout) as { successors: unknown[]; siblingHints: Array<Record<string, unknown>> };
+    expect(out.successors).toHaveLength(0); // 史里的 oldLeaf 不报（旧行为会报它并建议回退）
+    expect(out.siblingHints).toHaveLength(1);
+    expect(out.siblingHints[0]).toMatchObject({ leaf_hash: leaf, latest_hash: genuine, interface_compatible: true });
     expect(mock.revCalls).toContain(v1root); // 历史确实来自逐版取文档
 
     addrHead = null;
@@ -800,9 +813,10 @@ describe('practi outdated：自己修订史排除（裁决 25，2026-12-31 线�
 
     const r = await pop(home, ['outdated', 'tea-pull']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    const out = json(r.stdout) as { updates: Array<Record<string, unknown>> };
-    expect(out.updates).toHaveLength(1);
-    expect(out.updates[0]).toMatchObject({ leaf_hash: v1boil, latest_hash: genuine });
+    const out = json(r.stdout) as { successors: unknown[]; siblingHints: Array<Record<string, unknown>> };
+    expect(out.successors).toHaveLength(0);
+    expect(out.siblingHints).toHaveLength(1);
+    expect(out.siblingHints[0]).toMatchObject({ leaf_hash: v1boil, latest_hash: genuine });
     expect(mock.revCalls).toContain(v1root); // 基准版入史
     expect(mock.revCalls).not.toContain(addrHead); // 基准之后的版本不取
 
@@ -812,7 +826,7 @@ describe('practi outdated：自己修订史排除（裁决 25，2026-12-31 线�
     mock.docs.clear();
   });
 
-  it('25b 时间闸：早于叶子首存的候选排除（不论出处主体）；不早于的照报', async () => {
+  it('25b 时间闸：早于叶子首存的兄弟类候选排除（不论出处主体）；children 真后继豁免、缺时间的宁多报', async () => {
     const home = await hubHome();
     const P = `sha256:${'aa'.repeat(32)}`;
     const docV2 = {
@@ -822,27 +836,39 @@ describe('practi outdated：自己修订史排除（裁决 25，2026-12-31 线�
     };
     addrHead = parseDocument(docV2).rootHash;
     const leaf = parseDocument(docV2.children[0] as Record<string, unknown>).rootHash;
-    // 三个候选：治理类（同主体、更早→排除）、同主体后来的新版（→报）、别人更早的版本（→报）
+    // 兄弟类三候选：治理类（同主体、更早→排除）、同主体后来的新版（→报）、别人更早的版本（→排除）
     const docSameOld = { name: 'Pour', content: 'same owner earlier rewrite.', outputs: [{ name: 'cup of tea' }] };
     const sameOld = parseDocument(docSameOld).rootHash;
     const docSameNew = { name: 'Pour', content: 'same owner later rewrite.', outputs: [{ name: 'cup of tea' }] };
     const sameNew = parseDocument(docSameNew).rootHash;
     const docOther = { name: 'Pour', content: 'other owner earlier rewrite.', outputs: [{ name: 'cup of tea' }] };
     const other = parseDocument(docOther).rootHash;
+    // children 候选＝声明边直接指向叶子的真后继（先推 Y 后推 L 的剧本：首存早于叶子），豁免时间闸照报
+    const docSucc = { name: 'Pour', content: 'declared successor, stored before the leaf.', origin: [leaf], outputs: [{ name: 'cup of tea' }] };
+    const succ = parseDocument(docSucc).rootHash;
+    // 兄弟类候选不带 created_at：时间闸没得比 → 宁可多报
+    const docNoTime = { name: 'Pour', content: 'sibling rewrite without a timestamp.', outputs: [{ name: 'cup of tea' }] };
+    const noTime = parseDocument(docNoTime).rootHash;
     mock.docs.set(addrHead, docV2);
     mock.docs.set(leaf, docV2.children[0]); // 叶子已公开：25b 要读它的首存时间
     mock.docs.set(sameNew, docSameNew);
     mock.docs.set(other, docOther);
+    mock.docs.set(succ, docSucc);
+    mock.docs.set(noTime, docNoTime);
     // 叶子首存晚于两个旧候选、早于同主体的新候选
     mock.created.set(leaf, '2026-12-22T06:54:46.829Z');
     mock.plan = new Map([
       [
         leaf,
         {
+          children: [
+            { hash: succ, name: 'Pour', upstream: true, created_at: '2026-12-20T00:00:00.000Z', source: SRC }, // 早于叶子首存仍照报（D）
+          ],
           siblings: [
             { hash: sameOld, name: 'Pour', upstream: true, created_at: '2026-12-22T06:09:49.257Z', source: SRC },
             { hash: sameNew, name: 'Pour', upstream: true, created_at: '2026-12-22T07:30:00.000Z', source: SRC },
             { hash: other, name: 'Pour', upstream: true, created_at: '2026-12-22T06:09:49.257Z', source: { ref: 'someone/tea', owner: 'someone', owner_kind: 'profile', name: 'tea' } },
+            { hash: noTime, name: 'Pour', upstream: true, source: SRC },
           ],
         },
       ],
@@ -851,8 +877,9 @@ describe('practi outdated：自己修订史排除（裁决 25，2026-12-31 线�
 
     const r = await pop(home, ['outdated', 'upstream/tea']);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    const out = json(r.stdout) as { updates: Array<Record<string, unknown>> };
-    expect(out.updates.map((u) => u.latest_hash)).toEqual([sameNew]); // sameOld（自己）与 other（别人）都因更早被时间闸拦下
+    const out = json(r.stdout) as { successors: Array<Record<string, unknown>>; siblingHints: Array<Record<string, unknown>> };
+    expect(out.successors.map((u) => u.latest_hash)).toEqual([succ]); // children 方向不吃时间闸（D）：声明边本身就是「更新」的规范信号
+    expect(out.siblingHints.map((u) => u.latest_hash)).toEqual([sameNew, noTime]); // sameOld（自己）与 other（别人）都因更早被时间闸拦下；noTime 缺时间字段宁多报
 
     addrHead = null;
     addrRevisions = null;
