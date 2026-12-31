@@ -139,8 +139,10 @@ export async function runSet(opts: SetOpts): Promise<number> {
     throw e;
   }
 
-  // 改名／改署名之后旧地址不再解析：本机记着旧地址的工作稿跟着搬（否则它们的下一次 push 会 404）。
-  // 新地址取 hub 应答的 changes（改署名回主名时 to 是账号名，本机未必知道）
+  // 改名／改署名之后本机记着旧地址的工作稿跟着搬。改署名后的旧地址 hub 不再解析，不搬下一次
+  // push 会 404；改名后的旧地址 hub 仍解析到同一个实例（2026-12-31 实例旧名表），搬是为了让稿子
+  // 直接记现地址、不必等 push 后自愈。新地址取 hub 应答的 changes（改署名回主名时 to 是账号名，
+  // 本机未必知道）
   const changes = (last.changes ?? {}) as Record<string, { to?: unknown } | undefined>;
   const aliasTo = typeof changes.alias?.to === 'string' ? changes.alias.to : undefined;
   const nameTo = typeof changes.name?.to === 'string' ? changes.name.to : undefined;

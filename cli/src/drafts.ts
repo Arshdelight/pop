@@ -232,9 +232,10 @@ export function listDrafts(dataDir: string): string[] {
 }
 
 /**
- * 实例搬家后把本机的工作稿改记新地址（`practi set --name`／`--alias` 成功后调）：旧地址从此
- * 在 hub 上不再解析，不改的话这些稿子的下一次 push 会 404。来历（source）与上次推送
- * （last_push）里记着旧地址的都改；返回改过的稿名（调用方逐个提示）。
+ * 实例搬家后把本机的工作稿改记新地址（`practi set --name`／`--alias` 成功后调）。改署名后的旧
+ * 地址 hub 不再解析，不改这些稿子的下一次 push 会 404；改名后的旧地址 hub 仍解析到同一个实例
+ * （2026-12-31 实例旧名表），改是为了让稿子直接记现地址、不必等 push 后自愈。来历（source）与
+ * 上次推送（last_push）里记着旧地址的都改；返回改过的稿名（调用方逐个提示）。
  */
 export function repointDrafts(
   dataDir: string,

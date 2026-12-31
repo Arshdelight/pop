@@ -13,8 +13,9 @@ import { ACCOUNT_NAME_MAX, validateNameInput } from '@arshdelight/pop-sdk/names'
  * practi transfer <ref> --to <org> --yes（practi 1.0：地址必填；<ref>：`<owner>/<name>`，
  * 或裸 <名>＝我自己的实例）：把个人名下的实践转入组织（2026-12-16 组织席位）。
  * POST /api/v1/instances/<ref>/transfer，body { org, confirm }——confirm 是实例的
- * **现用**全址（hub 按“<主人现用账号名>/<实例名>”全等比对；账号在别处改过名的旧副本会回
- * 400 E_CONFIRM_MISMATCH，hint 让用现用地址再试）。
+ * **现用**全址（hub 按“<主人现用账号名>/<实例名>”全等比对；账号或实例在别处改过名的旧副本会回
+ * 400 E_CONFIRM_MISMATCH——实例改名后 hub 仍解析旧地址，但 confirm 必须输现用全址——
+ * hint 让用现用地址再试）。
  * 危险档（practice:delete）本地预检照 delete.ts：没有身份不发请求；范围已知且缺 →
  * E_SCOPE（3）带完整重登命令。组织名下的实例转不出去（E_INSTANCE_ALREADY_IN_ORG）；
  * hub 404（地址已不解析）原样报错。
