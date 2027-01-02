@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { authedFetch, authedRequest, grantedScopes, requireIdentity } from '../client.js';
+import { blobHash } from '@arshdelight/pop-sdk';
+import { authedFetch, grantedScopes, requireIdentity } from '../client.js';
 import { defaultDataDir } from '../state.js';
 import { hasIdentity, NotLoggedInError } from '../cli/identity.js';
 import { hubUrl } from '../cli/hub.js';
@@ -10,8 +11,10 @@ import { parsePublishPermissions, publishKindsOf } from '../cli/permissions.js';
 import { hint, printJson } from '../cli/output.js';
 import { identityKeyOf } from '../credentials.js';
 import { writeSignature } from '../signature.js';
-// 头像上传与账号头像同一条流水线（上限、MIME 表、multipart 拼法共用 account.ts 这一份，别复制）
-import { AVATAR_MIME, AVATAR_MAX_BYTES, BIO_MAX, buildMultipart } from './account.js';
+// 头像上传与账号头像同一条流水线（上限、MIME 表共用 account.ts 这一份；三步的通用层在
+// blob-upload.ts 的 uploadViaSession，别复制）
+import { AVATAR_MIME, AVATAR_MAX_BYTES, BIO_MAX } from './account.js';
+import { uploadViaSession } from './blob-upload.js';
 // 别名/账号名的本地预检用 SDK 的名字规则（@arshdelight/pop-sdk/names，2026-12-14
 // 命名放开：任何语言的文字与数字＋组合符号，中段可有连字符/下划线，1-20 码点）——
 // 规则唯一真相在 SDK，hub 同源；发送前 normalizeName 归一（trim→NFKC→小写），入库值即归一值
@@ -85,6 +88,15 @@ async function aliasRequest(
   return resBody;
 }
 
+/** 头像上传会话两步（发起／完成）非 2xx 的统一出口：hub 的 code、status、message；别名
+ *  错误码的专项 hint 照 aliasRequest 既有口径（ALIAS_FAILURES/HUB_HINTS 表）——查无
+ *  E_ALIAS_NOT_FOUND 等；头像错误体只有文案没有 code → E_HUB_ERROR 兜底 */
+async function avatarHubFailure(dataDir: string, status: number, body: Record<string, unknown>): Promise<CliError> {
+  const code = typeof body.code === 'string' ? body.code : '';
+  const known = ALIAS_FAILURES[code];
+  return hubFailure({ status, json: async () => body }, known?.hint ?? HUB_HINTS[code], grantedScopes(dataDir));
+}
+
 /**
  * practi alias：别名（署名命名空间）的七个子命令。list/create/rename/set/avatar/delete 连
  * hub（需登录；范围由 hub 分），use 纯本地（把当前署名写进 signature 存储，与 `account use`
@@ -93,7 +105,7 @@ async function aliasRequest(
  * 出的键，--permissions 与 --bio 至少给一个。delete 两步（2026-12-17 敏感操作验短信码）：
  * 不带 --code 只发码（POST …/delete-code），带 --code 才 DELETE（body { code, content? }，
  * content=delete 连名下内容一起删、缺省回主名）。avatar 传/删别名自己的头像（照
- * account avatar 的做法：本地校验 → multipart POST；--remove 走 DELETE，幂等）。
+ * account avatar 的做法：本地校验 → 上传会话三步；--remove 走 DELETE，幂等）。
  * 成功 stdout＝hub 应答原样（delete 另在同一个对象上加 warnings，契约总则 6）；失败一律
  * throw（统一错误出口）。
  */
@@ -144,8 +156,9 @@ export async function runAlias(opts: AliasOpts): Promise<number> {
       return 0;
     }
     case 'avatar': {
-      // 别名自己的头像（2026-12-17）：照 account avatar 的做法——本地拦扩展名/读不到/空
-      // 文件/超 5MB，手工拼 multipart POST；--remove 走 DELETE（幂等，null＝没设、沿用主
+      // 别名自己的头像（2026-12-17；2027-01-02 起上传走上传会话三步）：照 account avatar
+      // 的做法——本地拦扩展名/读不到/空文件/超 5MB，发起 POST …/avatar/uploads → 直传字节 →
+      // 完成 POST …/uploads/<id>/complete；--remove 走 DELETE（幂等，null＝没设、沿用主
       // 账号的头像）。两个形态互斥，都不给 → UsageError；成功 stdout＝hub 应答原样
       // （{ avatar_url }），失败一律统一错误出口（查无 404 E_ALIAS_NOT_FOUND 等）
       const name = checkName(opts.positional[0] ?? '', AVATAR_USAGE);
@@ -176,37 +189,21 @@ export async function runAlias(opts: AliasOpts): Promise<number> {
       if (bytes.length > AVATAR_MAX_BYTES) {
         throw new UsageError(`file is ${bytes.length} bytes — the hub allows up to ${AVATAR_MAX_BYTES} (5 MB)`, AVATAR_USAGE);
       }
-      const { boundary, body } = buildMultipart(path.basename(file!), mime, bytes);
-      const res = await authedRequest(dataDir, `/api/v1/aliases/${encodeURIComponent(name)}/avatar`, {
-        method: 'POST',
-        headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
-        body,
+      const avatarBase = `/api/v1/aliases/${encodeURIComponent(name)}/avatar`;
+      const done = await uploadViaSession({
+        dataDir,
+        initiatePath: `${avatarBase}/uploads`,
+        bytes,
+        hash: blobHash(bytes),
+        mime,
+        what: 'avatar',
+        initiateFailure: (status, body) => avatarHubFailure(dataDir, status, body),
       });
-      const text = res.bytes.toString('utf8');
-      if (!res.ok) {
-        // 非 2xx 统一错误出口：hub 的 code、status、message；别名错误码的专项 hint 照
-        // aliasRequest 既有口径（ALIAS_FAILURES/HUB_HINTS 表）
-        let errorBody: Record<string, unknown> = {};
-        try {
-          errorBody = JSON.parse(text) as Record<string, unknown>;
-        } catch {
-          errorBody = {};
-        }
-        const code = typeof errorBody.code === 'string' ? errorBody.code : '';
-        const known = ALIAS_FAILURES[code];
-        throw await hubFailure(
-          { status: res.status, json: async () => errorBody },
-          known?.hint ?? HUB_HINTS[code],
-          grantedScopes(dataDir),
-        );
+      if (!done.ok) throw await avatarHubFailure(dataDir, done.status, done.body);
+      if (typeof done.body.avatar_url !== 'string' || done.body.avatar_url === '') {
+        throw new CliError('E_HUB_ERROR', 'hub reply carries no avatar_url', EXIT.FAILED);
       }
-      let parsed: Record<string, unknown> = {};
-      try {
-        parsed = JSON.parse(text) as Record<string, unknown>;
-      } catch {
-        parsed = {};
-      }
-      printJson(parsed);
+      printJson(done.body);
       return 0;
     }
     case 'delete': {

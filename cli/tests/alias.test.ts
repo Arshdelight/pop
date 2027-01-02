@@ -1,8 +1,9 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { parseDocument } from '@arshdelight/pop-sdk';
+import { blobHash, parseDocument } from '@arshdelight/pop-sdk';
 import { ACCOUNT_NAME_MAX, validateNameInput } from '@arshdelight/pop-sdk/names';
 import {
   freePort,
@@ -24,7 +25,9 @@ import {
  *   --delete-content 让名下内容一并删、应答键换 purged），在应答对象上追加 warnings；
  *   set 改发布权限与简介（2026-12-16 body { permissions } 整组替换；2026-12-17 起可加
  *   --bio，两键至少给一个、同一个 PATCH 只带给出的键）；avatar 传/删别名自己的头像
- *   （2026-12-17：multipart POST / DELETE，本地拦扩展名/空文件/超 5MB，stdout＝hub 应答原样）。
+ *   （2026-12-17；2027-01-02 起上传走会话三步——POST …/avatar/uploads 发起 → PUT
+ *   /oss-mock/:id 直传 → POST …/uploads/:id/complete；--remove 走 DELETE，本地拦扩展名/
+ *   空文件/超 5MB，stdout＝hub 应答原样）。
  * - use：纯本地，signature.json 落盘形状直接断言；env 身份无法归键报 E_LOCAL。
  * - 署名三级选法（--alias > PRACTI_ALIAS > 本机记录）经创建型命令的 body.alias 与
  *   `me` 的 identity.signature 断言；push 首推撞名回退按署名段。
@@ -229,20 +232,47 @@ beforeAll(async () => {
         respond(res, 200, { phone: '139****6677' });
         return;
       }
-      // 别名头像（2026-12-17）：POST 回 { avatar_url }、DELETE 幂等回 { avatar_url: null }，
-      // 查无此名同 PATCH/DELETE 的 404 E_ALIAS_NOT_FOUND；multipart 不按 JSON 解释
+      // OSS 直传 mock（预签名通道）：直传绝不带 Authorization，请求头与字节记在 requests 里
+      // 供用例断言
+      const ossMatch = /^\/oss-mock\/([^/]+)$/.exec(p);
+      if (ossMatch !== null && req.method === 'PUT') {
+        respond(res, 200, { ok: true });
+        return;
+      }
+      // 别名头像（2026-12-17；2027-01-02 起上传走会话三步）：发起 POST …/avatar/uploads 回
+      // 直传链接、完成回 { avatar_url }；--remove 的 DELETE 幂等回 { avatar_url: null }；
+      // 查无此名一律 404 E_ALIAS_NOT_FOUND
+      const aliasNotFound = (raw: string): boolean => {
+        if (!aliases.some((a) => a.name === raw)) {
+          respond(res, 404, { code: 'E_ALIAS_NOT_FOUND', message: `no alias named "${raw}"` });
+          return true;
+        }
+        return false;
+      };
+      const avatarUploads = /^\/api\/v1\/aliases\/([^/]+)\/avatar\/uploads$/.exec(p);
+      if (avatarUploads !== null && req.method === 'POST') {
+        const name = decodeURIComponent(avatarUploads[1]!);
+        if (aliasNotFound(name)) return;
+        const id = randomBytes(16).toString('hex');
+        respond(res, 200, {
+          upload_id: id,
+          expires_at: new Date(Date.now() + 300_000).toISOString(),
+          upload: { url: `${baseUrl}/oss-mock/${id}`, method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' } },
+        });
+        return;
+      }
+      const avatarComplete = /^\/api\/v1\/aliases\/([^/]+)\/avatar\/uploads\/([^/]+)\/complete$/.exec(p);
+      if (avatarComplete !== null && req.method === 'POST') {
+        const name = decodeURIComponent(avatarComplete[1]!);
+        if (aliasNotFound(name)) return;
+        respond(res, 200, { avatar_url: `${baseUrl}/avatars/${name}.webp` });
+        return;
+      }
       const avatarReq = /^\/api\/v1\/aliases\/([^/]+)\/avatar$/.exec(p);
-      if (avatarReq !== null && (req.method === 'POST' || req.method === 'DELETE')) {
+      if (avatarReq !== null && req.method === 'DELETE') {
         const name = decodeURIComponent(avatarReq[1]!);
-        if (!aliases.some((a) => a.name === name)) {
-          respond(res, 404, { code: 'E_ALIAS_NOT_FOUND', message: `no alias named "${name}"` });
-          return;
-        }
-        if (req.method === 'POST') {
-          respond(res, 200, { avatar_url: `${baseUrl}/avatars/${name}.webp` });
-        } else {
-          respond(res, 200, { avatar_url: null });
-        }
+        if (aliasNotFound(name)) return;
+        respond(res, 200, { avatar_url: null });
         return;
       }
       if (ren !== null && req.method === 'PATCH') {
@@ -801,25 +831,30 @@ describe('practi alias avatar（别名自己的头像，2026-12-17）', () => {
     return file;
   }
 
-  it('成功：POST multipart 到 /api/v1/aliases/bot/avatar（boundary、name="file"、文件字节都在）；stdout＝hub 应答原样', async () => {
+  it('成功：上传会话三步到 /api/v1/aliases/bot/avatar（发起 body { hash, size, mime } → 直传字节 → 完成）；stdout＝hub 应答原样', async () => {
     const home = await hubHome();
     const file = writeAvatar(home, 'avatar.png', PNG_BYTES);
     const r = await pop(home, ['alias', 'avatar', 'bot', file]);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
-    expect(requests).toHaveLength(1);
-    const req = requests[0]!;
-    expect(req.method).toBe('POST');
-    expect(req.path).toBe('/api/v1/aliases/bot/avatar');
-    expect(req.bearer).toBe('mock-access');
-    const m = /boundary=(.+)$/.exec(req.contentType ?? '');
-    expect(m, req.contentType ?? 'no content-type').not.toBeNull();
-    const boundary = m![1]!;
-    const bodyText = req.raw.toString('utf8');
-    expect(bodyText.startsWith(`--${boundary}\r\n`)).toBe(true);
-    expect(bodyText).toContain(`content-disposition: form-data; name="file"; filename="avatar.png"`);
-    expect(bodyText).toContain('content-type: image/png');
-    expect(req.raw.includes(PNG_BYTES)).toBe(true);
-    expect(bodyText.endsWith(`\r\n--${boundary}--\r\n`)).toBe(true);
+    expect(requests).toHaveLength(3);
+    // 第 1 步：发起（带凭据）
+    const initiate = requests[0]!;
+    expect(initiate.method).toBe('POST');
+    expect(initiate.path).toBe('/api/v1/aliases/bot/avatar/uploads');
+    expect(initiate.bearer).toBe('mock-access');
+    expect(initiate.body).toEqual({ hash: blobHash(PNG_BYTES), size: PNG_BYTES.length, mime: 'image/png' });
+    // 第 2 步：直传（OSS 域——content-type 照签发原样、绝不带 Authorization、体＝文件字节）
+    const oss = requests[1]!;
+    const ossId = /^\/oss-mock\/([^/]+)$/.exec(oss.path)![1]!;
+    expect(oss.method).toBe('PUT');
+    expect(oss.contentType).toBe('application/octet-stream');
+    expect(oss.bearer).toBe('');
+    expect(oss.raw.equals(PNG_BYTES)).toBe(true);
+    // 第 3 步：完成打到 <发起地址>/<upload_id>/complete（带凭据）
+    const complete = requests[2]!;
+    expect(complete.method).toBe('POST');
+    expect(complete.path).toBe(`/api/v1/aliases/bot/avatar/uploads/${ossId}/complete`);
+    expect(complete.bearer).toBe('mock-access');
     expect(json(r.stdout)).toEqual({ avatar_url: `${baseUrl}/avatars/bot.webp` });
   });
 
@@ -841,7 +876,7 @@ describe('practi alias avatar（别名自己的头像，2026-12-17）', () => {
     expect(json(bigRun.stdout).error.code).toBe('E_USAGE');
     expect(json(bigRun.stdout).error.message).toContain('5 MB');
 
-    expect(requests.filter((q) => /\/avatar$/.test(q.path))).toHaveLength(0);
+    expect(requests.filter((q) => q.path.includes('/avatar'))).toHaveLength(0);
   });
 
   it('--remove：DELETE 同一地址、不带文件；stdout { avatar_url: null }', async () => {

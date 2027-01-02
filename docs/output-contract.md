@@ -174,7 +174,7 @@ this credential has no practice:delete — sign in again with:
 | 命令 | 变化 |
 |---|---|
 | `me` | `data_dir` 是配置家，另给 `drafts_dir`（工作稿目录；暂存的附件字节在 `<data_dir>/blobs/`） |
-| `org avatar <org> <文件> [--remove]` | `{ avatar_url }`（`--remove` 时 `avatar_url: null`）——与 `alias avatar`、`account avatar` 同形；hub 的组织端点回的是 `avatarUrl`／`{ ok: true }`，CLI 归一。照 `alias avatar`：扩展名不对／读不到／空文件／超 5MB 本地就拦（`E_USAGE`，不发请求）；multipart 字段 `file`，地址 `POST／DELETE /api/v1/orgs/<org>/avatar`。两个形态互斥、都不给 → `E_USAGE` |
+| `org avatar <org> <文件> [--remove]` | `{ avatar_url }`（`--remove` 时 `avatar_url: null`）——与 `alias avatar`、`account avatar` 同形；hub 的完成应答回 `avatarUrl`（`--remove` 的 DELETE 回 `{ ok: true }`），CLI 归一。照 `alias avatar`：扩展名不对／读不到／空文件／超 5MB 本地就拦（`E_USAGE`，不发请求）；上传与附件同一条上传会话三步——发起 `POST /api/v1/orgs/<org>/avatar/uploads`（body `{ hash, size, mime }`）→ 直传链接发字节（不带凭据；被存储拒 `E_UPLOAD_FAILED`，hint 提示重跑）→ 完成 `…/uploads/<id>/complete`；`--remove` 走 `DELETE /api/v1/orgs/<org>/avatar`。两个形态互斥、都不给 → `E_USAGE` |
 
 `remote` 不再是软存根：并入 `E_RETIRED`（指路话是 `the hub is practihub.com — PRACTI_HUB_URL points the CLI elsewhere for local testing`）。
 

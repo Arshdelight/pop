@@ -1,8 +1,9 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { parseDocument } from '@arshdelight/pop-sdk';
+import { blobHash, parseDocument } from '@arshdelight/pop-sdk';
 import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl } from './helpers.js';
 import { KNOWN_SCOPES, DEFAULT_LOGIN_SCOPES } from '../src/cli/scopes.js';
 
@@ -56,9 +57,13 @@ interface MockState {
   orgPatches: { org: string; body: Row }[];
   /** PATCH org 的姿态：null＝默认 200 { ok, name, changes }；否则回指定的状态码与应答体 */
   patchReply: { status: number; body: Row } | null;
-  /** org avatar（1.0 第 3b 步）的请求记录（org、method、content-type、原始 multipart 体） */
+  /** org avatar --remove 的请求记录（org、method）——上传不走这个数组 */
   avatarRequests: { org: string; method: string; contentType?: string; body: string }[];
-  /** avatar 的覆写应答（403 非管理员等） */
+  /** org avatar 上传会话三步（规格 4.4；2027-01-02 起）的请求记录：发起体、直传（OSS 域）、完成 */
+  avatarUploads: { org: string; body: Row }[];
+  avatarOssPuts: { id: string; contentType?: string; authorization?: string; bytes: Buffer }[];
+  avatarCompletes: { org: string; id: string }[];
+  /** avatar 发起的一次性覆写应答（403 非管理员等） */
   avatarReply: { status: number; body: Row } | null;
 }
 
@@ -75,6 +80,12 @@ async function readBody(req: http.IncomingMessage): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const chunk of req) chunks.push(chunk as Buffer);
   return Buffer.concat(chunks).toString('utf8');
+}
+
+async function readBodyBuffer(req: http.IncomingMessage): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks);
 }
 
 function resetHub(): void {
@@ -98,6 +109,9 @@ function resetHub(): void {
     orgPatches: [],
     patchReply: null,
     avatarRequests: [],
+    avatarUploads: [],
+    avatarOssPuts: [],
+    avatarCompletes: [],
     avatarReply: null,
   };
 }
@@ -125,8 +139,23 @@ beforeAll(async () => {
     const authed = (req.headers.authorization ?? '').startsWith('Bearer mock-');
     const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
     const p = url.pathname;
+
+    // OSS 直传 mock（预签名通道）：放在 Bearer 检查之前——直传绝不带 Authorization，
+    // 请求头与字节原样记下供用例断言
+    const ossMatch = /^\/oss-mock\/([^/]+)$/.exec(p);
+    if (ossMatch && req.method === 'PUT') {
+      const bytes = await readBodyBuffer(req);
+      mock.avatarOssPuts.push({
+        id: decodeURIComponent(ossMatch[1]!),
+        contentType: typeof req.headers['content-type'] === 'string' ? (req.headers['content-type'] as string) : undefined,
+        authorization: req.headers.authorization,
+        bytes,
+      });
+      respond(res, 200, { ok: true });
+      return;
+    }
+
     let body: Row = {};
-    // 原始体留一份（avatar 的 multipart 不能 JSON.parse）
     let rawBody = '';
     if (req.method === 'POST' || req.method === 'PATCH' || req.method === 'DELETE') {
       rawBody = await readBody(req);
@@ -180,27 +209,43 @@ beforeAll(async () => {
       });
       return;
     }
-    // ── org avatar（1.0 第 3b 步，规格 4.4）：POST multipart（字段 file）/ DELETE 幂等 ──
+    // ── org avatar（1.0 第 3b 步，规格 4.4）：上传走会话三步；--remove 走 DELETE（幂等） ──
+    const orgAvatarUploads = /^\/api\/v1\/orgs\/([^/]+)\/avatar\/uploads$/.exec(p);
+    if (orgAvatarUploads && req.method === 'POST') {
+      mock.avatarUploads.push({ org: decodeURIComponent(orgAvatarUploads[1]!), body });
+      if (mock.avatarReply !== null) {
+        const reply = mock.avatarReply;
+        mock.avatarReply = null;
+        respond(res, reply.status, reply.body);
+        return;
+      }
+      const id = randomBytes(16).toString('hex');
+      respond(res, 200, {
+        upload_id: id,
+        expires_at: new Date(Date.now() + 300_000).toISOString(),
+        upload: { url: `${baseUrl}/oss-mock/${id}`, method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' } },
+      });
+      return;
+    }
+    const orgAvatarComplete = /^\/api\/v1\/orgs\/([^/]+)\/avatar\/uploads\/([^/]+)\/complete$/.exec(p);
+    if (orgAvatarComplete && req.method === 'POST') {
+      mock.avatarCompletes.push({
+        org: decodeURIComponent(orgAvatarComplete[1]!),
+        id: decodeURIComponent(orgAvatarComplete[2]!),
+      });
+      respond(res, 200, { avatarUrl: 'https://cdn.example.example/org-avatar.png' });
+      return;
+    }
     const orgAvatar = /^\/api\/v1\/orgs\/([^/]+)\/avatar$/.exec(p);
-    if (orgAvatar) {
+    if (orgAvatar && req.method === 'DELETE') {
       mock.avatarRequests.push({
         org: decodeURIComponent(orgAvatar[1]!),
         method: req.method ?? '',
         contentType: req.headers['content-type'],
         body: rawBody,
       });
-      if (mock.avatarReply !== null) {
-        respond(res, mock.avatarReply.status, mock.avatarReply.body);
-        return;
-      }
-      if (req.method === 'POST') {
-        respond(res, 200, { avatarUrl: 'https://cdn.example.example/org-avatar.png' });
-        return;
-      }
-      if (req.method === 'DELETE') {
-        respond(res, 200, { ok: true });
-        return;
-      }
+      respond(res, 200, { ok: true });
+      return;
     }
     // ── org 命令组的桩（2026-12-16 ⑦b）──
     const orgInfo = /^\/api\/v1\/orgs\/(?!invitations$)([^/]+)$/.exec(p);
@@ -952,22 +997,30 @@ describe('org rename / set：PATCH 的请求体、本地预检与失败 hint（�
   });
 });
 
-describe('org avatar（1.0 第 3b 步，规格 4.4）：multipart 字段 file、--remove 走 DELETE', () => {
-  it('传文件 → POST multipart/form-data（字段 file、带 filename），stdout＝{ avatar_url }（与 alias／account 头像同形）', async () => {
+describe('org avatar（1.0 第 3b 步，规格 4.4）：上传走会话三步、--remove 走 DELETE', () => {
+  it('传文件 → 上传会话三步（发起 body { hash, size, mime } → 直传字节 → 完成），stdout＝{ avatar_url }（与 alias／account 头像同形）', async () => {
     resetHub();
     const home = await hubHome();
     const pic = path.join(tempDataDir(), 'pic.png');
-    fs.writeFileSync(pic, Buffer.from('png bytes for the org avatar test', 'utf8'));
+    const picBytes = Buffer.from('png bytes for the org avatar test', 'utf8');
+    fs.writeFileSync(pic, picBytes);
     const r = await pop(home, ['org', 'avatar', ORG, pic]);
     expect(r.code, `stdout=${r.stdout} stderr=${r.stderr}`).toBe(0);
     expect(json(r.stdout)).toEqual({ avatar_url: 'https://cdn.example.example/org-avatar.png' });
-    expect(mock.avatarRequests).toHaveLength(1);
-    const req = mock.avatarRequests[0]!;
-    expect(req).toMatchObject({ org: ORG, method: 'POST' });
-    expect(req.contentType ?? '').toMatch(/^multipart\/form-data; boundary=/);
-    expect(req.body).toContain('form-data; name="file"'); // 字段名照 hub 的 formData 取键
-    expect(req.body).toContain('filename="pic.png"');
-    expect(req.body).toContain('png bytes for the org avatar test');
+    // 第 1 步：发起（带凭据；body { hash, size, mime }，hash＝文件字节的 blobHash）
+    expect(mock.avatarUploads).toHaveLength(1);
+    expect(mock.avatarUploads[0]).toEqual({
+      org: ORG,
+      body: { hash: blobHash(picBytes), size: picBytes.length, mime: 'image/png' },
+    });
+    // 第 2 步：直传（OSS 域——content-type 照签发原样、绝不带 Authorization、体＝文件字节）
+    expect(mock.avatarOssPuts).toHaveLength(1);
+    const put = mock.avatarOssPuts[0]!;
+    expect(put.contentType).toBe('application/octet-stream');
+    expect(put.authorization).toBeUndefined();
+    expect(put.bytes.equals(picBytes)).toBe(true);
+    // 第 3 步：完成打到 <发起地址>/<upload_id>/complete
+    expect(mock.avatarCompletes).toEqual([{ org: ORG, id: put.id }]);
   });
 
   it('--remove → DELETE，stdout＝{ avatar_url: null }；文件与 --remove 同给 → 64 零请求', async () => {
@@ -990,7 +1043,7 @@ describe('org avatar（1.0 第 3b 步，规格 4.4）：multipart 字段 file、
     expect(json(none.stdout).error.message).toContain('--remove to drop the organization avatar');
   });
 
-  it('非法扩展名 → 64 不发请求；非管理员（hub 403 E_FORBIDDEN）→ 退出 3，hint 提到 owners and admins', async () => {
+  it('非法扩展名 → 64 不发请求；非管理员（发起 403 E_FORBIDDEN）→ 退出 3，hint 提到 owners and admins', async () => {
     resetHub();
     const home = await hubHome();
     const txt = path.join(tempDataDir(), 'pic.txt');
@@ -998,7 +1051,7 @@ describe('org avatar（1.0 第 3b 步，规格 4.4）：multipart 字段 file、
     const bad = await pop(home, ['org', 'avatar', ORG, txt]);
     expect(bad.code).toBe(64);
     expect(json(bad.stdout).error.message).toMatch(/use png, jpeg, webp or gif/);
-    expect(mock.avatarRequests).toHaveLength(0);
+    expect(mock.avatarUploads).toHaveLength(0);
 
     mock.avatarReply = { status: 403, body: { error: 'Forbidden', code: 'E_FORBIDDEN' } };
     const pic = path.join(tempDataDir(), 'pic.png');
@@ -1008,6 +1061,7 @@ describe('org avatar（1.0 第 3b 步，规格 4.4）：multipart 字段 file、
     const body = json(denied.stdout).error;
     expect(body.code).toBe('E_FORBIDDEN');
     expect(body.hint).toContain('owners and admins');
-    expect(mock.avatarRequests).toHaveLength(1);
+    expect(mock.avatarUploads).toHaveLength(1);
+    expect(mock.avatarOssPuts).toHaveLength(0); // 发起就被拒，直传没发
   });
 });
