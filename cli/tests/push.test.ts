@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -15,7 +15,8 @@ import { freePort, init, json, pop, tempDataDir, useHubUrl, restoreHubUrl } from
  * 实例视图（E_INSTANCE_NOT_FOUND / E_BRANCH_NOT_FOUND）、POST branches（from_hash 必须
  * 已登记）、POST revisions（parent_hash 409、附件缺 400 E_BLOB_MISSING、?force=1 链校验、
  * 应答可带 blocked_by——审核闸门用例）、
- * GET revisions/<hash>（origin 的 diff 基准）、GET pop/<hash>（引用解析）、PUT blobs。
+ * GET revisions/<hash>（origin 的 diff 基准）、GET pop/<hash>（引用解析）、blob 上传会话
+ * 三步（POST /blobs/uploads 发起 → PUT /oss-mock/:id 直传（无 Bearer 通道）→ POST …/complete）。
  * 配置家用临时目录，全部走 127.0.0.1，不碰真实 ~/.practi。
  */
 
@@ -91,12 +92,22 @@ let aliasList: string[];
 let instancePosts: Record<string, unknown>[];
 let branchPosts: Record<string, unknown>[];
 let revisionPosts: { owner: string; name: string; branch: string; force: boolean; body: Record<string, unknown> }[];
+/** 已登记的 blob 字节（hash → bytes；完成步代 hub 登记——POST revisions 的 E_BLOB_MISSING 查它） */
 let blobWrites: Map<string, Buffer>;
-/** 写请求顺序（instances / aliases / branch / revision / blob） */
+/** 写请求顺序（instances / aliases / branch / revision / blob-upload / blob-oss / blob-complete） */
 let requestLog: string[];
-let blobRejectOnce: string | null;
-/** blobRejectOnce 那次拒收的码（缺省 E_BLOB_REJECTED；E_BLOB_TYPE 用例改它） */
-let blobRejectCode: string;
+/** 发起步记下的请求体（一贴一） */
+let uploadPosts: Record<string, unknown>[];
+/** upload_id → 发起的请求体（完成步的应答从这里取 hash） */
+let uploadSessions: Map<string, { hash: string; size: number; mime: string | undefined }>;
+/** 直传记录：upload_id → 字节与请求头（断言「不带 Authorization、带 upload.headers」） */
+let ossUploads: Map<string, { bytes: Buffer; headers: Record<string, string | string[] | undefined> }>;
+/** 完成步记下的 upload_id（断言三步顺序、直传失败后不再发完成） */
+let completePosts: string[];
+/** 下一次发起／完成强制的应答、下一次直传回的状态码（null＝照常放行；各用一贴） */
+let uploadFailOnce: { status: number; body: Record<string, unknown> } | null;
+let ossFailOnce: number | null;
+let completeFailOnce: { status: number; body: Record<string, unknown> } | null;
 let failNextRevision: { status: number; body: Record<string, unknown> } | null;
 /** POST revisions（非 force）的 201 应答附加键（blocked_by 用例用；null=不带） */
 let revisionReplyExtra: Record<string, unknown> | null;
@@ -166,8 +177,13 @@ function resetHub(opts: { aliases?: string[] } = {}): void {
   revisionPosts = [];
   blobWrites = new Map();
   requestLog = [];
-  blobRejectOnce = null;
-  blobRejectCode = 'E_BLOB_REJECTED';
+  uploadPosts = [];
+  uploadSessions = new Map();
+  ossUploads = new Map();
+  completePosts = [];
+  uploadFailOnce = null;
+  ossFailOnce = null;
+  completeFailOnce = null;
   failNextRevision = null;
   revisionReplyExtra = null;
   createReplyOverride = null;
@@ -221,43 +237,105 @@ async function readBody(req: http.IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+async function readBodyBuffer(req: http.IncomingMessage): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks);
+}
+
 beforeAll(async () => {
   const port = await freePort();
   baseUrl = `http://127.0.0.1:${port}`;
   server = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
+    const p = url.pathname;
+
+    // OSS 直传 mock（预签名通道）：放在 Bearer 检查之前——直传绝不带 Authorization，
+    // 请求头原样记下供用例断言
+    const ossMatch = /^\/oss-mock\/([^/]+)$/.exec(p);
+    if (ossMatch && req.method === 'PUT') {
+      const id = decodeURIComponent(ossMatch[1]!);
+      requestLog.push('blob-oss');
+      if (ossFailOnce !== null) {
+        const status = ossFailOnce;
+        ossFailOnce = null;
+        respond(res, status, { code: 'E_SIGNATURE_MISMATCH', message: 'the request signature does not match' });
+        return;
+      }
+      ossUploads.set(id, { bytes: await readBodyBuffer(req), headers: { ...req.headers } });
+      respond(res, 200, { ok: true });
+      return;
+    }
+
     const auth = req.headers.authorization ?? '';
     if (!auth.startsWith('Bearer mock-')) {
       respond(res, 401, { error: 'unauthorized' });
       return;
     }
-    const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
-    const p = url.pathname;
 
     if (p === '/api/auth/me') {
       respond(res, 200, { username: OWNER });
       return;
     }
 
-    if (p === '/api/v1/aliases' && req.method === 'GET') {
-      requestLog.push('aliases');
-      respond(res, 200, { aliases: aliasList.map((name) => ({ name })) });
+    // 发起上传会话（照 hub 契约）：记请求体，回短时直传链接（指向本 hub 的 /oss-mock/:id）
+    if (p === '/api/v1/blobs/uploads' && req.method === 'POST') {
+      const body = JSON.parse(await readBody(req)) as Record<string, unknown>;
+      requestLog.push('blob-upload');
+      uploadPosts.push(body);
+      if (uploadFailOnce !== null) {
+        const r = uploadFailOnce;
+        uploadFailOnce = null;
+        respond(res, r.status, r.body);
+        return;
+      }
+      const id = randomBytes(16).toString('hex');
+      uploadSessions.set(id, {
+        hash: typeof body.hash === 'string' ? body.hash : '',
+        size: typeof body.size === 'number' ? body.size : 0,
+        mime: typeof body.mime === 'string' ? body.mime : undefined,
+      });
+      respond(res, 200, {
+        upload_id: id,
+        expires_at: new Date(Date.now() + 300_000).toISOString(),
+        exists: false,
+        upload: { url: `${baseUrl}/oss-mock/${id}`, method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' } },
+      });
       return;
     }
 
-    const blobMatch = /^\/api\/v1\/blobs\/([^/]+)$/.exec(p);
-    if (blobMatch && req.method === 'PUT') {
-      const hash = decodeURIComponent(blobMatch[1]!);
-      if (blobRejectOnce !== null) {
-        const msg = blobRejectOnce;
-        blobRejectOnce = null;
-        respond(res, 422, { code: blobRejectCode, message: msg });
+    // 完成上传会话：代 hub 登记（hash → 直传收到的字节），应答照契约
+    const completeMatch = /^\/api\/v1\/blobs\/uploads\/([^/]+)\/complete$/.exec(p);
+    if (completeMatch && req.method === 'POST') {
+      const id = decodeURIComponent(completeMatch[1]!);
+      requestLog.push('blob-complete');
+      completePosts.push(id);
+      if (completeFailOnce !== null) {
+        const r = completeFailOnce;
+        completeFailOnce = null;
+        respond(res, r.status, r.body);
         return;
       }
-      const chunks: Buffer[] = [];
-      for await (const chunk of req) chunks.push(chunk as Buffer);
-      blobWrites.set(hash, Buffer.concat(chunks));
-      requestLog.push('blob');
-      respond(res, 200, { ok: true });
+      const session = uploadSessions.get(id);
+      if (session === undefined) {
+        respond(res, 400, { code: 'E_BLOB_UPLOAD', message: 'no such upload session' });
+        return;
+      }
+      const bytes = ossUploads.get(id)?.bytes ?? Buffer.alloc(0);
+      blobWrites.set(session.hash, bytes);
+      respond(res, 200, {
+        stored: true,
+        hash: session.hash,
+        bytes: bytes.length,
+        format: 'png',
+        url: `${baseUrl}/api/v1/blobs/${encodeURIComponent(session.hash)}`,
+      });
+      return;
+    }
+
+    if (p === '/api/v1/aliases' && req.method === 'GET') {
+      requestLog.push('aliases');
+      respond(res, 200, { aliases: aliasList.map((name) => ({ name })) });
       return;
     }
 
@@ -1076,8 +1154,25 @@ describe('push：隐式建支', () => {
   });
 });
 
-describe('push：附件先传再写', () => {
-  it('pending_blobs 里的附件先 PUT 再 POST revisions（顺序断言）；stderr 一行一件；成功后 pending 清空、stdout 带 uploaded_blobs', async () => {
+describe('push：附件先传再写（上传会话三步）', () => {
+  /** 一份引用 fig.png 的稿：pull 到 tea、写引用与 attachments、meta 记 pending；
+   *  withBytes=false 时不往本地附件库放字节（E_BLOB_MISSING 用例） */
+  async function attachmentHome(opts: { withBytes: boolean }): Promise<string> {
+    resetHub();
+    seedInstance(`${OWNER}/tea`, [{ doc: DOC1, message: 'first revision' }, { doc: DOC2, message: 'second revision' }]);
+    const home = await hubHome();
+    await pop(home, ['pull', `${OWNER}/tea`]);
+    const attached = { ...DOC3, content: 'See ![fig](fig.png) in detail, then steep as described at length here.', attachments: [{ name: 'fig.png', hash: FIG_HASH, mime: 'image/png', size: BLOB_BYTES.length }] };
+    editDraft(home, 'tea', attached);
+    writeMeta(home, 'tea', { source: { kind: 'instance', owner: OWNER, name: 'tea', branch: 'main', seq: null }, base: { seq: 2, root_hash: r2 }, file_hash: hexOf(draftFile(home, 'tea')), pending_blobs: [{ name: 'fig.png', hash: FIG_HASH, mime: 'image/png', size: BLOB_BYTES.length }] });
+    if (opts.withBytes) {
+      fs.mkdirSync(path.join(home, 'blobs', FIG_HASH.slice(7, 9)), { recursive: true });
+      fs.writeFileSync(path.join(home, 'blobs', FIG_HASH.slice(7, 9), FIG_HASH.slice(7)), BLOB_BYTES);
+    }
+    return home;
+  }
+
+  it('三步顺序正确（发起→直传→完成→写文档）；发起 body 的 hash/size/mime 对；直传请求体等于本地文件、不带 Authorization、带 upload.headers；stderr 一行一件；成功后 pending 清空、stdout 带 uploaded_blobs', async () => {
     resetHub();
     seedInstance(`${OWNER}/tea`, [{ doc: DOC1, message: 'first revision' }, { doc: DOC2, message: 'second revision' }]);
     const home = await hubHome();
@@ -1094,7 +1189,14 @@ describe('push：附件先传再写', () => {
 
     const out = await pop(home, ['push', 'tea', '--no-origin']);
     expect(out.code, `stdout=${out.stdout} stderr=${out.stderr}`).toBe(0);
-    expect(requestLog).toEqual(['blob', 'revision']); // 先传字节再写文档
+    expect(requestLog).toEqual(['blob-upload', 'blob-oss', 'blob-complete', 'revision']); // 三步传完才写文档
+    expect(uploadPosts).toEqual([{ hash: FIG_HASH, size: BLOB_BYTES.length, mime: 'image/png' }]);
+    expect(ossUploads.size).toBe(1);
+    const [ossId, oss] = [...ossUploads.entries()][0]!;
+    expect(oss.bytes.equals(BLOB_BYTES)).toBe(true); // 直传的请求体＝本地文件字节
+    expect(oss.headers.authorization).toBeUndefined(); // 直传绝不带凭据
+    expect(oss.headers['content-type']).toBe('application/octet-stream'); // upload.headers 原样带上
+    expect(completePosts).toEqual([ossId]);
     expect(out.stderr).toMatch(new RegExp(`uploading fig\\.png \\(${BLOB_BYTES.length} bytes\\)`));
     expect(blobWrites.get(FIG_HASH)!.equals(BLOB_BYTES)).toBe(true);
     expect(revisionPosts[0]!.body.parent_hash).toBe(r2);
@@ -1103,14 +1205,8 @@ describe('push：附件先传再写', () => {
     expect(readMeta(home, 'tea').pending_blobs).toEqual([]); // 已上传的条目移除
   });
 
-  it('本地缺字节 → E_BLOB_MISSING（hint 指 blob add），零写请求；hub 拒收 → 原码透传；E_BLOB_TYPE 带两条出路', async () => {
-    resetHub();
-    seedInstance(`${OWNER}/tea`, [{ doc: DOC1, message: 'first revision' }, { doc: DOC2, message: 'second revision' }]);
-    const home = await hubHome();
-    await pop(home, ['pull', `${OWNER}/tea`]);
-    const attached = { ...DOC3, content: 'See ![fig](fig.png) in detail, then steep as described at length here.', attachments: [{ name: 'fig.png', hash: FIG_HASH, mime: 'image/png', size: BLOB_BYTES.length }] };
-    editDraft(home, 'tea', attached);
-    writeMeta(home, 'tea', { source: { kind: 'instance', owner: OWNER, name: 'tea', branch: 'main', seq: null }, base: { seq: 2, root_hash: r2 }, file_hash: hexOf(draftFile(home, 'tea')), pending_blobs: [{ name: 'fig.png', hash: FIG_HASH, mime: 'image/png', size: BLOB_BYTES.length }] });
+  it('本地缺字节 → E_BLOB_MISSING（hint 指 blob add），零写请求（发起之前就拦）；发起被拒 400 E_BLOB_REJECTED → 原码透传、hub 的 hint 带出；完成步 422 E_BLOB_TYPE 带两条出路', async () => {
+    const home = await attachmentHome({ withBytes: false });
 
     const missing = await pop(home, ['push', 'tea', '--no-origin']);
     expect(missing.code).toBe(1);
@@ -1119,20 +1215,20 @@ describe('push：附件先传再写', () => {
     expect(err.hint).toMatch(/practi blob add tea <file> --at <node>, then push again/);
     expect(requestLog).toEqual([]); // 零写请求
 
-    // 字节在、hub 拒：原码 + hub 的 message
+    // 字节在、发起被拒：原码 + hub 的 message；hub 应答体里的 hint 兜底带出（没有更具体的提示时）
     fs.mkdirSync(path.join(home, 'blobs', FIG_HASH.slice(7, 9)), { recursive: true });
     fs.writeFileSync(path.join(home, 'blobs', FIG_HASH.slice(7, 9), FIG_HASH.slice(7)), BLOB_BYTES);
-    blobRejectOnce = 'rejected by the moderation gate';
+    uploadFailOnce = { status: 400, body: { code: 'E_BLOB_REJECTED', message: 'rejected by the moderation gate', hint: 'the hub refused this attachment' } };
     const rejected = await pop(home, ['push', 'tea', '--no-origin']);
     expect(rejected.code).toBe(1);
     const rejErr = json(rejected.stdout).error;
     expect(rejErr.code).toBe('E_BLOB_REJECTED');
     expect(rejErr.message).toContain('rejected by the moderation gate');
+    expect(rejErr.hint).toContain('the hub refused this attachment');
     expect(revisionPosts).toHaveLength(0);
 
-    // hub 只收图片与 UTF-8 文本（形状超标的都回 E_BLOB_TYPE）：hint 把出路都写到
-    blobRejectCode = 'E_BLOB_TYPE';
-    blobRejectOnce = 'Only png/jpeg/webp/gif images are accepted';
+    // hub 只收图片与 UTF-8 文本（形状超标的在完成步拒，422 E_BLOB_TYPE）：hint 把出路都写到
+    completeFailOnce = { status: 422, body: { code: 'E_BLOB_TYPE', message: 'Only png/jpeg/webp/gif images are accepted' } };
     const wrongType = await pop(home, ['push', 'tea', '--no-origin']);
     expect(wrongType.code).toBe(1);
     const typeErr = json(wrongType.stdout).error;
@@ -1140,6 +1236,44 @@ describe('push：附件先传再写', () => {
     expect(typeErr.hint).toMatch(/fenced code block/);
     expect(typeErr.hint).toMatch(/UTF-8 text files up to 50000 characters/);
     expect(typeErr.hint).toMatch(/oversized one has to be shrunk/);
+  });
+
+  it('完成回 400 E_BLOB_CORRUPT（完成时字节与哈希不符）→ 失败、hint 建议重跑 push；零 revision、条目留在待传清单', async () => {
+    const home = await attachmentHome({ withBytes: true });
+    completeFailOnce = { status: 400, body: { code: 'E_BLOB_CORRUPT', message: 'bytes do not match the declared hash' } };
+    const out = await pop(home, ['push', 'tea', '--no-origin']);
+    expect(out.code).toBe(1);
+    const err = json(out.stdout).error;
+    expect(err.code).toBe('E_BLOB_CORRUPT');
+    expect(err.hint).toMatch(/the upload did not complete — run push again/);
+    expect(err.hint).toMatch(/practi blob add tea <file> --at <node>/);
+    expect(revisionPosts).toHaveLength(0);
+    expect(readMeta(home, 'tea').pending_blobs).toHaveLength(1);
+  });
+
+  it('完成回 404 E_BLOB_UPLOAD_MISSING（暂存字节不在了）→ 同款 hint', async () => {
+    const home = await attachmentHome({ withBytes: true });
+    completeFailOnce = { status: 404, body: { code: 'E_BLOB_UPLOAD_MISSING', message: 'the staged bytes are gone (expired or never uploaded)' } };
+    const out = await pop(home, ['push', 'tea', '--no-origin']);
+    expect(out.code).toBe(1);
+    const err = json(out.stdout).error;
+    expect(err.code).toBe('E_BLOB_UPLOAD_MISSING');
+    expect(err.hint).toMatch(/the upload did not complete — run push again/);
+    expect(err.hint).toMatch(/practi blob add tea <file> --at <node>/);
+    expect(revisionPosts).toHaveLength(0);
+  });
+
+  it('OSS 直传回 403（签名不符）→ E_BLOB_UPLOAD、hint 说链接被拒或网络失败；完成步不再发', async () => {
+    const home = await attachmentHome({ withBytes: true });
+    ossFailOnce = 403;
+    const out = await pop(home, ['push', 'tea', '--no-origin']);
+    expect(out.code).toBe(1);
+    const err = json(out.stdout).error;
+    expect(err.code).toBe('E_BLOB_UPLOAD');
+    expect(err.message).toMatch(/the direct upload was refused by the storage service \(HTTP 403\)/);
+    expect(err.hint).toBe('upload link rejected or network failed; run push again');
+    expect(completePosts).toHaveLength(0);
+    expect(revisionPosts).toHaveLength(0);
   });
 });
 

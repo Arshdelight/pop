@@ -1,6 +1,7 @@
 import fs from 'node:fs';
-import { parseDocument, readBlob, type PNode, type ParsedDocument } from '@arshdelight/pop-sdk';
+import { parseDocument, type PNode, type ParsedDocument } from '@arshdelight/pop-sdk';
 import { defaultDataDir } from '../state.js';
+import { uploadBlobViaSession } from './blob-upload.js';
 import { hubUrl } from '../cli/hub.js';
 import {
   authedFetch,
@@ -171,7 +172,7 @@ function forbiddenError(message: string, ref: string, viewerNote: boolean): CliE
  * （practi 1.0，规格 2.6）：把一份工作稿推上 hub。预检（preflight，与 lint 共用）→ 定落点
  * （--to / meta.source / 新建）→ 实例视图（不在场按 --to 新建，支不在场隐式建支）→ 基准解析
  * （--base 优先，否则 meta.base，都没有是用法错；基准≠支头本地拒 E_HEAD_MOVED）→ 自动 origin
- * （diff 在两份展开文档上做，origin 回填到作者文档的内联节点）→ 待传附件逐个 PUT → 写
+ * （diff 在两份展开文档上做，origin 回填到作者文档的内联节点）→ 待传附件走上传会话三步（blob-upload.ts）→ 写
  * （追加 / 新建；--amend／--force 经 rewrite.ts 的整实例改写——别的支够得着的版本一律留下）。
  * 成功后把实际上传的那份写回工作稿并更新 meta
  * （source/base/last_push/file_hash，移除已上传的 pending_blobs）。失败一律 throw。
@@ -401,47 +402,16 @@ export async function runPush(opts: PushOpts): Promise<number> {
       }
     };
 
-    /* ── 传附件（第 6 步）：展开后文档引用到的 pending_blobs，先传完再写 ── */
+    /* ── 传附件（第 6 步）：展开后文档引用到的 pending_blobs，按上传会话三步传完再写 ── */
     const uploadPending = async (): Promise<{ names: string[]; hashes: Set<string> }> => {
       const referenced = collectAttachmentHashes(staged.expanded);
       const toUpload = meta.pending_blobs.filter((b) => referenced.has(b.hash));
       const names: string[] = [];
       const hashes = new Set<string>();
       for (const blob of toUpload) {
-        // 本地附件库的 root＝配置家（storeBlob/readBlob 自己拼 blobs/<2hex>/<hex> 布局）
-        const bytes = readBlob(dataDir, blob.hash);
-        if (bytes === null) {
-          throw new CliError(
-            'E_BLOB_MISSING',
-            `attachment "${blob.name}" (${blob.hash}) is recorded as pending but has no local bytes`,
-            EXIT.FAILED,
-            undefined,
-            undefined,
-            `practi blob add ${name} <file> --at <node>, then push again`,
-          );
-        }
-        hint(`uploading ${blob.name} (${blob.size} bytes)`);
-        const res = await authedFetch(dataDir, `/api/v1/blobs/${encodeURIComponent(blob.hash)}`, {
-          method: 'PUT',
-          headers: { 'content-type': 'application/octet-stream' },
-          body: new Uint8Array(bytes),
-        });
-        if (!res.ok) {
-          const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-          const code = typeof body.code === 'string' && body.code !== '' ? body.code : 'E_HUB_ERROR';
-          throw new CliError(
-            code,
-            `attachment "${blob.name}" — ${hubErrorMessage(res.status, body)}`,
-            res.status === 401 ? EXIT.NOT_LOGGED_IN : res.status === 403 ? EXIT.FORBIDDEN : EXIT.FAILED,
-            undefined,
-            res.status,
-            // 附件收图片与 UTF-8 文本。E_BLOB_TYPE 有两种来由：既不是图也不是文本（blob add
-            // 时只提醒不拦），或形状超标（图超 10MB、文本超 50,000 字符／含 NUL）——出路都写到
-            code === 'E_BLOB_TYPE'
-              ? 'the hub accepts png/jpeg/webp/gif images up to 10MB and UTF-8 text files up to 50000 characters (no NUL bytes) — a file that fits neither goes into the step\'s fenced code block (remove it from `attachments`); an oversized one has to be shrunk or trimmed; then push again'
-              : undefined,
-          );
-        }
+        // 三步在 blob-upload.ts（发起 → 直传 OSS（不带凭据）→ 完成）；本地缺字节的
+        // E_BLOB_MISSING 与 hint 也在那里，发起之前拦（零请求）
+        await uploadBlobViaSession({ dataDir, draft: name, blob });
         names.push(blob.name);
         hashes.add(blob.hash);
       }
