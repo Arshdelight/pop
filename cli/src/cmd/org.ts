@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { authedFetch, authedRequest, grantedScopes } from '../client.js';
+import { blobHash } from '@arshdelight/pop-sdk';
+import { authedFetch, grantedScopes } from '../client.js';
 import { defaultDataDir } from '../state.js';
 import { hubUrl } from '../cli/hub.js';
 import { CliError, EXIT, UsageError, hubFailure } from '../cli/errors.js';
@@ -9,8 +10,10 @@ import { parsePublishPermissions, publishKindsOf } from '../cli/permissions.js';
 import { hint, printJson } from '../cli/output.js';
 // 组织名／账号名的本地预检用 SDK 的名字规则（与 alias 命令同源：@arshdelight/pop-sdk/names）
 import { ACCOUNT_NAME_MAX, validateNameInput } from '@arshdelight/pop-sdk/names';
-// 头像上传与账号/别名头像同一条流水线（上限、MIME 表、multipart 拼法共用 account.ts 这一份，别复制）
-import { AVATAR_MIME, AVATAR_MAX_BYTES, buildMultipart } from './account.js';
+// 头像上传与账号/别名头像同一条流水线（上限、MIME 表共用 account.ts 这一份；三步的通用层
+// 在 blob-upload.ts 的 uploadViaSession，别复制）
+import { AVATAR_MIME, AVATAR_MAX_BYTES } from './account.js';
+import { uploadViaSession } from './blob-upload.js';
 
 /**
  * practi org：组织（2026-12-16 组织席位）的命令行面——成员名册、邀请与组织的实践。
@@ -128,6 +131,13 @@ async function orgRequest(
     throw await hubFailure(res, membershipHint(code), grantedScopes(dataDir));
   }
   return resBody;
+}
+
+/** 头像上传会话两步（发起／完成）非 2xx 的统一出口：hub 的 code、status、message；
+ *  组织类错误码的专项 hint 照 orgRequest 既有口径（membershipHint）——非管理员 403 等 */
+async function avatarHubFailure(dataDir: string, status: number, body: Record<string, unknown>): Promise<CliError> {
+  const code = typeof body.code === 'string' ? body.code : '';
+  return hubFailure({ status, json: async () => body }, membershipHint(code), grantedScopes(dataDir));
 }
 
 /** 治理两子命令（transfer/dissolve）的统一出口：不调 hub，直接报 E_WEB_ONLY——message/hint
@@ -340,11 +350,12 @@ export async function runOrg(opts: OrgOpts): Promise<number> {
       return 0;
     }
     case 'avatar': {
-      // 组织头像（规格 4.4）：照 alias avatar 的做法——本地拦名字/扩展名/读不到/空文件/
-      // 超 5MB，手工拼 multipart POST（字段 file）；--remove 走 DELETE（hub 幂等，本来就
+      // 组织头像（规格 4.4；2027-01-02 起上传走上传会话三步）：照 alias avatar 的做法——
+      // 本地拦名字/扩展名/读不到/空文件/超 5MB，发起 POST …/avatar/uploads → 直传字节 →
+      // 完成 POST …/uploads/<id>/complete；--remove 走 DELETE（hub 幂等，本来就
       // 没有也回 ok）。两个形态互斥，都不给 → UsageError。输出与另两个头像命令同形：
-      // { avatar_url }（hub 的组织端点回的是 avatarUrl／{ ok: true }，这里归一），失败一律
-      // 统一错误出口（查无 404、非管理员 403 等，membershipHint 配专项 hint）
+      // { avatar_url }（hub 的完成应答回 avatarUrl，这里归一），失败一律统一错误出口
+      // （查无 404、非管理员 403 等，membershipHint 配专项 hint）
       const org = checkName(opts.positional[0] ?? '', 'organization', usage);
       const file = opts.positional[1];
       if (opts.avatarRemove === true && file !== undefined) {
@@ -374,32 +385,17 @@ export async function runOrg(opts: OrgOpts): Promise<number> {
       if (bytes.length > AVATAR_MAX_BYTES) {
         throw new UsageError(`file is ${bytes.length} bytes — the hub allows up to ${AVATAR_MAX_BYTES} (5 MB)`, usage);
       }
-      const { boundary, body } = buildMultipart(path.basename(file!), mime, bytes);
-      const res = await authedRequest(dataDir, `/api/v1/orgs/${encodeURIComponent(org)}/avatar`, {
-        method: 'POST',
-        headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
-        body,
+      const done = await uploadViaSession({
+        dataDir,
+        initiatePath: `/api/v1/orgs/${encodeURIComponent(org)}/avatar/uploads`,
+        bytes,
+        hash: blobHash(bytes),
+        mime,
+        what: 'avatar',
+        initiateFailure: (status, body) => avatarHubFailure(dataDir, status, body),
       });
-      const text = res.bytes.toString('utf8');
-      if (!res.ok) {
-        // 非 2xx 统一错误出口：hub 的 code、status、message（审核拒绝、额度用尽、非管理员
-        // 要看原话）；组织类错误码的专项 hint 照 orgRequest 既有口径
-        let errorBody: Record<string, unknown> = {};
-        try {
-          errorBody = JSON.parse(text) as Record<string, unknown>;
-        } catch {
-          errorBody = {};
-        }
-        const code = typeof errorBody.code === 'string' ? errorBody.code : '';
-        throw await hubFailure({ status: res.status, json: async () => errorBody }, membershipHint(code), grantedScopes(dataDir));
-      }
-      let parsed: Record<string, unknown> = {};
-      try {
-        parsed = JSON.parse(text) as Record<string, unknown>;
-      } catch {
-        parsed = {};
-      }
-      const avatarUrl = typeof parsed.avatarUrl === 'string' ? parsed.avatarUrl : '';
+      if (!done.ok) throw await avatarHubFailure(dataDir, done.status, done.body);
+      const avatarUrl = typeof done.body.avatarUrl === 'string' ? done.body.avatarUrl : '';
       if (avatarUrl === '') {
         throw new CliError('E_HUB_ERROR', 'hub reply carries no avatarUrl', EXIT.FAILED);
       }

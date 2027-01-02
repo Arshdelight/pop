@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
-import { authedFetch, authedRequest, grantedScopes, requireIdentity } from '../client.js';
+import { blobHash } from '@arshdelight/pop-sdk';
+import { authedFetch, grantedScopes, requireIdentity } from '../client.js';
 import { defaultDataDir } from '../state.js';
 import {
   currentIdentityKey,
@@ -17,6 +17,8 @@ import {
 import { CliError, EXIT, UsageError, hubFailure } from '../cli/errors.js';
 import { HUB_HINTS } from '../cli/hub-hints.js';
 import { hint, printJson } from '../cli/output.js';
+// 头像上传走与附件同一条上传会话三步（发起 → 直传 → 完成）
+import { uploadViaSession } from './blob-upload.js';
 // account use 的名字匹配归一（trim→NFKC→小写；与身份存档里的 username 同源）
 import { normalizeName } from '@arshdelight/pop-sdk/names';
 
@@ -174,7 +176,7 @@ export interface AccountAvatarOpts {
 
 const AVATAR_USAGE = 'account avatar <file>';
 /** hub 网页端同款上限：原图 5MB（字节真伪由 hub 用 sharp 探测，本地只看扩展名）。
- *  MIME 表与 buildMultipart 导出给 alias avatar 用（与账号头像同一条流水线，别复制） */
+ *  MIME 表导出给 alias／org avatar 用（三条头像命令同一条流水线，别复制） */
 export const AVATAR_MAX_BYTES = 5 * 1024 * 1024;
 
 export const AVATAR_MIME: Record<string, string> = {
@@ -185,26 +187,14 @@ export const AVATAR_MIME: Record<string, string> = {
   '.gif': 'image/gif',
 };
 
-/** 自己拼 multipart（不引新依赖）：boundary 随机生成，出现在文件字节里就换一个（多段
- *  解析会被它截断） */
-export function buildMultipart(filename: string, mime: string, bytes: Buffer): { boundary: string; body: Buffer } {
-  let boundary = `----practi-${randomUUID()}`;
-  while (bytes.includes(boundary)) boundary = `----practi-${randomUUID()}`;
-  const head = Buffer.from(
-    `--${boundary}\r\ncontent-disposition: form-data; name="file"; filename="${filename}"\r\n` +
-      `content-type: ${mime}\r\n\r\n`,
-    'utf8',
-  );
-  const tail = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8');
-  return { boundary, body: Buffer.concat([head, bytes, tail]) };
-}
-
 /**
- * practi account avatar <file>（2026-12-08 issue #6）：给**当前身份**传头像——POST
- * /api/auth/avatar（multipart/form-data，字段 file），字节体走 authedRequest（与
- * `practi api --input` 同一条路；content-length 由 net.ts 按体算，不自己设）。
- * 读不到／空文件／超 5MB／扩展名不对本地就拦；审核拒绝与额度用尽时 hub 的原话经
- * hubFailure 原样带出。需 profile:write。
+ * practi account avatar <file>（2026-12-08 issue #6；2027-01-02 起走上传会话三步）：给
+ * **当前身份**传头像——发起 POST /api/auth/avatar/uploads（带凭据，body
+ * `{ hash, size, mime }`，hash 是文件字节的 blobHash）→ hub 回短时直传链接 → 直传字节
+ * （OSS 域，不带 Authorization）→ 完成 POST …/uploads/<id>/complete 回 `{ avatarUrl }`。
+ * 三步在 blob-upload.ts 的 uploadViaSession 里。读不到／空文件／超 5MB／扩展名不对本地
+ * 就拦（E_USAGE，不发请求）；审核拒绝与额度用尽时 hub 的原话经 hubFailure 原样带出。
+ * 需 profile:write。
  */
 export async function runAccountAvatar(opts: AccountAvatarOpts): Promise<number> {
   const dataDir = opts.dataDir ?? defaultDataDir();
@@ -225,38 +215,22 @@ export async function runAccountAvatar(opts: AccountAvatarOpts): Promise<number>
   if (bytes.length > AVATAR_MAX_BYTES) {
     throw new UsageError(`file is ${bytes.length} bytes — the hub allows up to ${AVATAR_MAX_BYTES} (5 MB)`, AVATAR_USAGE);
   }
-  const { boundary, body } = buildMultipart(path.basename(file), mime, bytes);
   const current = requireIdentity(dataDir);
-  const res = await authedRequest(dataDir, '/api/auth/avatar', {
-    method: 'POST',
-    headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
-    body,
+  // 两步 hub 应答（发起／完成）非 2xx 的统一出口：hub 的 code、status、message
+  // （审核拒绝、额度用尽要看原话；头像错误体只有文案没有 code → E_HUB_ERROR 兜底）
+  const avatarFailure = (status: number, body: Record<string, unknown>): Promise<CliError> =>
+    hubFailure({ status, json: async () => body }, undefined, grantedScopes(dataDir));
+  const done = await uploadViaSession({
+    dataDir,
+    initiatePath: '/api/auth/avatar/uploads',
+    bytes,
+    hash: blobHash(bytes),
+    mime,
+    what: 'avatar',
+    initiateFailure: avatarFailure,
   });
-  const text = res.bytes.toString('utf8');
-  if (!res.ok) {
-    // 非 2xx 统一错误出口：hub 的 code、status、message（审核拒绝、额度用尽要看原话）
-    throw await hubFailure(
-      {
-        status: res.status,
-        json: async () => {
-          try {
-            return JSON.parse(text) as Record<string, unknown>;
-          } catch {
-            return {};
-          }
-        },
-      },
-      undefined,
-      grantedScopes(dataDir),
-    );
-  }
-  let parsed: Record<string, unknown> = {};
-  try {
-    parsed = JSON.parse(text) as Record<string, unknown>;
-  } catch {
-    parsed = {};
-  }
-  const avatarUrl = typeof parsed.avatarUrl === 'string' ? parsed.avatarUrl : '';
+  if (!done.ok) throw await avatarFailure(done.status, done.body);
+  const avatarUrl = typeof done.body.avatarUrl === 'string' ? done.body.avatarUrl : '';
   if (avatarUrl === '') {
     throw new CliError('E_HUB_ERROR', 'hub reply carries no avatarUrl', EXIT.FAILED);
   }
